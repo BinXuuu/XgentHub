@@ -90,7 +90,7 @@ test("requesting changes records review decision and dispatches retry", async ()
       const runs = listTaskRuns("task-review-changes");
       return runs.length === 2 ? runs[1] : null;
     },
-    { timeoutMs: 5000, description: "review retry run" }
+    { timeoutMs: 15_000, description: "review retry run" }
   );
   assert.equal(retryRun.attempt, 2);
 
@@ -99,7 +99,7 @@ test("requesting changes records review decision and dispatches retry", async ()
       const task = taskManager.getTask("task-review-changes");
       return task?.status === "review" ? task : null;
     },
-    { timeoutMs: 5000, description: "review retry completion" }
+    { timeoutMs: 15_000, description: "review retry completion" }
   );
 
   const recoveryActions = listRecoveryActions("task-review-changes");

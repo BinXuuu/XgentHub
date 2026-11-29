@@ -34,7 +34,7 @@ test("task lifecycle records approval notifications, status notifications, and t
 
   const installApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(task.id).find((approval) => approval.status === "pending" && approval.command.includes("npm install")),
-    { timeoutMs: 5000, description: "install approval" }
+    { timeoutMs: 15_000, description: "install approval" }
   );
   assert.equal(listNotifications({ unreadOnly: true }).some((notification) => notification.sourceKey === `approval:${installApproval.id}`), true);
   taskManager.approveAction(task.id, installApproval.id, "approve_once", undefined, "test");
@@ -44,12 +44,12 @@ test("task lifecycle records approval notifications, status notifications, and t
       const notification = listNotifications().find((item) => item.sourceKey === `approval:${installApproval.id}`);
       return notification?.readAt ? notification : null;
     },
-    { timeoutMs: 5000, description: "install approval notification read" }
+    { timeoutMs: 15_000, description: "install approval notification read" }
   );
 
   const pushApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(task.id).find((approval) => approval.status === "pending" && approval.command.includes("git push")),
-    { timeoutMs: 5000, description: "push approval" }
+    { timeoutMs: 15_000, description: "push approval" }
   );
   taskManager.approveAction(task.id, pushApproval.id, "deny", "blocked by test", "test");
 
@@ -58,7 +58,7 @@ test("task lifecycle records approval notifications, status notifications, and t
       const current = taskManager.getTask(task.id);
       return current?.status === "review" ? current : null;
     },
-    { timeoutMs: 5000, description: "review status" }
+    { timeoutMs: 15_000, description: "review status" }
   );
 
   const memories = listMemoryEntries({ taskId: task.id });

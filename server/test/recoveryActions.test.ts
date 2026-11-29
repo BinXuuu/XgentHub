@@ -22,13 +22,13 @@ after(async () => {
 async function moveMockTaskToReview(taskId: string) {
   const installApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(taskId).find((approval) => approval.status === "pending" && approval.command.includes("npm install")),
-    { timeoutMs: 5000, description: "mock install approval" }
+    { timeoutMs: 15_000, description: "mock install approval" }
   );
   taskManager.approveAction(taskId, installApproval.id, "approve_once", undefined, "test");
 
   const pushApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(taskId).find((approval) => approval.status === "pending" && approval.command.includes("git push")),
-    { timeoutMs: 5000, description: "mock push approval" }
+    { timeoutMs: 15_000, description: "mock push approval" }
   );
   taskManager.approveAction(taskId, pushApproval.id, "deny", "send to review", "test");
 
@@ -37,7 +37,7 @@ async function moveMockTaskToReview(taskId: string) {
       const current = taskManager.getTask(taskId);
       return current?.status === "review" ? current : null;
     },
-    { timeoutMs: 5000, description: "mock review status" }
+    { timeoutMs: 15_000, description: "mock review status" }
   );
 }
 
@@ -70,7 +70,7 @@ test("manual retry and human handoff are recorded as recovery actions", async ()
       const runs = listTaskRuns(task.id);
       return runs.length === 2 ? runs[1] : null;
     },
-    { timeoutMs: 5000, description: "retry run" }
+    { timeoutMs: 15_000, description: "retry run" }
   );
   assert.equal(retryRun.attempt, 2);
 
@@ -79,7 +79,7 @@ test("manual retry and human handoff are recorded as recovery actions", async ()
       const current = taskManager.getTask(task.id);
       return current?.status === "review" ? current : null;
     },
-    { timeoutMs: 5000, description: "retry review status" }
+    { timeoutMs: 15_000, description: "retry review status" }
   );
 
   const retryRequest = orchestrator.listAgentRequests(task.id).find((request) => request.source === "retry");

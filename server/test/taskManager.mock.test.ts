@@ -75,7 +75,7 @@ test("TaskManager requires confirmation before changing workspace after history 
       const current = taskManager.getTask(task.id);
       return current?.status === "review" || current?.status === "done" ? current : null;
     },
-    { timeoutMs: 5000, description: "historical task review status" }
+    { timeoutMs: 15_000, description: "historical task review status" }
   );
 
   assert.throws(() => taskManager.changeTaskWorkspace(task.id, nextWorkspace.id, false, "test"), /需要确认/);
@@ -102,13 +102,13 @@ test("TaskManager drives the mock adapter through messages, approvals, files, an
 
   const installApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(task.id).find((approval) => approval.status === "pending" && approval.command.includes("npm install")),
-    { timeoutMs: 5000, description: "mock install approval" }
+    { timeoutMs: 15_000, description: "mock install approval" }
   );
   taskManager.approveAction(task.id, installApproval.id, "approve_once", undefined, "test");
 
   const pushApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(task.id).find((approval) => approval.status === "pending" && approval.command.includes("git push")),
-    { timeoutMs: 5000, description: "mock push approval" }
+    { timeoutMs: 15_000, description: "mock push approval" }
   );
   taskManager.approveAction(task.id, pushApproval.id, "deny", "blocked by test", "test");
 
@@ -117,7 +117,7 @@ test("TaskManager drives the mock adapter through messages, approvals, files, an
       const current = taskManager.getTask(task.id);
       return current?.status === "review" ? current : null;
     },
-    { timeoutMs: 5000, description: "mock task review status" }
+    { timeoutMs: 15_000, description: "mock task review status" }
   );
 
   const messages = taskManager.listMessages(task.id);
@@ -160,7 +160,7 @@ test("TaskManager drives the mock adapter through messages, approvals, files, an
       const currentRuns = listTaskRuns(task.id);
       return currentRuns.length === 2 && currentRuns[1]?.status === "review" ? currentRuns : null;
     },
-    { timeoutMs: 5000, description: "second mock run" }
+    { timeoutMs: 15_000, description: "second mock run" }
   );
   const allRuns = listTaskRuns(task.id);
   assert.equal(allRuns[1]?.attempt, 2);

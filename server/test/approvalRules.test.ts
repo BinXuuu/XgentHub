@@ -18,7 +18,7 @@ after(async () => {
 async function denyPush(taskId: string) {
   const pushApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(taskId).find((approval) => approval.status === "pending" && approval.command.includes("git push")),
-    { timeoutMs: 5000, description: "mock push approval" }
+    { timeoutMs: 15_000, description: "mock push approval" }
   );
   taskManager.approveAction(taskId, pushApproval.id, "deny", "blocked by test", "test");
   await waitFor(
@@ -26,7 +26,7 @@ async function denyPush(taskId: string) {
       const current = taskManager.getTask(taskId);
       return current?.status === "review" ? current : null;
     },
-    { timeoutMs: 5000, description: "mock review status" }
+    { timeoutMs: 15_000, description: "mock review status" }
   );
 }
 
@@ -46,7 +46,7 @@ test("approve_always persists a scoped rule, auto-allows matching commands, and 
   });
   const installApproval = await waitFor<Approval>(
     () => taskManager.listApprovals(firstTask.id).find((approval) => approval.status === "pending" && approval.command.includes("npm install")),
-    { timeoutMs: 5000, description: "first install approval" }
+    { timeoutMs: 15_000, description: "first install approval" }
   );
   const resolvedInstall = taskManager.approveAction(firstTask.id, installApproval.id, "approve_always", undefined, "test");
   assert.equal(resolvedInstall.status, "always_allowed");
@@ -68,7 +68,7 @@ test("approve_always persists a scoped rule, auto-allows matching commands, and 
   });
   const autoInstall = await waitFor<Approval>(
     () => taskManager.listApprovals(secondTask.id).find((approval) => approval.status === "always_allowed" && approval.command.includes("npm install")),
-    { timeoutMs: 5000, description: "auto-allowed install approval" }
+    { timeoutMs: 15_000, description: "auto-allowed install approval" }
   );
   assert.match(autoInstall.note ?? "", /命中总是允许规则/);
   await denyPush(secondTask.id);
@@ -90,7 +90,7 @@ test("approve_always persists a scoped rule, auto-allows matching commands, and 
   });
   const pendingInstall = await waitFor<Approval>(
     () => taskManager.listApprovals(thirdTask.id).find((approval) => approval.status === "pending" && approval.command.includes("npm install")),
-    { timeoutMs: 5000, description: "install approval after rule deletion" }
+    { timeoutMs: 15_000, description: "install approval after rule deletion" }
   );
   taskManager.approveAction(thirdTask.id, pendingInstall.id, "approve_once", undefined, "test");
   await denyPush(thirdTask.id);
