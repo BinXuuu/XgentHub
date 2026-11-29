@@ -43,7 +43,9 @@ fs.writeFileSync(outside, "secret");
 test("preview links detect the file kind and only cover files inside the workspace", () => {
   resetPreviewGrantsForTest();
   assert.equal(createPreviewLink(ws, "site/index.html").kind, "html");
-  assert.equal(createPreviewLink(ws, "site\\img\\logo.png").kind, "image");
+  assert.equal(createPreviewLink(ws, "site/img/logo.png").kind, "image");
+  // 反斜杠只在 Windows 上是文件夹分隔符（Linux / macOS 上它是文件名里的普通字符）
+  if (process.platform === "win32") assert.equal(createPreviewLink(ws, "site\\img\\logo.png").kind, "image");
   assert.equal(createPreviewLink(ws, "README.md").kind, "markdown");
   assert.equal(createPreviewLink(ws, "app.ts").kind, "text");
   assert.equal(createPreviewLink(ws, "data.bin").kind, "binary");

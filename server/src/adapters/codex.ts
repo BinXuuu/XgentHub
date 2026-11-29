@@ -6,6 +6,7 @@ import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { cliAvailable, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
+import { workspaceRelative } from "./workspacePath.ts";
 import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, FileChange, ModelOption } from "../types.ts";
@@ -186,7 +187,7 @@ function isMissingBinaryError(err: unknown): boolean {
 
 async function tryGitDiff(workspacePath: string, absoluteFilePath: string): Promise<string | undefined> {
   try {
-    const rel = path.relative(workspacePath, absoluteFilePath);
+    const rel = workspaceRelative(workspacePath, absoluteFilePath);
     const { stdout } = await execFileAsync("git", ["diff", "--", rel], { cwd: workspacePath, maxBuffer: 10 * 1024 * 1024 });
     return stdout.trim() ? stdout : undefined;
   } catch {
@@ -400,8 +401,7 @@ async function handleLine(ctx: TaskRuntimeContext, line: string): Promise<void> 
       } else if (item.type === "file_change" && Array.isArray(item.changes)) {
         for (const change of item.changes) {
           const diff = await tryGitDiff(ctx.workspacePath, change.path);
-          const rel = path.relative(ctx.workspacePath, change.path);
-          ctx.fileChange(rel || change.path, mapFileAction(change.kind), diff);
+          ctx.fileChange(workspaceRelative(ctx.workspacePath, change.path), mapFileAction(change.kind), diff);
         }
       } else if (item.type === "error") {
         ctx.log(`[codex] ${item.message ?? "unknown error"}`);

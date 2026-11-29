@@ -6,6 +6,7 @@ import { probeHttpMcpServer } from "../services/mcpServerService.ts";
 import { scanRisk } from "./riskPolicy.ts";
 import { killProcessTree, spawnCli } from "./winSpawn.ts";
 import { StdioRpc } from "./jsonRpcStdio.ts";
+import { workspaceRelative } from "./workspacePath.ts";
 import { fromCodexUserInput, fromMcpElicitation, toCodexUserInputResponse, type QuestionRequest } from "./userQuestions.ts";
 import type { McpServerSpec, TaskRuntimeContext } from "./types.ts";
 import type { ApprovalDecision, FileChange, RiskLevel } from "../types.ts";
@@ -100,8 +101,7 @@ export async function codexMcpConfigOverrides(servers: McpServerSpec[], log: (me
 }
 
 function relPath(workspacePath: string, file: string): string {
-  const rel = path.relative(workspacePath, file);
-  return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : file;
+  return workspaceRelative(workspacePath, file);
 }
 
 function mapKind(kind: { type?: string } | string | undefined): FileChange["action"] {

@@ -7,6 +7,7 @@ import { spawnOnHiddenDesktop } from "./hiddenDesktop.ts";
 import { StdioRpc, stderrTail } from "./jsonRpcStdio.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
+import { workspaceRelative } from "./workspacePath.ts";
 import type { McpServerSpec, TaskRuntimeContext } from "./types.ts";
 import type { ApprovalDecision, RiskLevel } from "../types.ts";
 
@@ -77,8 +78,7 @@ export function describeAcpPermission(toolCall: AcpToolCall, workspacePath: stri
     what = "执行命令";
   } else if (kind === "edit" || kind === "delete" || kind === "move") {
     const file = str(input.Path) || str(input.TargetFile) || str(input.path) || toolCall.title || "";
-    const rel = file ? path.relative(workspacePath, file) : "";
-    command = `修改文件 ${rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : file}`.trim();
+    command = `修改文件 ${workspaceRelative(workspacePath, file)}`.trim();
     what = "修改文件";
   } else {
     command = toolCall.title || toolCall.name || "（未知操作）";
