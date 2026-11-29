@@ -75,7 +75,10 @@ function inside(root: string, target: string): boolean {
 export function resolvePreviewFile(root: string, requested: string): string {
   const raw = String(requested ?? "").trim();
   if (!raw) throw new Error("没有指定文件");
-  const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw);
+  let candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw);
+  // root 是真实路径；绝对路径的写法可能经过链接或短文件名（C:\PROGRA~1、macOS 的 /var → /private/var），
+  // 字面上对不上时按它的真实路径再比一次（在工作区外的照样拦下）。
+  if (!inside(root, candidate) && path.isAbsolute(raw) && fs.existsSync(candidate)) candidate = fs.realpathSync.native(candidate);
   if (!inside(root, candidate)) throw new Error("只能预览工作区里的文件");
   const relative = path.relative(root, candidate);
   if (relative.split(/[\\/]/).some((part) => part.startsWith("."))) throw new Error("隐藏文件（以 . 开头）不能预览");

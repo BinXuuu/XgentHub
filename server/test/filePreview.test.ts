@@ -75,6 +75,25 @@ test("a junction pointing outside the workspace cannot be used to escape it", ()
   }
 });
 
+test("a workspace opened through a link still previews absolute paths written through that link", () => {
+  // 工作区路径经过链接、短文件名（C:\PROGRA~1）或 macOS 的 /var → /private/var 时，
+  // Agent 回复里写的绝对路径和工作区的真实路径字面上对不上，也要认得出是工作区里的文件。
+  const via = path.join(env.root, "ws-link");
+  try {
+    fs.symlinkSync(ws, via, "junction");
+  } catch {
+    return; // 这台机器建不了链接就跳过
+  }
+  try {
+    resetPreviewGrantsForTest();
+    assert.equal(createPreviewLink(via, path.join(via, "app.ts")).path, "app.ts");
+    assert.equal(createPreviewLink(via, path.join(ws, "site", "index.html")).path, path.join("site", "index.html").replace(/\\/g, "/"));
+    assert.throws(() => createPreviewLink(via, path.join(via, "..", "outside.txt")), /只能预览工作区里的文件/);
+  } finally {
+    fs.rmSync(via, { recursive: true, force: true });
+  }
+});
+
 test("Xgent's own data folder is off limits even when the workspace contains it", () => {
   // env.root 就是这次测试的数据目录（数据库在里面）；把它整个当工作区
   assert.throws(() => createPreviewLink(env.root, "agenthub.sqlite"), /Xgent 自己的数据文件/);

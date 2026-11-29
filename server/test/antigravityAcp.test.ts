@@ -44,9 +44,10 @@ const waitPending = (taskId: string) =>
 const messages = (taskId: string) => taskManager.listMessages(taskId).filter((m) => m.role === "agent").map((m) => m.content).join("\n");
 
 test("permission requests read like the other agents' approvals; decisions pick agy's own option ids", () => {
-  const ws = "C:\\work\\site";
+  // 按当前系统拼路径：Linux / macOS 上 path.relative 认不得 C:\ 开头的路径
+  const ws = path.resolve(path.sep, "work", "site");
   assert.deepEqual(describeAcpPermission({ kind: "execute", title: "rm -rf build", rawInput: { CommandLine: "rm -rf build" } }, ws).riskLevel, "high");
-  assert.equal(describeAcpPermission({ kind: "edit", title: "File a.txt", rawInput: { Path: "C:\\work\\site\\src\\a.txt" } }, ws).command, `修改文件 ${path.join("src", "a.txt")}`);
+  assert.equal(describeAcpPermission({ kind: "edit", title: "File a.txt", rawInput: { Path: path.join(ws, "src", "a.txt") } }, ws).command, `修改文件 ${path.join("src", "a.txt")}`);
   assert.match(describeAcpPermission({ kind: "other", name: "mcp_x_secret", title: "Run mcp_x_secret" }, ws).reason, /使用 mcp_x_secret/);
   const options = [
     { optionId: "allow", kind: "allow_once" },
