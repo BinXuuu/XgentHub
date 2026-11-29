@@ -78,7 +78,18 @@ export function nextRunAfter(rrule: string, after: Date): Date {
 const pad = (value: number) => String(value).padStart(2, "0");
 
 /** 给人看的说明：「每 6 小时」「每天 09:00」「工作日 09:30」「每周一、三 20:00」。 */
+/** 空规则 = 不按时间跑，只能手动或用 Webhook 触发。 */
+export function isManualOnly(rrule: string): boolean {
+  return !rrule.trim();
+}
+
+/** 下一次到点时间；不按时间跑的返回 null。 */
+export function nextRunOrNull(rrule: string, after: Date): Date | null {
+  return isManualOnly(rrule) ? null : nextRunAfter(rrule, after);
+}
+
 export function describeRrule(rrule: string): string {
+  if (isManualOnly(rrule)) return "不按时间（只手动或 Webhook）";
   const rule = parseRrule(rrule);
   if (rule.freq === "HOURLY") {
     const base = rule.interval === 1 ? "每小时" : `每 ${rule.interval} 小时`;

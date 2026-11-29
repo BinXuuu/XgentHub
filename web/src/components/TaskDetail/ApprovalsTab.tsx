@@ -3,6 +3,7 @@ import type { AlwaysAllowRule, Approval } from "../../api/types";
 import { RiskBadge } from "../StatusBadge";
 import { api } from "../../api/client";
 import { confirmDialog, errorDialog } from "../../utils/dialog";
+import { QuestionCard } from "./QuestionCard";
 
 const APPROVAL_STATUS_LABEL: Record<string, string> = {
   pending: "待处理",
@@ -12,6 +13,12 @@ const APPROVAL_STATUS_LABEL: Record<string, string> = {
 };
 
 export function ApprovalCard({ approval }: { approval: Approval }) {
+  // Agent 在问你问题：换成问答卡片。
+  if (approval.questions?.length) return <QuestionCard approval={approval} />;
+  return <CommandApprovalCard approval={approval} />;
+}
+
+function CommandApprovalCard({ approval }: { approval: Approval }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
 

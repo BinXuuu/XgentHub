@@ -3,6 +3,8 @@ import { api, UNAUTHORIZED_EVENT } from "./api/client";
 import { Login } from "./pages/Login";
 import { NavRail, BottomNav, type NavView } from "./components/NavRail";
 import { CatalogPanel } from "./components/CatalogPanel";
+import { SettingsPanel } from "./components/SettingsPanel";
+import { NOTIFICATIONS_CHANGED_EVENT } from "./components/NotificationCenter";
 import { ApprovalAlerts } from "./components/ApprovalAlerts";
 import { Dashboard } from "./components/Dashboard";
 import { Sidebar } from "./components/Sidebar";
@@ -225,6 +227,17 @@ function DashboardShell() {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [chats, refreshChats]);
+
+  // 打开了某个任务：它的通知都算看过了（左下角铃铛的未读数跟着变）。
+  useEffect(() => {
+    if (!selectedTaskId) return;
+    api
+      .markTaskNotificationsRead(selectedTaskId)
+      .then((result) => {
+        if (result.count > 0) window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
+      })
+      .catch(() => undefined);
+  }, [selectedTaskId]);
 
   function selectTask(id: string) {
     setSelectedTaskId(id);
@@ -598,6 +611,7 @@ function DashboardShell() {
           onViewChange={changeNavView}
           taskCounts={taskCounts}
           automationUnread={automationUnread}
+          onOpenTask={selectTask}
         />
 
         {/* 主内容容器 */}
@@ -629,6 +643,7 @@ function DashboardShell() {
           {navView === "tools" && <ResourceCenter mode="tools" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
           {navView === "mcp" && <ResourceCenter mode="mcp" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
           {navView === "catalog" && <CatalogPanel />}
+          {navView === "settings" && <SettingsPanel onOpenSetup={() => openOnboarding()} onOpenTask={selectTask} />}
           </ErrorBoundary>
         </div>
       </div>

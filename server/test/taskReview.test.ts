@@ -106,6 +106,10 @@ test("requesting changes records review decision and dispatches retry", async ()
   assert.equal(recoveryActions.length, 1);
   assert.equal(recoveryActions[0].kind, "retry");
   assert.equal(recoveryActions[0].runId, runId);
+  // 恢复记录里照旧记「验收要求修改：…」，发给 Agent 的话直接写修改意见
+  assert.equal(recoveryActions[0].note, "验收要求修改：tighten the copy");
+  const lastUser = taskManager.listMessages("task-review-changes").filter((message) => message.role === "user").at(-1);
+  assert.equal(lastUser?.content, "验收没通过，请按下面的修改意见继续改：\n\ntighten the copy");
   assert.equal(listReviewDecisions("task-review-changes").length, 1);
 
   const retryRequest = orchestrator.listAgentRequests("task-review-changes").find((request) => request.source === "retry");

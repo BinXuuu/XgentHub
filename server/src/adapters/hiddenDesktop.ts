@@ -48,9 +48,11 @@ public static class XgentHiddenRun {
   static string Decode(string b64) { return Encoding.UTF8.GetString(Convert.FromBase64String(b64)); }
 
   public static int Main(string[] args) {
-    if (args.Length < 2) { Console.Error.WriteLine("usage: xgent-hidden-run <cwd-base64> <commandline-base64>"); return 2; }
+    if (args.Length < 2) { Console.Error.WriteLine("usage: xgent-hidden-run <cwd-base64> <commandline-base64> [--stdin]"); return 2; }
     string cwd = Decode(args[0]);
     string commandLine = Decode(args[1]);
+    // --stdin：把 Xgent 写进来的内容一直转发给子进程（ACP 这类一问一答的协议要用）；不带就给它一根空的输入。
+    bool forwardStdin = args.Length >= 3 && args[2] == "--stdin";
 
     // 看不见的桌面：同名的已存在就直接打开。建不了（比如权限不够）就在当前桌面上照常启动。
     IntPtr desktop = CreateDesktop("XgentHiddenDesktop", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000u, IntPtr.Zero);
@@ -66,7 +68,7 @@ public static class XgentHiddenRun {
     si.wShowWindow = 0;       // SW_HIDE
     // 启动器自己的标准句柄（Xgent 那边的管道）设成不可继承，不然会被子进程和它留下的进程继承，管道就一直关不掉。
     foreach (int n in new[] { -10, -11, -12 }) { IntPtr h = GetStdHandle(n); if (h != IntPtr.Zero && h != new IntPtr(-1)) SetHandleInformation(h, 1, 0); }
-    // 子进程没有输入（提示词都在参数里）：给它一根马上关掉写端的空管道。
+    // 子进程的输入：默认是一根马上关掉写端的空管道（提示词都在参数里）；--stdin 时由下面的线程转发。
     var inPipe = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
     si.hStdInput = inPipe.ClientSafePipeHandle.DangerousGetHandle();
     si.hStdOutput = outPipe.ClientSafePipeHandle.DangerousGetHandle();
@@ -95,7 +97,22 @@ public static class XgentHiddenRun {
       return 9009;
     }
     inPipe.DisposeLocalCopyOfClientHandle();
-    inPipe.Dispose();
+    if (forwardStdin) {
+      // Xgent 关掉输入时这边也关掉写端，子进程就能读到结束。
+      Stream stdin = Console.OpenStandardInput();
+      var inThread = new Thread(() => {
+        var buffer = new byte[8192];
+        try {
+          int read;
+          while ((read = stdin.Read(buffer, 0, buffer.Length)) > 0) { inPipe.Write(buffer, 0, read); inPipe.Flush(); }
+        } catch { }
+        try { inPipe.Dispose(); } catch { }
+      });
+      inThread.IsBackground = true;
+      inThread.Start();
+    } else {
+      inPipe.Dispose();
+    }
     outPipe.DisposeLocalCopyOfClientHandle();
     errPipe.DisposeLocalCopyOfClientHandle();
     Stream stdout = Console.OpenStandardOutput();
@@ -181,12 +198,12 @@ export function hiddenLauncherError(): string | null {
  * 只 kill 启动器的话被启动的程序会留下来。
  * 用不了（非 Windows、不是 exe、启动器编译失败）时返回 null，调用方照常启动。
  */
-export function spawnOnHiddenDesktop(exe: string, args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv }): ChildProcess | null {
+export function spawnOnHiddenDesktop(exe: string, args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv; forwardStdin?: boolean }): ChildProcess | null {
   // 设 XGENT_DISABLE_HIDDEN_DESKTOP=1 可以关掉（比如杀毒软件拦了启动器），退回普通的隐藏窗口启动。
   if (process.platform !== "win32" || !/\.exe$/i.test(exe) || process.env.XGENT_DISABLE_HIDDEN_DESKTOP === "1") return null;
   const launcher = hiddenLauncherPath();
   if (!launcher) return null;
   const commandLine = [exe, ...args].map(quoteWindowsArg).join(" ");
   const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
-  return nodeSpawn(launcher, [b64(opts.cwd), b64(commandLine)], { cwd: opts.cwd, env: opts.env, windowsHide: true });
+  return nodeSpawn(launcher, [b64(opts.cwd), b64(commandLine), ...(opts.forwardStdin ? ["--stdin"] : [])], { cwd: opts.cwd, env: opts.env, windowsHide: true });
 }

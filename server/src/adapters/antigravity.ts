@@ -12,6 +12,7 @@ import type { AgentAccountInfo, ModelOption } from "../types.ts";
 import { geminiDir, readAntigravityAccountInfo } from "../services/antigravityAccountService.ts";
 import { watchAgyRunLog } from "./agyRunLog.ts";
 import { ASK_TIMEOUT_MS, ASK_TIMEOUT_SEC, cliAskError } from "./askErrors.ts";
+import { dispatchViaAcp } from "./antigravityAcp.ts";
 
 const runningAntigravityProcesses = new Map<string, { child: ChildProcess; kill: (reason: string) => void }>();
 
@@ -503,7 +504,6 @@ export function createStreamHandler(ctx: TaskRuntimeContext) {
 
 async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeConversationId: string | null): Promise<void> {
   const text = input.text;
-  if (input.images.length) ctx.log(`Antigravity CLI headless 模式暂不支持原生图片附件，已把 ${input.images.length} 张图片路径写入提示词作为兜底`);
 
   const risk = scanRisk(text);
   if (risk && shouldGate(risk.riskLevel, ctx.permissionMode)) {
@@ -523,6 +523,34 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeConvers
 
   const prompt = buildWorkspacePrompt(ctx.workspacePath, text, ctx.workspacePrompt, ctx.workspaceKnowledge, input.images, ctx.workspaceAccessPaths);
   const extraDirs = additionalWorkspaceDirs(ctx);
+
+  // 默认走 ACP（`agy acp`）：要权限的操作能进审批队列，MCP 只挂在这个对话上。agy 太老没有 acp、
+  // 或者设了 ANTIGRAVITY_TRANSPORT=print，就用下面原来的无界面模式（agy -p）。
+  if (config.antigravity.transport !== "print" && executableExists(config.antigravity.bin)) {
+    const httpMcp = ctx.mcpServers.filter((server) => server.transport === "http");
+    if (httpMcp.length) {
+      // ACP 只能按对话传 stdio 的 MCP，HTTP 的仍按老办法注册进 agy 的全局配置。
+      await ensureAgyMcpServersRegistered(httpMcp, ctx.log);
+      ctx.log(`已确保 HTTP MCP 在 Antigravity 注册: ${httpMcp.map((s) => s.name).join(", ")}`);
+    }
+    if (extraDirs.length) ctx.log(`额外允许目录: ${extraDirs.join(", ")}`);
+    const outcome = await dispatchViaAcp({
+      ctx,
+      prompt,
+      images: input.images,
+      resumeSessionId: resumeConversationId,
+      model: ctx.model || config.antigravity.defaultModel || null,
+      effort: config.antigravity.effort || null,
+      extraDirs,
+      mcpServers: ctx.mcpServers,
+      register: (run) => runningAntigravityProcesses.set(runtimeKeyOf(ctx), { child: run.child, kill: run.stop }),
+      unregister: () => runningAntigravityProcesses.delete(runtimeKeyOf(ctx)),
+    });
+    if (outcome.kind === "done") return;
+    ctx.log(`Antigravity 的 ACP 模式用不了（${outcome.reason}），这一轮改用无界面模式（agy -p）`);
+  }
+
+  if (input.images.length) ctx.log(`Antigravity CLI headless 模式暂不支持原生图片附件，已把 ${input.images.length} 张图片路径写入提示词作为兜底`);
   const args = [
     "--add-dir",
     ctx.workspacePath,
@@ -657,7 +685,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeConvers
 export class AntigravityAdapter implements AgentAdapter {
   readonly kind = "antigravity" as const;
   readonly name = "Antigravity";
-  readonly description = "通过本机 agy CLI 的 headless 模式驱动 Antigravity agent";
+  readonly description = "通过 `agy acp`（ACP 协议，要权限的操作进审批）驱动 Antigravity，用不了时退回 headless 模式";
   readonly supportsMcp = true as const;
 
   account(): AgentAccountInfo {

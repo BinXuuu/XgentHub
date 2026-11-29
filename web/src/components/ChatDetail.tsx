@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { scrollToMessage, takeMessageFocus } from "../utils/messageFocus";
 import type { ClipboardEvent, FormEvent } from "react";
 import { ChevronDown, Image, Mic, Paperclip, SendHorizontal } from "lucide-react";
 import { api, ApiError } from "../api/client";
@@ -110,9 +111,22 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
     refresh().catch((err) => setError(err instanceof ApiError ? err.message : "加载失败"));
   }, [chatId]);
 
+  // 从搜索结果跳到某条消息后，消息条数没变之前不再自动滚到底，免得刚跳过去又被拉回去。
+  const focusedAtLengthRef = useRef<number | null>(null);
+
   useEffect(() => {
+    if (focusedAtLengthRef.current === messages.length) return;
+    focusedAtLengthRef.current = null;
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [messages.length]);
+
+  // 从搜索结果点进来时，跳到命中的那条消息（放在滚到底部之后执行）。
+  useEffect(() => {
+    const target = takeMessageFocus(chatId, messages.map((m) => m.id));
+    if (!target) return;
+    focusedAtLengthRef.current = messages.length;
+    scrollToMessage(scrollRef.current, target);
+  }, [chatId, messages.length]);
 
   useEffect(() => {
     if (chat?.status !== "running") return;
@@ -581,7 +595,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
               </div>
             )}
             {messages.map((message) => (
-              <div key={message.id} className={`chat-message ${message.role}`}>
+              <div key={message.id} data-message-id={message.id} className={`chat-message ${message.role}`}>
                 <div className="chat-message-meta">
                   <span>{message.role === "user" ? "你" : "Agent"}</span>
                   <span>{formatTime(message.createdAt)}</span>

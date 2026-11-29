@@ -3,11 +3,10 @@ import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
+import { countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
+import type { OpenAiChatMessage } from "./chatImages.ts";
 
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
+type ChatMessage = OpenAiChatMessage;
 
 interface OpenAIChoice {
   delta?: { content?: string };
@@ -175,7 +174,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
     return;
   }
 
-  if (input.images.length) ctx.log(`Doubao adapter 暂不支持图片附件，已忽略 ${input.images.length} 张图片`);
+  const images = readChatImages(input.images, ctx.log, "Doubao");
 
   const history = conversations.get(runtimeKeyOf(ctx)) ?? [
     {
@@ -183,16 +182,19 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
       content: "你是通过 Xgent Hub 调用的豆包/火山方舟模型。请简洁、准确地回答，并在涉及代码时给出可执行建议。",
     },
   ];
-  history.push({ role: "user", content: input.text });
+  history.push({ role: "user", content: openAiUserContent(input.text, images) });
 
   const controller = new AbortController();
   runningDoubaoRequests.set(runtimeKeyOf(ctx), controller);
   ctx.setStatus("running");
   try {
-    const reply = await streamChatCompletion(ctx, model, history, controller.signal);
+    const { result: reply, dropped } = await withImageFallback(
+      { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: "Doubao" },
+      () => streamChatCompletion(ctx, model, history, controller.signal)
+    );
     history.push({ role: "assistant", content: reply });
     conversations.set(runtimeKeyOf(ctx), history);
-    ctx.agentMessage(reply || "(空响应)");
+    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
     if (controller.signal.aborted) return;

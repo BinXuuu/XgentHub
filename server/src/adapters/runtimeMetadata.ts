@@ -60,6 +60,7 @@ const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
     canExecuteCommands: true,
     supportsStop: false,
     supportsResume: true,
+    supportsImages: true,
     notes: ["External CLI tool actions are not intercepted per command by AgentHub."],
   },
   codebuddy: {
@@ -108,6 +109,7 @@ const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
     canExecuteCommands: true,
     supportsStop: false,
     supportsResume: true,
+    supportsImages: true,
     notes: ["Headless CLI stream is parsed, but tool calls are not individually intercepted."],
   },
   "ark-cli": {
@@ -128,14 +130,16 @@ const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
     kind: "api",
     executionKind: "http-api",
     toolBoundary: "chat-only",
-    notes: ["Official OpenAI-compatible API gateway; local cost ledger is estimated."],
+    supportsImages: true,
+    notes: ["Official OpenAI-compatible API gateway; local cost ledger is estimated. Images are sent as image_url parts (text-only retry if the model refuses)."],
   },
   doubao: {
     ...BASE,
     kind: "api",
     executionKind: "http-api",
     toolBoundary: "chat-only",
-    notes: ["OpenAI-compatible Doubao / Volcengine API runtime."],
+    supportsImages: true,
+    notes: ["OpenAI-compatible Doubao / Volcengine API runtime. Images are sent as image_url parts (text-only retry if the model refuses)."],
   },
   hermes: {
     ...BASE,
@@ -149,14 +153,16 @@ const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
     kind: "local",
     executionKind: "local-service",
     toolBoundary: "chat-only",
-    notes: ["Local Ollama chat API; no workspace tools."],
+    supportsImages: true,
+    notes: ["Local Ollama chat API; no workspace tools. Images go to vision models (text-only retry otherwise)."],
   },
   "custom-api": {
     ...BASE,
     kind: "custom",
     executionKind: "http-api",
     toolBoundary: "user-defined",
-    notes: ["User-defined OpenAI-compatible API runtime."],
+    supportsImages: true,
+    notes: ["User-defined OpenAI-compatible API runtime. Images are sent as image_url parts (text-only retry if the model refuses)."],
   },
   "custom-cli": {
     ...BASE,

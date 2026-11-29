@@ -312,7 +312,7 @@ export function getGatewayTaskUsage(taskId: string): GatewayTaskUsage {
   };
 }
 
-export function checkGatewayBudgetBeforeCall(input: { promptText: string; model: string; budgetLimitCny?: number | null }): { ok: true; note: string } | { ok: false; message: string } {
+export function checkGatewayBudgetBeforeCall(input: { promptText: string; model: string; budgetLimitCny?: number | null; extraPromptTokens?: number }): { ok: true; note: string } | { ok: false; message: string } {
   const settings = getGatewayBillingSettings();
   const month = summarizeGatewayUsage();
   if (settings.monthlyBudgetCny > 0 && month.estimatedCostCny >= settings.monthlyBudgetCny) {
@@ -322,7 +322,7 @@ export function checkGatewayBudgetBeforeCall(input: { promptText: string; model:
     };
   }
 
-  const promptTokens = estimateTokens(input.promptText);
+  const promptTokens = estimateTokens(input.promptText) + cleanInt(input.extraPromptTokens ?? 0);
   const estimate = estimateGatewayCostCny(promptTokens, 0, settings, input.model);
   const budgetLimitCny = cleanMoney(input.budgetLimitCny ?? 0);
   if (budgetLimitCny > 0 && estimate.priceConfigured && estimate.estimatedCostCny > budgetLimitCny) {
@@ -347,9 +347,11 @@ export function recordGatewayUsage(input: {
   completionText: string;
   budgetLimitCny?: number | null;
   note?: string;
+  /** 文字之外的输入（比如图片）粗估的 token。 */
+  extraPromptTokens?: number;
 }): GatewayUsageRecord {
   const settings = getGatewayBillingSettings();
-  const promptTokens = estimateTokens(input.promptText);
+  const promptTokens = estimateTokens(input.promptText) + cleanInt(input.extraPromptTokens ?? 0);
   const completionTokens = estimateTokens(input.completionText);
   const cost = estimateGatewayCostCny(promptTokens, completionTokens, settings, input.model);
   const budgetLimitCny = input.budgetLimitCny && input.budgetLimitCny > 0 ? cleanMoney(input.budgetLimitCny) : null;

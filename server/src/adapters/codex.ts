@@ -12,6 +12,7 @@ import type { AgentAccountInfo, FileChange, ModelOption } from "../types.ts";
 import { codexEnvForHome, defaultCodexHome, readCodexAccountInfo } from "../services/codexAccountService.ts";
 import { probeHttpMcpServer } from "../services/mcpServerService.ts";
 import { ASK_TIMEOUT_MS, ASK_TIMEOUT_SEC, cliAskError } from "./askErrors.ts";
+import { dispatchViaAppServer } from "./codexAppServer.ts";
 
 const execFileAsync = promisify(execFile);
 const runningCodexProcesses = new Map<string, { child: ChildProcess; kill: (reason: string) => void }>();
@@ -446,12 +447,6 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
     }
   }
 
-  if (ctx.mcpServers.length) {
-    await ensureCodexMcpServersRegistered(ctx.mcpServers, ctx.log, home);
-    ctx.log(`已确保 MCP 在 Codex 注册: ${ctx.mcpServers.map((s) => s.name).join(", ")}`);
-  }
-
-  const imageArgs = input.images.flatMap((img) => ["--image", img]);
   if (input.images.length) ctx.log(`附带 ${input.images.length} 张图片：${input.images.join(", ")}`);
   const resolvedModel = resolveCodexModel(ctx.model, home);
   if (resolvedModel.model && !ctx.model) {
@@ -467,6 +462,31 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
     if (used) ctx.reportModel?.(used);
   }
   const extraDirs = additionalWorkspaceDirs(ctx);
+  if (extraDirs.length && !resumeSessionId) ctx.log(`额外允许目录: ${extraDirs.join(", ")}`);
+
+  // 默认走 app-server（能逐条审批、带 diff、MCP 只挂在这个对话上）；本机 Codex 太老没有 app-server、
+  // 或者设了 CODEX_TRANSPORT=exec，就用下面原来的 `codex exec --json`。
+  if (config.codex.transport !== "exec") {
+    const outcome = await dispatchViaAppServer({
+      ctx,
+      home,
+      prompt,
+      images: input.images,
+      resumeThreadId: resumeSessionId,
+      model: resolvedModel.model,
+      extraDirs,
+      register: (run) => runningCodexProcesses.set(runtimeKeyOf(ctx), { child: run.child, kill: run.stop }),
+      unregister: () => runningCodexProcesses.delete(runtimeKeyOf(ctx)),
+    });
+    if (outcome.kind === "done") return;
+    ctx.log(`Codex app-server 用不了（${outcome.reason}），这一轮改用 codex exec`);
+  }
+
+  if (ctx.mcpServers.length) {
+    await ensureCodexMcpServersRegistered(ctx.mcpServers, ctx.log, home);
+    ctx.log(`已确保 MCP 在 Codex 注册: ${ctx.mcpServers.map((s) => s.name).join(", ")}`);
+  }
+  const imageArgs = input.images.flatMap((img) => ["--image", img]);
   const addDirArgs = extraDirs.flatMap((dir) => ["--add-dir", dir]);
 
   // 权限等级映射到 Codex 真实的 --sandbox / --approve-for-me / --dangerously-bypass-approvals-and-sandbox。
@@ -483,10 +503,6 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
   if (ctx.permissionMode !== "supervised" && !ctx.planMode) {
     ctx.log(`权限等级: ${ctx.permissionMode}${ctx.permissionMode === "full" ? "（完全访问，无沙箱限制）" : ""}`);
   }
-  if (extraDirs.length && !resumeSessionId) {
-    ctx.log(`额外允许目录: ${extraDirs.join(", ")}`);
-  }
-
   // --skip-git-repo-check 在 `resume` 子命令自己的 --help 里没列出来，但实测不加会直接报
   // "Not inside a trusted directory and --skip-git-repo-check was not specified" 并以 exit code 1
   // 退出、不产生任何事件——之前漏加了，续接对话时百分之百会炸。
@@ -614,7 +630,7 @@ export class CodexAdapter implements AgentAdapter {
   readonly kind = "codex" as const;
   readonly enforcesPlanMode = true as const;
   readonly name: string;
-  readonly description = "通过 `codex exec --json`（真实 OS 沙箱）驱动任务";
+  readonly description = "通过 `codex app-server` 驱动任务（逐条审批、真实 OS 沙箱），用不了时退回 `codex exec --json`";
   readonly supportsMcp = true as const;
   private readonly accountOptions: CodexAccountOptions | null;
 

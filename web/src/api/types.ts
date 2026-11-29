@@ -170,7 +170,7 @@ export interface AutomationRun {
   id: string;
   automationId: string;
   taskId: string | null;
-  trigger: "schedule" | "manual";
+  trigger: "schedule" | "manual" | "webhook";
   status: AutomationRunStatus;
   message: string;
   readAt: string | null;
@@ -193,6 +193,8 @@ export interface Automation {
   model: string | null;
   permissionMode: PermissionMode;
   targetTaskId: string | null;
+  /** Webhook 地址里的密钥；null 表示没开 Webhook。 */
+  webhookToken: string | null;
   nextRunAt: string | null;
   lastRunAt: string | null;
   createdAt: string;
@@ -211,6 +213,8 @@ export interface AutomationInput {
   model?: string | null;
   permissionMode?: PermissionMode;
   targetTaskId?: string | null;
+  /** 打开 / 关闭 Webhook；不传保持原样。 */
+  webhookEnabled?: boolean;
 }
 
 /** 「测试连接」的结果：真实 MCP 握手，成功时带上服务名、协议版本和发现的工具。 */
@@ -389,6 +393,36 @@ export interface ButlerIntentPlan {
   warnings: string[];
   agentScores: ButlerAgentScore[];
   createdAt: string;
+}
+
+/** 哪些事弹系统通知（服务端统一存，网页、应用版、手机都按这份）。 */
+export interface NotificationPreferences {
+  /** 需要你处理：等你批准命令、任务转人工复核。 */
+  attention: boolean;
+  done: boolean;
+  failed: boolean;
+  /** 其它进度：停止、子任务派发、转交、自动重试。 */
+  progress: boolean;
+}
+
+export interface DataBackup {
+  name: string;
+  path: string;
+  createdAt: string;
+  sizeBytes: number;
+}
+
+export interface DataRestoreResult {
+  restored: DataBackup;
+  safety: DataBackup;
+  tables: number;
+  files: string[];
+}
+
+export interface DataBackupList {
+  dir: string;
+  keep: number;
+  backups: DataBackup[];
 }
 
 export interface SystemCommandResult {
@@ -827,6 +861,16 @@ export interface Host {
   created_at: string;
 }
 
+/** 消息正文搜索的一条结果：哪个任务 / 聊天命中了，命中几条，最近那条的一小段原文。 */
+export interface MessageSearchHit {
+  id: string;
+  hits: number;
+  messageId: string;
+  role: string;
+  createdAt: string;
+  snippet: string;
+}
+
 export interface Task {
   id: string;
   agentId: string;
@@ -848,6 +892,12 @@ export interface Task {
   updatedAt: string;
 }
 
+/** Agent 回复末尾附带的问题：标题 + 可选答案。 */
+export interface MessageQuestion {
+  title: string;
+  options: string[] | null;
+}
+
 export interface TaskMessage {
   id: string;
   taskId: string;
@@ -855,6 +905,7 @@ export interface TaskMessage {
   content: string;
   images: string[];
   createdAt: string;
+  questions?: MessageQuestion[] | null;
 }
 
 export interface ChatConversation {
@@ -1030,6 +1081,28 @@ export interface TaskFlowSnapshot {
   domainEvents: DomainEvent[];
 }
 
+/** 设置页「手机访问」 */
+export interface PhoneAccessStatus {
+  lanEnabled: boolean;
+  tokenReady: boolean;
+  host: string;
+  port: number;
+  addresses: { name: string; address: string }[];
+}
+
+export type PreviewKind = "image" | "html" | "pdf" | "markdown" | "text" | "video" | "audio" | "binary";
+
+/** 产出文件预览的临时地址（只能读这个任务工作区里的文件，2 小时后失效）。 */
+export interface PreviewLink {
+  url: string;
+  baseUrl: string;
+  name: string;
+  path: string;
+  kind: PreviewKind;
+  size: number;
+  modifiedAt: string;
+}
+
 export interface FileChange {
   id: string;
   taskId: string;
@@ -1048,6 +1121,19 @@ export interface QueuedMessage {
   createdAt: string;
 }
 
+/** Agent 中途问你的一个问题。 */
+export interface UserQuestion {
+  id: string;
+  header: string;
+  question: string;
+  options: { label: string; description: string }[];
+  allowOther: boolean;
+  secret: boolean;
+  multiple?: boolean;
+  numeric?: boolean;
+  required?: boolean;
+}
+
 export interface Approval {
   id: string;
   taskId: string;
@@ -1059,6 +1145,9 @@ export interface Approval {
   note: string | null;
   createdAt: string;
   resolvedAt: string | null;
+  /** 有值说明是 Agent 在问你问题，不是命令审批。 */
+  questions?: UserQuestion[] | null;
+  answers?: Record<string, string[]> | null;
 }
 
 export interface AlwaysAllowRule {
@@ -1079,6 +1168,8 @@ export interface NotificationItem {
   sourceKey: string;
   readAt: string | null;
   createdAt: string;
+  /** 只在实时推送里有：按通知设置要不要弹系统通知。 */
+  popup?: boolean;
 }
 
 export interface MemoryEntry {
@@ -1120,8 +1211,10 @@ export interface UpdateInfo {
   latestTag: string | null;
   available: boolean;
   notes: string;
-  mode: "archive" | "git" | "dev";
+  mode: "archive" | "git" | "installer" | "dev";
   modeReason: string | null;
+  /** 安装包版：新安装包的下载页（没配置时为 null）。 */
+  downloadUrl?: string | null;
   checkedAt: string;
   error: string | null;
 }

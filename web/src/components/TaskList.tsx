@@ -5,6 +5,9 @@ import type { Task, TaskStatus, Workspace } from "../api/types";
 import { StatusBadge } from "./StatusBadge";
 import { useRowMenu } from "./useRowMenu";
 import { confirmDialog } from "../utils/dialog";
+import { useMessageSearch } from "../hooks/useMessageSearch";
+import { requestMessageFocus } from "../utils/messageFocus";
+import { SearchSnippet } from "./SearchSnippet";
 
 type Filter = "all" | "running" | "needs_approval" | "review" | "done" | "failed";
 
@@ -109,6 +112,8 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
   const busyTaskRef = useRef<string | null>(null);
   const workspaceName = (id: string) => workspaces.find((w) => w.id === id)?.name ?? "未知工作区";
   const normalizedKeyword = keyword.trim().toLocaleLowerCase();
+  const searchRevision = `${tasks.length}:${tasks[0]?.updatedAt ?? ""}`;
+  const { hits: contentHits, searching } = useMessageSearch("tasks", keyword, searchRevision);
   const baseFiltered = useMemo(() => {
     return tasks.filter((task) => {
       const workspace = workspaceName(task.workspaceId);
@@ -117,9 +122,9 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
         .filter(Boolean)
         .join(" ")
         .toLocaleLowerCase();
-      return matchesWorkspace && (!normalizedKeyword || searchText.includes(normalizedKeyword));
+      return matchesWorkspace && (!normalizedKeyword || searchText.includes(normalizedKeyword) || contentHits.has(task.id));
     });
-  }, [normalizedKeyword, tasks, workspaceFilter, workspaces]);
+  }, [contentHits, normalizedKeyword, tasks, workspaceFilter, workspaces]);
   const counts: Record<Filter, number> = {
     all: baseFiltered.length,
     running: 0,
@@ -250,7 +255,7 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
           <input
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
-            placeholder="查找任务关键词"
+            placeholder="查找任务和对话内容"
           />
         </label>
       </div>
@@ -265,7 +270,7 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
       <div className="task-list">
         {filtered.length === 0 && (
           <div className="empty-state">
-            {tasks.length === 0 ? '这里还没有任务，点击上方"新建任务"开始' : "没有匹配的任务"}
+            {tasks.length === 0 ? '这里还没有任务，点击上方"新建任务"开始' : searching ? "正在查找对话内容…" : "没有匹配的任务"}
           </div>
         )}
         {sections.map((group) => (
@@ -279,6 +284,8 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
                 className={`task-row ${t.id === selectedTaskId ? "selected" : ""}`}
                 onClick={() => {
                   closeMenu();
+                  const hit = normalizedKeyword ? contentHits.get(t.id) : undefined;
+                  if (hit) requestMessageFocus(t.id, hit.messageId);
                   onSelect(t.id);
                 }}
               >
@@ -364,6 +371,7 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
                     </div>
                   )}
                 </div>
+                {normalizedKeyword && contentHits.get(t.id) && <SearchSnippet hit={contentHits.get(t.id)!} keyword={keyword} />}
               </div>
             ))}
           </div>

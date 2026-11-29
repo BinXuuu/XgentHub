@@ -8,13 +8,12 @@ import { runtimeKeyOf } from "./types.ts";
 import type { CustomAgentDefinition } from "../services/customAgentService.ts";
 import type { ModelOption } from "../types.ts";
 import { ASK_TIMEOUT_SEC, cliAskError, httpAskError, networkAskError } from "./askErrors.ts";
+import { countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
+import type { OpenAiChatMessage } from "./chatImages.ts";
 
 const runningCustomCliProcesses = new Map<string, { kill: (reason: string) => void }>();
 
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
+type ChatMessage = OpenAiChatMessage;
 
 const apiConversations = new Map<string, ChatMessage[]>();
 const runningCustomApiRequests = new Map<string, AbortController>();
@@ -282,7 +281,7 @@ export class CustomApiAdapter implements AgentAdapter {
       ctx.setStatus("failed");
       return;
     }
-    if (input.images.length) ctx.log(`自定义 API Agent 暂不支持图片附件，已忽略 ${input.images.length} 张图片`);
+    const images = readChatImages(input.images, ctx.log, this.name);
 
     const key = `${this.id}:${runtimeKeyOf(ctx)}`;
     const history = apiConversations.get(key) ?? [
@@ -291,19 +290,39 @@ export class CustomApiAdapter implements AgentAdapter {
         content: `${this.agent.api?.systemPrompt || "你是通过 Xgent Hub 调用的自定义 API Agent。"}\n当前工作区：${ctx.workspacePath}`,
       },
     ];
-    history.push({ role: "user", content: input.text });
+    history.push({ role: "user", content: openAiUserContent(input.text, images) });
 
     const url = `${baseUrl(this.agent)}/chat/completions`;
-    ctx.terminal(`$ POST ${url} (model=${model}, stream=true)\n`);
     const controller = new AbortController();
     runningCustomApiRequests.set(key, controller);
     ctx.setStatus("running");
     try {
+      const { result: full, dropped } = await withImageFallback(
+        { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: this.name },
+        () => this.streamOnce(ctx, url, model, history, controller.signal)
+      );
+      history.push({ role: "assistant", content: full });
+      apiConversations.set(key, history);
+      ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${full || "(空响应)"}`);
+      ctx.setStatus("review");
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      ctx.agentMessage(`自定义 API Agent 调用失败：${(err as Error).message}`);
+      ctx.setStatus("failed");
+    } finally {
+      if (runningCustomApiRequests.get(key) === controller) runningCustomApiRequests.delete(key);
+    }
+  }
+
+  /** 发一次流式请求，返回完整回复文本。 */
+  private async streamOnce(ctx: TaskRuntimeContext, url: string, model: string, history: ChatMessage[], signal: AbortSignal): Promise<string> {
+    ctx.terminal(`$ POST ${url} (model=${model}, stream=true)\n`);
+    {
       const res = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders(this.agent) },
         body: JSON.stringify({ model, messages: history, stream: true }),
-        signal: controller.signal,
+        signal,
       });
       if (!res.ok || !res.body) {
         const body = await res.text().catch(() => "");
@@ -338,16 +357,7 @@ export class CustomApiAdapter implements AgentAdapter {
           }
         }
       }
-      history.push({ role: "assistant", content: full });
-      apiConversations.set(key, history);
-      ctx.agentMessage(full || "(空响应)");
-      ctx.setStatus("review");
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      ctx.agentMessage(`自定义 API Agent 调用失败：${(err as Error).message}`);
-      ctx.setStatus("failed");
-    } finally {
-      if (runningCustomApiRequests.get(key) === controller) runningCustomApiRequests.delete(key);
+      return full;
     }
   }
 

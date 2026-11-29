@@ -8,6 +8,9 @@ import { planSubtasks } from "../services/subtaskPlannerService.ts";
 import { planMultiAgentTask } from "../services/multiAgentPlannerService.ts";
 import { bus } from "../eventBus.ts";
 import { startSSE } from "./sseHelper.ts";
+import { searchMessages } from "../services/messageSearchService.ts";
+import { createPreviewLink, previewSecurityHeaders, resolvePreviewRequest } from "../services/filePreviewService.ts";
+import { getWorkspace } from "../services/workspaceService.ts";
 import type { ApprovalDecision, MultiAgentPlan, PermissionMode } from "../types.ts";
 
 interface CreateTaskBody {
@@ -62,6 +65,8 @@ interface TaskModelBody {
 interface DecideApprovalBody {
   decision: ApprovalDecision;
   note?: string;
+  /** 回答 Agent 的提问时：问题 id → 答案列表。 */
+  answers?: Record<string, string[]>;
 }
 
 interface EnqueueBody {
@@ -98,6 +103,11 @@ interface ReorderQueueBody {
 
 export function registerTaskRoutes(app: FastifyInstance) {
   app.get("/api/tasks", { preHandler: requireAuth }, async () => taskManager.listTasks());
+
+  // 在所有任务的消息正文里查关键词，返回命中的任务和命中的那一小段话。
+  app.get<{ Querystring: { q?: string } }>("/api/tasks/search", { preHandler: requireAuth }, async (req) =>
+    searchMessages("tasks", typeof req.query.q === "string" ? req.query.q : ""),
+  );
 
   app.post<{ Body: PlanSubtasksBody }>("/api/tasks/plan-subtasks", { preHandler: requireAuth }, async (req, reply) => {
     const prompt = textField(req.body?.prompt, "prompt");
@@ -378,6 +388,41 @@ export function registerTaskRoutes(app: FastifyInstance) {
     }
   });
 
+  // 产出文件预览：先登录换一个临时地址（只能读这个任务工作区里的文件），页面再按地址加载。
+  app.post<{ Params: { id: string }; Body: { path?: string } }>("/api/tasks/:id/preview-link", { preHandler: requireAuth }, async (req, reply) => {
+    const task = taskManager.getTask(req.params.id);
+    const workspace = task ? getWorkspace(task.workspaceId) : null;
+    if (!task || !workspace) {
+      reply.code(404);
+      return { error: "找不到这个任务的工作区" };
+    }
+    try {
+      return createPreviewLink(workspace.path, String(req.body?.path ?? ""));
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  // 不走登录：地址里的 token 就是凭证（沙箱 iframe 里的网页拿不到 Cookie）。
+  app.get<{ Params: { token: string; "*": string } }>("/api/preview/:token/*", async (req, reply) => {
+    let target: ReturnType<typeof resolvePreviewRequest>;
+    try {
+      // 自己从原始地址里取路径再逐段解码（文件名里有 % 之类的字符时不会被解码两次）。
+      const rawPath = (req.raw.url ?? "").split("?")[0]!.split("/").slice(4);
+      target = resolvePreviewRequest(req.params.token, rawPath.map((part) => decodeURIComponent(part)).join("/"));
+    } catch (err) {
+      reply.code(404).type("text/plain; charset=utf-8");
+      return (err as Error).message;
+    }
+    if (!target) {
+      reply.code(410).type("text/plain; charset=utf-8");
+      return "预览地址已过期，请回到 Xgent 重新点「预览」";
+    }
+    reply.headers(previewSecurityHeaders(target.contentType)).type(target.contentType);
+    return reply.send(fs.createReadStream(target.file));
+  });
+
   app.get<{ Params: { id: string } }>("/api/tasks/:id/files", { preHandler: requireAuth }, async (req) =>
     taskManager.getFiles(req.params.id)
   );
@@ -584,13 +629,13 @@ export function registerTaskRoutes(app: FastifyInstance) {
     { preHandler: requireAuth },
     async (req, reply) => {
       const { approvalId } = req.params;
-      const { taskId, decision, note } = req.body ?? ({} as DecideApprovalBody & { taskId: string });
+      const { taskId, decision, note, answers } = req.body ?? ({} as DecideApprovalBody & { taskId: string });
       if (!taskId || !decision) {
         reply.code(400);
         return { error: "taskId / decision 为必填项" };
       }
       try {
-        const approval = taskManager.approveAction(taskId, approvalId, decision, note, "admin");
+        const approval = taskManager.approveAction(taskId, approvalId, decision, note, "admin", answers);
         return approval;
       } catch (err) {
         reply.code(400);

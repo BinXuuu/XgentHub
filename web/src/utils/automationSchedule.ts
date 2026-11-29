@@ -1,6 +1,7 @@
 // 定时任务表单里的「运行时间」和 RRULE 字符串互转（服务端测试直接导入这个文件）。规则格式和 Codex 自动化一样。
 
-export type ScheduleMode = "hourly" | "daily" | "weekdays" | "weekly";
+/** none：不按时间跑，只手动或用 Webhook 触发（规则存成空字符串）。 */
+export type ScheduleMode = "hourly" | "daily" | "weekdays" | "weekly" | "none";
 export const WEEKDAYS = [
   { code: "MO", label: "一" },
   { code: "TU", label: "二" },
@@ -37,6 +38,7 @@ function splitTime(time: string): [number, number] {
 }
 
 export function buildRrule(form: ScheduleForm): string {
+  if (form.mode === "none") return "";
   if (form.mode === "hourly") {
     const interval = Math.round(form.intervalHours);
     if (!Number.isFinite(interval) || interval < 1 || interval > 720) throw new Error("间隔要在 1–720 小时之间");
@@ -54,6 +56,7 @@ export function buildRrule(form: ScheduleForm): string {
 
 /** 编辑已有定时任务时把规则还原成表单；认不出来的规则回到默认值。 */
 export function formFromRrule(rrule: string): ScheduleForm {
+  if (!rrule.trim()) return { ...DEFAULT_SCHEDULE, mode: "none" };
   const fields = new Map(
     rrule
       .replace(/^RRULE:/i, "")

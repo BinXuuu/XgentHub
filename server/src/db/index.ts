@@ -505,6 +505,13 @@ for (const statement of [
   "ALTER TABLE workspaces ADD COLUMN tool_ids TEXT NOT NULL DEFAULT '[]'",
   "ALTER TABLE workspaces ADD COLUMN skill_ids TEXT NOT NULL DEFAULT '[]'",
   "ALTER TABLE agent_roles ADD COLUMN knowledge_group_ids TEXT NOT NULL DEFAULT '[]'",
+  // 定时任务的 Webhook 地址里那串密钥；NULL 表示没开 Webhook。
+  "ALTER TABLE automations ADD COLUMN webhook_token TEXT",
+  // Agent 中途向你提问（Codex 的 request_user_input、MCP 要你填信息）：借审批的流程走，问题和回答存这两列。
+  "ALTER TABLE approvals ADD COLUMN questions TEXT",
+  "ALTER TABLE approvals ADD COLUMN answers TEXT",
+  // Agent 回复末尾附带的问题和选项（Codex 平时不停下来问，而是把问题放进回复里），界面显示成可点的按钮。
+  "ALTER TABLE task_messages ADD COLUMN questions TEXT",
 ]) {
   try {
     db.exec(statement);
@@ -590,6 +597,10 @@ export function migrateToWorkspaceResources(): void {
 }
 
 runMigrationOnce("2026-10-12-workspace-resources", migrateToWorkspaceResources);
+// 消息记录（左下角铃铛）上线前的通知从来没在页面上显示过，不算「未读」：一次性标成已读，免得一升级就显示 99+。
+runMigrationOnce("2026-11-29-notification-center", () => {
+  db.prepare("UPDATE notifications SET read_at = ? WHERE read_at IS NULL").run(new Date().toISOString());
+});
 
 db.exec("UPDATE chats SET status = 'failed' WHERE status = 'running'");
 

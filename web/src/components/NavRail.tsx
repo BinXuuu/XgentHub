@@ -8,6 +8,7 @@ import {
   MessageSquareText,
   Moon,
   Network,
+  Settings,
   Store,
   Sparkles,
   Sun,
@@ -17,9 +18,10 @@ import {
 import { api } from "../api/client";
 import type { TaskStatus, UpdateInfo } from "../api/types";
 import { UpdateCenter } from "./UpdateCenter";
+import { NotificationBell, useUnreadNotifications } from "./NotificationCenter";
 import { useTheme } from "../hooks/useTheme";
 
-export type NavView = "dashboard" | "chats" | "tasks" | "automations" | "agents" | "knowledge" | "skills" | "tools" | "mcp" | "catalog";
+export type NavView = "dashboard" | "chats" | "tasks" | "automations" | "agents" | "knowledge" | "skills" | "tools" | "mcp" | "catalog" | "settings";
 
 interface Props {
   activeView: NavView;
@@ -27,6 +29,8 @@ interface Props {
   taskCounts: Record<TaskStatus, number>;
   /** 定时任务里跑完了还没看的次数。 */
   automationUnread?: number;
+  /** 消息记录里点一条：打开对应任务。 */
+  onOpenTask?: (taskId: string) => void;
 }
 
 const NAV_ITEMS: { id: NavView; icon: LucideIcon; label: string }[] = [
@@ -42,7 +46,7 @@ const NAV_ITEMS: { id: NavView; icon: LucideIcon; label: string }[] = [
   { id: "catalog", icon: Store, label: "推荐" },
 ];
 
-export function NavRail({ activeView, onViewChange, taskCounts, automationUnread = 0 }: Props) {
+export function NavRail({ activeView, onViewChange, taskCounts, automationUnread = 0, onOpenTask }: Props) {
   const runningCount = taskCounts.running ?? 0;
   const [theme, setTheme] = useTheme();
 
@@ -120,6 +124,21 @@ export function NavRail({ activeView, onViewChange, taskCounts, automationUnread
 
       <div className="nav-rail-footer">
 
+      <NotificationBell className="nav-rail-item nav-rail-bell" onOpenTask={onOpenTask} />
+
+      <button
+        className={`nav-rail-item nav-rail-settings ${activeView === "settings" ? "active" : ""}`}
+        type="button"
+        onClick={() => onViewChange("settings")}
+        title="设置"
+        aria-pressed={activeView === "settings"}
+      >
+        <span className="nav-icon" aria-hidden="true">
+          <Settings size={21} strokeWidth={2.1} />
+        </span>
+        <span className="nav-label">设置</span>
+      </button>
+
       <button
         className={`nav-rail-version ${hasUpdate ? "has-update" : ""}`}
         type="button"
@@ -158,9 +177,10 @@ export function BottomNav({
   taskCounts,
   automationUnread = 0,
 }: Props) {
-  const [theme, setTheme] = useTheme();
   const runningCount = taskCounts.running ?? 0;
   const approvalCount = taskCounts.needs_approval ?? 0;
+  // 手机上消息记录在「设置」页里，未读的话设置按钮上带个点。
+  const [unreadMessages] = useUnreadNotifications();
 
   return (
     <nav className="bottom-nav" aria-label="底部导航">
@@ -185,8 +205,10 @@ export function BottomNav({
         );
       })}
       </div>
-      <button className="bottom-nav-item bottom-nav-theme" aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"} onClick={() => setTheme((value) => value === "dark" ? "light" : "dark")}>
-        <span className="nav-icon" aria-hidden="true">{theme === "dark" ? <Sun size={19} /> : <Moon size={19} />}</span><span className="nav-label">{theme === "dark" ? "亮色" : "暗色"}</span>
+      {/* 手机上主题、版本、退出登录都在「设置」里。 */}
+      <button className={`bottom-nav-item bottom-nav-theme ${activeView === "settings" ? "active" : ""}`} onClick={() => onViewChange("settings")}>
+        <span className="nav-icon" aria-hidden="true"><Settings size={19} /></span><span className="nav-label">设置</span>
+        {unreadMessages > 0 && <span className="nav-badge nav-badge-update" title={`${unreadMessages} 条未读消息`} />}
       </button>
     </nav>
   );

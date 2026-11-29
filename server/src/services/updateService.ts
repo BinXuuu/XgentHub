@@ -14,10 +14,12 @@ const UPDATE_REPO = (process.env.AGENTHUB_UPDATE_REPO || "BinXuuu/XgentHub").tri
 const API_BASE = (process.env.AGENTHUB_UPDATE_API_BASE || "https://api.github.com").replace(/\/+$/, "");
 const RAW_BASE = (process.env.AGENTHUB_UPDATE_RAW_BASE || "https://raw.githubusercontent.com").replace(/\/+$/, "");
 const ARCHIVE_BASE = (process.env.AGENTHUB_UPDATE_ARCHIVE_BASE || "https://codeload.github.com").replace(/\/+$/, "");
+// 安装包版的新安装包下载页（应用版启动后台时传进来）；没给就只提示「到官网下载」。
+const DOWNLOAD_URL = (process.env.XGENT_DOWNLOAD_URL || "").trim() || null;
 const CHECK_TTL_MS = 6 * 60 * 60 * 1000;
 const STATUS_FILE = path.join(repoRoot, "logs", "update-status.json");
 
-export type InstallMode = "archive" | "git" | "dev";
+export type InstallMode = "archive" | "git" | "installer" | "dev";
 
 export interface UpdateInfo {
   repo: string;
@@ -27,8 +29,10 @@ export interface UpdateInfo {
   available: boolean;
   notes: string;
   mode: InstallMode;
-  /** mode 为 dev 时说明为什么不能自动更新。 */
+  /** mode 为 dev / installer 时说明为什么不能在程序里更新、该怎么换新版本。 */
   modeReason: string | null;
+  /** 安装包版：新安装包的下载页（没配置时为 null）。 */
+  downloadUrl: string | null;
   checkedAt: string;
   error: string | null;
 }
@@ -84,16 +88,22 @@ export function extractChangelogSection(markdown: string, version: string): stri
 /**
  * archive：安装包 / 解压安装（没有 .git），下载新版本的压缩包覆盖程序文件。
  * git：从这个开源仓库 git clone 下来的，直接切到新版本标签。
+ * installer：自带运行环境的安装包版（程序目录有 bundled-runtime.txt），没有 npm，换新版本靠下载新安装包覆盖安装。
  * dev：开发用的仓库（没关联到更新仓库），不自动更新，免得覆盖开发中的代码。
  */
+const INSTALLER_REASON = "这是安装包版：有新版本时下载新的安装包，双击覆盖安装就行，数据和设置都会保留。";
+
 /** root 默认是程序所在目录；测试会传一个临时仓库进来。 */
 export function detectInstallMode(root: string = repoRoot): { mode: InstallMode; reason: string | null } {
   const forced = process.env.AGENTHUB_UPDATE_MODE;
   if (forced === "archive" || forced === "git" || forced === "dev") return { mode: forced, reason: forced === "dev" ? "已通过 AGENTHUB_UPDATE_MODE=dev 关闭自动更新" : null };
   // Docker 版（镜像里设了 AGENTHUB_UPDATE_MODE=docker）：程序在镜像里，换新版本是拉新镜像，不能在容器里改文件。
+  if (forced === "installer") return { mode: "installer", reason: INSTALLER_REASON };
   if (forced === "docker") return { mode: "dev", reason: "Docker 版不在程序里更新：在宿主机的项目目录运行 git pull && docker compose up -d --build 换成新版本（用发布好的镜像则是 docker compose pull && docker compose up -d），数据卷里的数据不受影响。" };
   // 安装包版自带运行环境、没有 npm，没法下载源码重新构建：有新版本时下载新安装包覆盖安装（数据和设置保留）。
-  if (fs.existsSync(path.join(root, "bundled-runtime.txt"))) return { mode: "dev", reason: "这是安装包版：有新版本时到官网下载新的安装包，双击覆盖安装就行，数据和设置都会保留。" };
+  if (fs.existsSync(path.join(root, "bundled-runtime.txt"))) {
+    return { mode: "installer", reason: INSTALLER_REASON };
+  }
   if (!fs.existsSync(path.join(root, ".git"))) return { mode: "archive", reason: null };
   let origin = "";
   try {
@@ -133,6 +143,7 @@ export async function checkForUpdate(force = false): Promise<UpdateInfo> {
     notes: "",
     mode,
     modeReason: reason,
+    downloadUrl: mode === "installer" ? DOWNLOAD_URL : null,
     checkedAt: new Date().toISOString(),
     error: null,
   };
@@ -178,7 +189,7 @@ function runningTaskCount(): number {
 
 export async function startUpdate(): Promise<{ started: true; fromVersion: string; toVersion: string }> {
   const info = await checkForUpdate(true);
-  if (info.mode === "dev") throw new Error(info.modeReason ?? "当前安装方式不支持自动更新");
+  if (info.mode === "dev" || info.mode === "installer") throw new Error(info.modeReason ?? "当前安装方式不支持自动更新");
   if (info.error) throw new Error(info.error);
   if (!info.available || !info.latestTag || !info.latestVersion) throw new Error(`已经是最新版本（${info.currentVersion}）`);
   const status = readUpdateStatus();

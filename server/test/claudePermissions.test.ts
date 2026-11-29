@@ -124,3 +124,26 @@ test("完全访问 never asks: no permission prompt tool, runs straight through"
   assert.ok(lastArgs.includes("--dangerously-skip-permissions"));
   assert.equal(lastArgs.includes("--permission-prompt-tool"), false);
 });
+
+test("images go to Claude Code as real image blocks (stream-json input), even in 完全访问", async () => {
+  const inputFile = path.join(env.root, "claude-input.jsonl");
+  process.env.FAKE_CLAUDE_INPUT_FILE = inputFile;
+  try {
+    const { dir, workspace } = newWorkspace("claude-image");
+    const png = path.join(dir, "shot.png");
+    // 1x1 透明 PNG
+    fs.writeFileSync(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64"));
+    const task = taskManager.createTask({ agentId: "claude-code", workspaceId: workspace.id, title: "看图", prompt: "看看这张图", images: [png], permissionMode: "full", actor: "test" });
+    await waitStatus(task.id, ["review"]);
+    const lastArgs = JSON.parse(fs.readFileSync(argsFile, "utf8").trim().split("\n").at(-1)!);
+    assert.ok(lastArgs.includes("--input-format"), "images need stream-json input");
+    assert.equal(lastArgs.includes("--permission-prompt-tool"), false, "full access still never asks");
+    const content = JSON.parse(fs.readFileSync(inputFile, "utf8").trim().split("\n").at(-1)!);
+    assert.equal(content[0].type, "text");
+    assert.match(content[0].text, /看看这张图/);
+    assert.deepEqual([content[1].type, content[1].source.type, content[1].source.media_type], ["image", "base64", "image/png"]);
+    assert.equal(content[1].source.data, fs.readFileSync(png).toString("base64"));
+  } finally {
+    delete process.env.FAKE_CLAUDE_INPUT_FILE;
+  }
+});

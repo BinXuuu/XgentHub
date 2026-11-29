@@ -2,6 +2,7 @@ import { textField } from "./validation.ts";
 import type { FastifyInstance } from "fastify";
 import { requireAuth } from "../auth.ts";
 import { chatService } from "../services/chatService.ts";
+import { searchMessages } from "../services/messageSearchService.ts";
 
 interface CreateChatBody {
   agentId: string;
@@ -33,6 +34,11 @@ interface SendChatMessageBody {
 
 export function registerChatRoutes(app: FastifyInstance) {
   app.get("/api/chats", { preHandler: requireAuth }, async () => chatService.listChats());
+
+  // 在所有聊天的消息正文里查关键词。
+  app.get<{ Querystring: { q?: string } }>("/api/chats/search", { preHandler: requireAuth }, async (req) =>
+    searchMessages("chats", typeof req.query.q === "string" ? req.query.q : ""),
+  );
 
   app.post<{ Body: CreateChatBody }>("/api/chats", { preHandler: requireAuth }, async (req, reply) => {
     const agentId = textField(req.body?.agentId, "agentId");

@@ -4,6 +4,9 @@ import { copyText } from "../utils/clipboard";
 import type { ChatConversation } from "../api/types";
 import { useRowMenu } from "./useRowMenu";
 import { confirmDialog } from "../utils/dialog";
+import { useMessageSearch } from "../hooks/useMessageSearch";
+import { requestMessageFocus } from "../utils/messageFocus";
+import { SearchSnippet } from "./SearchSnippet";
 
 function timeAgo(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -38,6 +41,8 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
   const skipBlurSaveRef = useRef(false);
   const busyChatRef = useRef<string | null>(null);
   const normalizedKeyword = keyword.trim().toLocaleLowerCase();
+  const searchRevision = `${chats.length}:${chats[0]?.updatedAt ?? ""}`;
+  const { hits: contentHits, searching } = useMessageSearch("chats", keyword, searchRevision);
   const agentOptions = useMemo(() => {
     const seen = new Set<string>();
     return chats
@@ -58,9 +63,9 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
       const matchesAgent = agentFilter === "all" || agentKey === agentFilter;
       const matchesStatus = statusFilter === "all" || chat.status === statusFilter;
       const searchText = [chat.title, chat.agentId, chat.agentKind, chat.status].join(" ").toLocaleLowerCase();
-      return matchesAgent && matchesStatus && (!normalizedKeyword || searchText.includes(normalizedKeyword));
+      return matchesAgent && matchesStatus && (!normalizedKeyword || searchText.includes(normalizedKeyword) || contentHits.has(chat.id));
     });
-  }, [agentFilter, chats, normalizedKeyword, statusFilter]);
+  }, [agentFilter, chats, contentHits, normalizedKeyword, statusFilter]);
 
   function beginRename(chat: ChatConversation) {
     setEditingChatId(chat.id);
@@ -172,13 +177,13 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
         </label>
         <label className="list-search">
           <span className="sr-only">查找聊天</span>
-          <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="查找聊天关键词" />
+          <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="查找聊天和对话内容" />
         </label>
       </div>
       <div className="task-list chat-session-list">
         {filteredChats.length === 0 && (
           <div className="empty-state">
-            {chats.length === 0 ? "这里还没有聊天，点击上方“新建聊天”开始" : "没有匹配的聊天"}
+            {chats.length === 0 ? "这里还没有聊天，点击上方“新建聊天”开始" : searching ? "正在查找对话内容…" : "没有匹配的聊天"}
           </div>
         )}
         {filteredChats.map((chat) => (
@@ -187,6 +192,8 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
             className={`task-row chat-row ${chat.id === selectedChatId ? "selected" : ""} ${chat.status === "running" ? "running" : ""}`}
             onClick={() => {
               closeMenu();
+              const hit = normalizedKeyword ? contentHits.get(chat.id) : undefined;
+              if (hit) requestMessageFocus(chat.id, hit.messageId);
               onSelect(chat.id);
             }}
           >
@@ -239,6 +246,7 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
               <span>{chat.agentId}</span>
               <span>{timeAgo(chat.updatedAt)}</span>
             </div>
+            {normalizedKeyword && contentHits.get(chat.id) && <SearchSnippet hit={contentHits.get(chat.id)!} keyword={keyword} />}
             {rowMessage?.id === chat.id && <span className="task-row-inline-message">{rowMessage.text}</span>}
             <div className="task-row-actions" onClick={(event) => event.stopPropagation()}>
               <button

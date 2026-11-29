@@ -64,7 +64,9 @@ import type {
   ModelOption,
   PermissionMode,
   QueuedMessage,
+  MessageQuestion,
   Task,
+  UserQuestion,
   TaskEvent,
   TaskFlowSnapshot,
   TaskMessage,
@@ -136,6 +138,7 @@ function rowToMessage(row: any): TaskMessage {
     content: row.content,
     images: safeJsonParse(row.images ?? "[]", []) as string[],
     createdAt: row.created_at,
+    questions: parseJsonColumn<MessageQuestion[]>(row.questions),
   };
 }
 
@@ -155,7 +158,54 @@ function rowToApproval(row: any): Approval {
     note: row.note,
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
+    questions: parseJsonColumn<UserQuestion[]>(row.questions),
+    answers: parseJsonColumn<Record<string, string[]>>(row.answers),
   };
+}
+
+/** 只留有标题的问题、只要字符串选项，最多 5 个问题、每个 8 个选项。 */
+function cleanMessageQuestions(raw: unknown): MessageQuestion[] | null {
+  if (!Array.isArray(raw)) return null;
+  const list = raw
+    .map((item) => ({
+      title: String(item?.title ?? "").trim().slice(0, 500),
+      options: Array.isArray(item?.options)
+        ? item.options.map((o: unknown) => String(o ?? "").trim().slice(0, 200)).filter(Boolean).slice(0, 8)
+        : null,
+    }))
+    .filter((item) => item.title)
+    .slice(0, 5);
+  return list.length ? list : null;
+}
+
+function parseJsonColumn<T>(text: unknown): T | null {
+  if (typeof text !== "string" || !text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** 把回答整理干净：只留问过的问题、只要字符串、去空；密码类的另存一份打码的给记录用。 */
+export function normalizeAnswers(questions: UserQuestion[], raw: unknown): { real: Record<string, string[]>; stored: Record<string, string[]> } {
+  const real: Record<string, string[]> = {};
+  const stored: Record<string, string[]> = {};
+  const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  for (const question of questions) {
+    const value = input[question.id];
+    const list = (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value])
+      .map((item) => String(item).trim())
+      .filter(Boolean)
+      .slice(0, question.multiple ? 50 : 1)
+      .map((item) => item.slice(0, 4000));
+    const name = question.header || question.question;
+    if (question.required && list.length === 0) throw new Error(`「${name}」还没回答`);
+    if (question.numeric && list.some((item) => !Number.isFinite(Number(item)))) throw new Error(`「${name}」要填数字`);
+    real[question.id] = list;
+    stored[question.id] = question.secret && list.length ? ["（已填写，不保存）"] : list;
+  }
+  return { real, stored };
 }
 
 const PLAN_MODE_INSTRUCTION = [
@@ -212,7 +262,7 @@ function clipTitle(text: string, length = 72): string {
 
 interface PendingApproval {
   taskId: string;
-  resolve: (v: { decision: ApprovalDecision; note: string | null }) => void;
+  resolve: (v: { decision: ApprovalDecision; note: string | null; answers?: Record<string, string[]> }) => void;
 }
 
 interface CachedOptions {
@@ -491,24 +541,25 @@ class TaskManager {
       }
     };
 
-    const addMessage = (role: "user" | "agent" | "system", content: string, images: string[] = []) => {
+    const addMessage = (role: "user" | "agent" | "system", content: string, images: string[] = [], questions: MessageQuestion[] | null = null) => {
       if (!taskStillExists()) return;
       const id = nanoid();
       const createdAt = now();
       try {
-        db.prepare("INSERT INTO task_messages (id, task_id, role, content, images, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+        db.prepare("INSERT INTO task_messages (id, task_id, role, content, images, questions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
           id,
           task.id,
           role,
           content,
           JSON.stringify(images),
+          questions?.length ? JSON.stringify(questions) : null,
           createdAt
         );
       } catch (err) {
         if (!taskStillExists()) return;
         throw err;
       }
-      insertEvent("message", { id, role, content, images });
+      insertEvent("message", { id, role, content, images, ...(questions?.length ? { questions } : {}) });
     };
 
     if (task.planMode && runId && !getAdapter(task.agentId)?.enforcesPlanMode) {
@@ -535,8 +586,14 @@ class TaskManager {
       log: (message: string) => insertEvent("log", { message }),
       terminal: (chunk: string) => insertEvent("terminal", { chunk }),
       // 并行时几个子任务的回复会交错出现在对话里，前面标上是哪个子任务、哪个 Agent。
-      agentMessage: (content: string) =>
-        addMessage("agent", subtaskRun ? `【${subtaskRun.title} · ${opts.agentName ?? task.agentId}】\n${content}` : content),
+      agentMessage: (content: string, extra?: { questions?: MessageQuestion[] }) =>
+        addMessage(
+          "agent",
+          subtaskRun ? `【${subtaskRun.title} · ${opts.agentName ?? task.agentId}】\n${content}` : content,
+          [],
+          // 并行子任务里的提问不做成按钮：点了会发给主任务，对不上是哪个子任务问的。
+          subtaskRun ? null : cleanMessageQuestions(extra?.questions)
+        ),
       fileChange: (path: string, action: FileChange["action"], diff?: string) => {
         if (!taskStillExists()) return;
         if (runId) this.reportedFileChanges.set(runId, (this.reportedFileChanges.get(runId) ?? 0) + 1);
@@ -642,6 +699,54 @@ class TaskManager {
       },
 
       cancelPendingApprovals: (note: string) => this.cancelPendingApprovals(task.id, note),
+
+      // Agent 问你问题：存成一条带问题的审批，界面上显示成问答卡片。
+      askUser: ({ title, reason, questions }) => {
+        if (!taskStillExists() || questions.length === 0) return Promise.resolve(null);
+        const id = nanoid();
+        const createdAt = now();
+        const command = title.slice(0, 500) || "Agent 想问你几个问题";
+        const cwd = workspace?.path ?? "";
+        try {
+          db.prepare(
+            "INSERT INTO approvals (id, task_id, command, cwd, risk_level, reason, status, questions, created_at) VALUES (?, ?, ?, ?, 'low', ?, 'pending', ?, ?)"
+          ).run(id, task.id, command, cwd, reason, JSON.stringify(questions), createdAt);
+        } catch (err) {
+          if (!taskStillExists()) return Promise.resolve(null);
+          throw err;
+        }
+        this.setStatus(task.id, "needs_approval", runId);
+        const approval: Approval = {
+          id,
+          taskId: task.id,
+          command,
+          cwd,
+          riskLevel: "low",
+          reason,
+          status: "pending",
+          note: null,
+          createdAt,
+          resolvedAt: null,
+          questions,
+          answers: null,
+        };
+        insertEvent("approval_requested", approval);
+        bus.publishApproval(task.id, approval);
+        createNotification({
+          level: "warn",
+          title: "Agent 在问你问题",
+          detail: questions.map((q) => q.question).join(" / ").slice(0, 300),
+          taskId: task.id,
+          source: "approval",
+          sourceKey: `approval:${id}`,
+        });
+        return new Promise((resolve) => {
+          this.pendingApprovals.set(id, {
+            taskId: task.id,
+            resolve: ({ decision, answers }) => resolve(decision === "deny" ? null : answers ?? {}),
+          });
+        });
+      },
       setStatus: (status) => this.setStatus(task.id, status, runId),
       setSessionKey: (sessionKey: string) => {
         if (!subtaskRun) db.prepare("UPDATE tasks SET session_key = ? WHERE id = ?").run(sessionKey, task.id);
@@ -1755,7 +1860,8 @@ ${retryNote}` : basePrompt;
     this.launch(taskId, run.id, adapter, ctx, () => adapter.run(ctx, { text: prompt, images }), "Agent 转交执行异常");
   }
 
-  retryTask(taskId: string, note: string | undefined, actor: string): TaskRecoveryAction {
+  /** prompt：发给 Agent 的话（不传就用「请重试当前任务……」的默认说法）；note 照样记进恢复记录和通知。 */
+  retryTask(taskId: string, note: string | undefined, actor: string, prompt?: string): TaskRecoveryAction {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`未知任务: ${taskId}`);
     if (task.status === "running" || task.status === "needs_approval") {
@@ -1813,10 +1919,10 @@ ${retryNote}` : basePrompt;
       detail: { actionId: action.id, sourceRunId: plan.sourceRunId, nextAttempt: plan.nextAttempt, note: cleanNote },
     });
 
-    const prompt = cleanNote
-      ? `请重试当前任务，并优先处理这条恢复说明：${cleanNote}`
-      : "请重试当前任务。请参考上一轮失败或待复核的上下文，继续完成原始目标。";
-    this.dispatchContinue(taskId, prompt, [], actor, "retry", plan.sourceRunId);
+    const message =
+      prompt?.trim() ||
+      (cleanNote ? `请重试当前任务，并优先处理这条恢复说明：${cleanNote}` : "请重试当前任务。请参考上一轮失败或待复核的上下文，继续完成原始目标。");
+    this.dispatchContinue(taskId, message, [], actor, "retry", plan.sourceRunId);
     return action;
   }
 
@@ -2051,7 +2157,8 @@ ${retryNote}` : basePrompt;
       action: "request_task_changes",
       detail: { decisionId: decision.id, runId: latestRun?.id ?? null, note: cleanNote },
     });
-    this.retryTask(taskId, `验收要求修改：${cleanNote}`, actor);
+    // 发给 Agent 的话直接写修改意见（改动页的逐行意见是多行的，套在「重试说明」里读着别扭）。
+    this.retryTask(taskId, `验收要求修改：${cleanNote}`, actor, `验收没通过，请按下面的修改意见继续改：\n\n${cleanNote}`);
     return decision;
   }
 
@@ -2099,13 +2206,22 @@ ${retryNote}` : basePrompt;
     this.dispatchContinue(taskId, next.content, next.images, "queue");
   }
 
-  approveAction(taskId: string, approvalId: string, decision: ApprovalDecision, note: string | undefined, actor: string): Approval {
+  approveAction(
+    taskId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    note: string | undefined,
+    actor: string,
+    rawAnswers?: unknown,
+  ): Approval {
     const row = db.prepare("SELECT * FROM approvals WHERE id = ? AND task_id = ?").get(approvalId, taskId) as any;
     if (!row) throw new Error(`未知审批: ${approvalId}`);
     if (row.status !== "pending") throw new Error(`审批 ${approvalId} 已处理（状态: ${row.status}）`);
 
     const task = this.getTask(taskId);
     if (!task) throw new Error(`未知任务: ${taskId}`);
+    const questions = parseJsonColumn<UserQuestion[]>(row.questions);
+    if (questions) return this.answerQuestions(task, row, questions, decision, note, actor, rawAnswers);
     const rule = decision === "approve_always"
       ? ensureAlwaysAllowRule({ workspaceId: task.workspaceId, agentId: task.agentId, command: row.command })
       : null;
@@ -2139,6 +2255,48 @@ ${retryNote}` : basePrompt;
       pending.resolve({ decision, note: resolvedNote });
     }
 
+    return approval;
+  }
+
+  /** 回答 Agent 的提问（「跳过」就是 deny）。问题不会生成「总是允许」规则。 */
+  private answerQuestions(
+    task: Task,
+    row: any,
+    questions: UserQuestion[],
+    decision: ApprovalDecision,
+    note: string | undefined,
+    actor: string,
+    rawAnswers: unknown,
+  ): Approval {
+    const skipped = decision === "deny";
+    const { real, stored } = skipped ? { real: {}, stored: {} } : normalizeAnswers(questions, rawAnswers);
+    const status = skipped ? "denied" : "approved";
+    const resolvedNote = note ?? (skipped ? "跳过了，让 Agent 自己判断" : null);
+    const resolvedAt = now();
+    const storedText = skipped ? null : JSON.stringify(stored);
+    db.prepare("UPDATE approvals SET status = ?, note = ?, answers = ?, resolved_at = ? WHERE id = ?").run(
+      status,
+      resolvedNote,
+      storedText,
+      resolvedAt,
+      row.id
+    );
+    const approval = rowToApproval({ ...row, status, note: resolvedNote, answers: storedText, resolved_at: resolvedAt });
+    emitTaskEvent({ taskId: task.id, type: "approval_resolved", payload: approval, createdAt: resolvedAt });
+    bus.publishApproval(task.id, approval);
+    markNotificationReadBySourceKey(`approval:${row.id}`);
+    recordAudit({
+      actor,
+      agentId: task.agentId,
+      taskId: task.id,
+      action: skipped ? "skip_agent_question" : "answer_agent_question",
+      detail: { approvalId: row.id, answers: stored },
+    });
+    const pending = this.pendingApprovals.get(row.id);
+    if (pending) {
+      this.pendingApprovals.delete(row.id);
+      pending.resolve({ decision: skipped ? "deny" : "approve_once", note: resolvedNote, answers: real });
+    }
     return approval;
   }
 

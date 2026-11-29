@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { scrollToMessage, takeMessageFocus } from "../../utils/messageFocus";
 import type { ClipboardEvent } from "react";
 import { ChevronDown, Image, ListChecks, Mic, Paperclip, SendHorizontal } from "lucide-react";
 import type { QueuedMessage, TaskEvent, TaskMessage, TaskStatus, WorkspaceSnapshot } from "../../api/types";
@@ -10,6 +11,7 @@ import { LiveActivity } from "./LiveActivity";
 import { RoleMemoryProposals } from "../RoleMemoryProposals";
 import { alertDialog, confirmDialog, errorDialog, promptDialog } from "../../utils/dialog";
 import { AgentText } from "../AgentText";
+import { PREVIEW_LINK_PREFIX, type MarkdownFilePreview } from "../Markdown";
 import { ChatImage } from "../ChatImage";
 
 interface Props {
@@ -26,6 +28,9 @@ interface Props {
   role: { roleId: string; name: string } | null;
   /** 终端输出事件：运行时在对话里显示「正在做什么」 */
   liveEvents?: TaskEvent[];
+  /** 这个任务改过的文件（相对工作区）：回复里用 `代码` 写到它们时可以点开预览 */
+  changedFiles?: string[];
+  onPreviewFile?: (path: string) => void;
 }
 
 const IMAGE_LINK_RE = /\[[^\]]*]\(([^)]*\.(?:png|jpe?g|gif|webp|bmp)(?:[?#][^)]*)?)\)/gi;
@@ -83,11 +88,32 @@ function imageUrl(taskId: string, path: string): string {
 const IMAGE_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp)(?:[?#].*)?$/i;
 const INLINE_IMAGE_RE = /!\[[^\]]*]\(([^)\s]+)[^)]*\)/g;
 
+/** 去掉 Agent 常写在文件链接后面的行号（a.ts:12、a.ts:12:3、a.ts#L12）。 */
+function stripLineSuffix(value: string): string {
+  return value.replace(/#L\d+(?:-L?\d+)?$/i, "").replace(/(?::\d+){1,2}$/, "");
+}
+
+function normalizeRelative(value: string): string {
+  return stripLineSuffix(value.trim()).replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+/** 行内代码对上了这个任务改过的哪个文件（完全一样，或者只写了文件名 / 后半截且只对上一个）。 */
+export function matchChangedFile(text: string, changed: string[]): string | null {
+  const value = normalizeRelative(text);
+  if (!value || /\s/.test(value) || !/\.[A-Za-z0-9]{1,8}$/.test(value)) return null;
+  const lower = value.toLowerCase();
+  const normalized = changed.map((path) => ({ path, key: path.replace(/\\/g, "/").toLowerCase() }));
+  const exact = normalized.find((item) => item.key === lower || item.key.endsWith(`:/${lower}`) || lower.endsWith(`/${item.key}`));
+  if (exact) return exact.path;
+  const tail = normalized.filter((item) => item.key.endsWith(`/${lower}`));
+  return tail.length === 1 ? tail[0]!.path : null;
+}
+
 function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "图片";
 }
 
-export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [] }: Props) {
+export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [], changedFiles = [], onPreviewFile }: Props) {
   const busy = status === "running" || status === "needs_approval";
   // 这一轮从最后一条消息之后开始（排队消息接着跑时，LiveActivity 会按终端里的启动行重新算）
   const lastMessageAt = messages.length ? Date.parse(messages[messages.length - 1]!.createdAt) : NaN;
@@ -95,11 +121,32 @@ export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMo
   const [planBusy, setPlanBusy] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const hasAgentReply = Boolean(planModeSince) && messages.some((message) => message.role === "agent" && message.createdAt > planModeSince!);
-  // 回复正文里指向本机图片的 ![]() 和链接，换成任务的图片接口；别的本机文件照旧（浏览器打不开 file: 链接）。
+  // 回复正文里指向本机图片的 ![]() 和链接，换成任务的图片接口；
+  // 别的文件：本机路径和相对路径的链接点了在 Xgent 里预览（服务端只放行这个任务工作区里的文件）。
   const resolveLocalImage = (url: string) => {
-    const local = normalizeImagePath(url);
-    return local && IMAGE_FILE_RE.test(local) ? imageUrl(taskId, local) : null;
+    // Markdown 会把 C:\a\b 里的反斜杠编码成 %5C，先解回来再认路径（file:/// 地址由 normalizeImagePath 自己解码）。
+    let plain = url;
+    if (!/^file:/i.test(url)) {
+      try {
+        plain = decodeURIComponent(url);
+      } catch {
+        // 保持原样
+      }
+    }
+    const local = normalizeImagePath(plain);
+    if (local && IMAGE_FILE_RE.test(local)) return imageUrl(taskId, local);
+    if (!onPreviewFile) return null;
+    if (local) return `${PREVIEW_LINK_PREFIX}${encodeURIComponent(stripLineSuffix(local))}`;
+    const relative = plain.trim();
+    if (!relative || /^[a-z][a-z0-9+.-]*:/i.test(relative) || relative.startsWith("/") || relative.startsWith("#") || IMAGE_FILE_RE.test(relative)) return null;
+    return `${PREVIEW_LINK_PREFIX}${encodeURIComponent(normalizeRelative(relative))}`;
   };
+  const changedKey = changedFiles.join("|");
+  const filePreview = useMemo<MarkdownFilePreview | undefined>(
+    () => (onPreviewFile ? { open: onPreviewFile, matchCode: (text) => matchChangedFile(text, changedFiles) } : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onPreviewFile, changedKey]
+  );
 
   const [snapshots, setSnapshots] = useState<WorkspaceSnapshot[]>([]);
   const [restoringId, setRestoringId] = useState<string | null>(null);
@@ -181,11 +228,24 @@ export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMo
     handleImagePaste(e, (files) => attachRef.current?.handleFiles(files));
   }
 
+  // 从搜索结果跳到某条消息后，记下当时的消息条数；条数没变之前不再自动滚到底，免得刚跳过去又被拉回去。
+  const focusedAtLengthRef = useRef<number | null>(null);
+
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
+    if (focusedAtLengthRef.current === messages.length) return;
+    focusedAtLengthRef.current = null;
     list.scrollTop = list.scrollHeight;
   }, [messages.length, status]);
+
+  // 从搜索结果点进来时，跳到命中的那条消息（放在滚到底部之后执行）。
+  useEffect(() => {
+    const target = takeMessageFocus(taskId, messages.map((m) => m.id));
+    if (!target) return;
+    focusedAtLengthRef.current = messages.length;
+    scrollToMessage(listRef.current, target);
+  }, [taskId, messages.length]);
 
   useEffect(() => {
     if (!listening) {
@@ -286,6 +346,20 @@ export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMo
     }
   }
 
+  // 点 Agent 回复下面的选项：直接当作你的回复发出去。
+  async function replyWith(answer: string) {
+    if (sending || busy) return;
+    setSending(true);
+    try {
+      await api.sendMessage(taskId, answer, []);
+      onMessageSent?.();
+    } catch (err) {
+      void errorDialog(err);
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function addToQueue() {
     if (!canSubmit || sending) return;
     setSending(true);
@@ -305,13 +379,15 @@ export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMo
     <div className="chat-tab-shell">
       <div className="chat-list" ref={listRef}>
         {messages.length === 0 && <div className="empty-state">暂无对话</div>}
-        {messages.map((m) => {
+        {messages.map((m, index) => {
+          // 只有最后一条 Agent 回复里的问题能点（后面你已经回过话的，就只是历史记录）。
+          const answerable = m.role === "agent" && index === messages.length - 1 && !busy;
           // 回复里用 ![]() 直接显示的图片不再在下面重复列一遍。
           const inline = new Set([...m.content.matchAll(INLINE_IMAGE_RE)].map((match) => normalizeImagePath(match[1] ?? "")));
           const renderedImages = Array.from(new Set([...m.images, ...extractReturnedImagePaths(m.content).filter((img) => !inline.has(img))]));
           const snapshot = snapshotByMessage.get(m.id);
           return (
-            <div key={m.id} className={`chat-bubble ${m.role}`}>
+            <div key={m.id} data-message-id={m.id} className={`chat-bubble ${m.role}`}>
               <div className="role-label">
                 <span>{m.role === "user" ? "你" : m.role === "agent" ? (role?.name ?? "Agent") : "系统"}</span>
                 {role && m.role !== "system" && m.content && (
@@ -331,7 +407,33 @@ export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMo
                   </button>
                 )}
               </div>
-              {m.content && (m.role === "agent" ? <AgentText text={m.content} resolveLocal={resolveLocalImage} /> : <div>{m.content}</div>)}
+              {m.content && (m.role === "agent" ? <AgentText text={m.content} resolveLocal={resolveLocalImage} filePreview={filePreview} /> : <div>{m.content}</div>)}
+              {m.role === "agent" && m.questions?.some((q) => q.options?.length) && (
+                <div className="chat-quick-replies">
+                  {m.questions
+                    .filter((q) => q.options?.length)
+                    .map((q, qi) => (
+                      <div className="chat-quick-reply-group" key={qi}>
+                        {(m.questions?.length ?? 0) > 1 && <span className="chat-quick-reply-title">{q.title}</span>}
+                        <div className="chat-quick-reply-options">
+                          {q.options!.map((option) => (
+                            <button
+                              key={option}
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={!answerable || sending}
+                              title={answerable ? `回复「${option}」` : "这个问题已经过去了，要改主意直接发消息"}
+                              onClick={() => void replyWith((m.questions?.length ?? 0) > 1 ? `${q.title}：${option}` : option)}
+                            >
+                              {option}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  {answerable && <span className="chat-quick-reply-hint">点一个直接回复，或者在下面自己写</span>}
+                </div>
+              )}
               {renderedImages.length > 0 && (
                 <div className="chat-attachments">
                   {renderedImages.map((img, index) => (

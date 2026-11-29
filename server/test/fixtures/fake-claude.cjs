@@ -14,6 +14,8 @@ if (process.env.FAKE_CLAUDE_ENV_FILE) {
 }
 // CodeBuddy 不带 --permission-prompt-tool，只要是 stream-json 输入就会在 stdout 发权限询问（FAKE_CLI_ASK_ON_STREAM_INPUT=1 模拟它）。
 const interactive = args.includes("--permission-prompt-tool") || (process.env.FAKE_CLI_ASK_ON_STREAM_INPUT === "1" && args.includes("--input-format"));
+// 不问权限、但用 stream-json 输入（比如完全访问时带图片）：一行一条消息，收到就干活，不等 stdin 结束。
+const jsonInput = args.includes("--input-format");
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 const REQUEST_ID = "req-1";
 const TOOL_INPUT = { command: "mkdir out-dir", description: "Create out-dir directory" };
@@ -44,13 +46,19 @@ let buffer = "";
 let started = false;
 process.stdin.on("data", (chunk) => {
   buffer += chunk.toString("utf8");
-  if (!interactive) return;
+  if (!interactive && !jsonInput) return;
   let idx;
   while ((idx = buffer.indexOf("\n")) >= 0) {
     const line = buffer.slice(0, idx).trim();
     buffer = buffer.slice(idx + 1);
     if (!line) continue;
     const msg = JSON.parse(line);
+    if (msg.type === "user" && process.env.FAKE_CLAUDE_INPUT_FILE) fs.appendFileSync(process.env.FAKE_CLAUDE_INPUT_FILE, JSON.stringify(msg.message.content) + "\n");
+    if (msg.type === "user" && !interactive) {
+      out({ type: "system", subtype: "init", session_id: "fake-session", model: "claude-fake-default" });
+      runTool();
+      continue;
+    }
     if (msg.type === "user" && !started) {
       started = true;
       out({ type: "system", subtype: "init", session_id: "fake-session", model: "claude-fake-default" });
@@ -79,6 +87,6 @@ process.stdin.on("data", (chunk) => {
 });
 process.stdin.on("end", () => {
   // 非交互模式（完全访问 / 计划模式）：整段 stdin 就是 prompt，直接干完。
-  if (!interactive) runTool();
+  if (!interactive && !jsonInput) runTool();
   process.exit(0);
 });

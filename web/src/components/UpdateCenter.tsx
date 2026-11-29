@@ -152,7 +152,7 @@ export function UpdateCenter({ info, checking, onCheck, onClose }: Props) {
 
         {!updating && info && (
           <>
-            {info.mode === "dev" && <p className="update-note">{info.modeReason}</p>}
+            {(info.mode === "dev" || info.mode === "installer") && <p className="update-note">{info.modeReason}</p>}
             {info.error && <p className="update-note error">{info.error}</p>}
             {!info.error && info.mode !== "dev" && !info.available && info.latestVersion && <p className="update-note ok">已经是最新版本。</p>}
             {info.available && (
@@ -169,7 +169,13 @@ export function UpdateCenter({ info, checking, onCheck, onClose }: Props) {
                 <RefreshCw size={14} className={checking ? "spin" : ""} />
                 {checking ? "检查中…" : "检查更新"}
               </button>
-              {info.available && info.mode !== "dev" && (
+              {info.available && info.mode === "installer" && info.downloadUrl && (
+                <a className="btn btn-primary" href={info.downloadUrl} target="_blank" rel="noreferrer">
+                  <Download size={14} />
+                  下载 v{info.latestVersion} 安装包
+                </a>
+              )}
+              {info.available && (info.mode === "archive" || info.mode === "git") && (
                 <button type="button" className="btn btn-primary" onClick={() => void runUpdate()} disabled={starting}>
                   <Download size={14} />
                   {starting ? "准备中…" : `更新到 v${info.latestVersion}`}

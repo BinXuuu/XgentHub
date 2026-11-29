@@ -8,11 +8,10 @@ import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
+import { countOpenAiImages, IMAGE_TOKEN_ESTIMATE, openAiContentText, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
+import type { OpenAiChatMessage } from "./chatImages.ts";
 
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
+type ChatMessage = OpenAiChatMessage;
 
 const conversations = new Map<string, ChatMessage[]>();
 const runningTokenEzgoRequests = new Map<string, AbortController>();
@@ -135,7 +134,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
     return;
   }
 
-  if (input.images.length) ctx.log(`TokenEZGO adapter 暂不支持图片附件，已忽略 ${input.images.length} 张图片`);
+  const images = readChatImages(input.images, ctx.log, "推荐 API 中转站");
 
   const history = conversations.get(runtimeKeyOf(ctx)) ?? [
     {
@@ -143,9 +142,11 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
       content: "你是通过 Xgent Hub 推荐 API 中转站调用的模型。请像结对编程助手一样简洁、准确地回答。",
     },
   ];
-  history.push({ role: "user", content: input.text });
-  const requestText = history.map((message) => `${message.role}: ${message.content}`).join("\n\n");
-  const budgetCheck = checkGatewayBudgetBeforeCall({ promptText: requestText, model, budgetLimitCny: ctx.budgetLimitCny });
+  history.push({ role: "user", content: openAiUserContent(input.text, images) });
+  const requestText = history.map((message) => `${message.role}: ${openAiContentText(message.content)}`).join("\n\n");
+  // 图片按每张约 IMAGE_TOKEN_ESTIMATE 个 token 粗估进本地账本。
+  const imageTokens = () => countOpenAiImages(history) * IMAGE_TOKEN_ESTIMATE;
+  const budgetCheck = checkGatewayBudgetBeforeCall({ promptText: requestText, model, budgetLimitCny: ctx.budgetLimitCny, extraPromptTokens: imageTokens() });
   if (!budgetCheck.ok) {
     ctx.agentMessage(budgetCheck.message);
     ctx.setStatus("failed");
@@ -158,13 +159,17 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
   runningTokenEzgoRequests.set(runtimeKeyOf(ctx), controller);
   ctx.setStatus("running");
   try {
-    const reply = await streamChatCompletion(ctx, model, history, controller.signal, partial);
+    const { result: reply, dropped } = await withImageFallback(
+      { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: "推荐 API 中转站" },
+      () => streamChatCompletion(ctx, model, history, controller.signal, partial)
+    );
     const usageRecord = recordGatewayUsage({
       taskId: ctx.taskId,
       model,
       promptText: requestText,
       completionText: reply,
       budgetLimitCny: ctx.budgetLimitCny,
+      extraPromptTokens: imageTokens(),
     });
     ctx.log(
       `推荐网关本地账本：${usageRecord.totalTokens} tokens，估算 ¥${usageRecord.estimatedCostCny}` +
@@ -172,7 +177,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
     );
     history.push({ role: "assistant", content: reply });
     conversations.set(runtimeKeyOf(ctx), history);
-    ctx.agentMessage(reply || "(空响应)");
+    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
     if (controller.signal.aborted) {
@@ -185,6 +190,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
           promptText: requestText,
           completionText: partial.text,
           budgetLimitCny: ctx.budgetLimitCny,
+          extraPromptTokens: imageTokens(),
         });
         ctx.log(`请求被用户停止，按已生成的部分内容记了一笔本地账本：约 ${usageRecord.totalTokens} tokens，估算 ¥${usageRecord.estimatedCostCny}`);
       }

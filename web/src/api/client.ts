@@ -1,4 +1,9 @@
 import type {
+  MessageSearchHit,
+  NotificationPreferences,
+  DataBackup,
+  DataBackupList,
+  DataRestoreResult,
   AgentDescriptor,
   Automation,
   AutomationInput,
@@ -15,6 +20,8 @@ import type {
   CreateCustomAgentInput,
   DomainEvent,
   FileChange,
+  PreviewLink,
+  PhoneAccessStatus,
   ConfigExportResult,
   ConfigImportInput,
   ChatConversation,
@@ -267,6 +274,8 @@ export const api = {
     request<Automation>(`/automations/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) }),
   setAutomationStatus: (id: string, status: AutomationStatus) =>
     request<Automation>(`/automations/${encodeURIComponent(id)}/status`, { method: "POST", body: JSON.stringify({ status }) }),
+  regenerateAutomationWebhook: (id: string) =>
+    request<Automation>(`/automations/${encodeURIComponent(id)}/webhook/regenerate`, { method: "POST", body: "{}" }),
   runAutomation: (id: string) => request<AutomationRun>(`/automations/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" }),
   listAutomationRuns: (id: string) => request<AutomationRun[]>(`/automations/${encodeURIComponent(id)}/runs`),
   markAutomationRead: (id: string, runId?: string) =>
@@ -291,6 +300,8 @@ export const api = {
 
   listTasks: () => request<Task[]>("/tasks"),
   listChats: () => request<ChatConversation[]>("/chats"),
+  searchTaskMessages: (q: string) => request<MessageSearchHit[]>(`/tasks/search?q=${encodeURIComponent(q)}`),
+  searchChatMessages: (q: string) => request<MessageSearchHit[]>(`/chats/search?q=${encodeURIComponent(q)}`),
   createChat: (input: { agentId: string; title: string; model?: string; mcpServerIds?: string[] }) =>
     request<ChatConversation>("/chats", { method: "POST", body: JSON.stringify(input) }),
   getChat: (id: string) => request<ChatConversation>(`/chats/${id}`),
@@ -396,13 +407,15 @@ export const api = {
     request<TaskReviewDecision>(`/tasks/${taskId}/review/request-changes`, { method: "POST", body: JSON.stringify({ note }) }),
   deleteTask: (taskId: string) => request<{ ok: boolean }>(`/tasks/${taskId}`, { method: "DELETE" }),
   getFiles: (taskId: string) => request<FileChange[]>(`/tasks/${taskId}/files`),
+  previewLink: (taskId: string, path: string) =>
+    request<PreviewLink>(`/tasks/${taskId}/preview-link`, { method: "POST", body: JSON.stringify({ path }) }),
   getDiff: (taskId: string) => request<{ diff: string }>(`/tasks/${taskId}/diff`),
 
   listApprovals: (taskId?: string) => request<Approval[]>(taskId ? `/tasks/${taskId}/approvals` : "/approvals"),
-  decideApproval: (approvalId: string, taskId: string, decision: ApprovalDecision, note?: string) =>
+  decideApproval: (approvalId: string, taskId: string, decision: ApprovalDecision, note?: string, answers?: Record<string, string[]>) =>
     request<Approval>(`/approvals/${approvalId}/decide`, {
       method: "POST",
-      body: JSON.stringify({ taskId, decision, note }),
+      body: JSON.stringify({ taskId, decision, note, answers }),
     }),
   listApprovalRules: () => request<AlwaysAllowRule[]>("/approval-rules"),
   deleteApprovalRule: (id: string) => request<{ ok: boolean }>(`/approval-rules/${id}`, { method: "DELETE" }),
@@ -416,6 +429,10 @@ export const api = {
   },
   markNotificationRead: (id: string) => request<NotificationItem>(`/notifications/${id}/read`, { method: "POST" }),
   markAllNotificationsRead: () => request<{ count: number }>("/notifications/read-all", { method: "POST" }),
+  markTaskNotificationsRead: (taskId: string) => request<{ count: number }>(`/notifications/read-task/${encodeURIComponent(taskId)}`, { method: "POST" }),
+  getNotificationPreferences: () => request<NotificationPreferences>("/notifications/preferences"),
+  updateNotificationPreferences: (patch: Partial<NotificationPreferences>) =>
+    request<NotificationPreferences>("/notifications/preferences", { method: "PUT", body: JSON.stringify(patch) }),
   listMemory: (input: { workspaceId?: string; taskId?: string; agentId?: string; limit?: number } = {}) => {
     const params = new URLSearchParams();
     if (input.workspaceId) params.set("workspaceId", input.workspaceId);
@@ -456,7 +473,13 @@ export const api = {
   startUpdate: () => request<{ started: true; fromVersion: string; toVersion: string }>("/system/update", { method: "POST" }),
   getUpdateStatus: () => request<UpdateStatus>("/system/update/status"),
   getRemoteAccessStatus: () => request<RemoteAccessStatus>("/system/remote-access"),
+  getPhoneAccess: () => request<PhoneAccessStatus>("/system/phone-access"),
+  createPhonePairCode: () => request<{ code: string; expiresAt: string }>("/system/phone-access/pair", { method: "POST", body: "{}" }),
+  enableLanAccess: () => request<{ restartRequired: boolean }>("/system/phone-access/enable", { method: "POST", body: "{}" }),
   restartAgentHub: () => request<SystemCommandResult>("/system/restart", { method: "POST", body: JSON.stringify({}) }),
+  listDataBackups: () => request<DataBackupList>("/system/data-backups"),
+  createDataBackup: () => request<DataBackup>("/system/data-backups", { method: "POST", body: "{}" }),
+  restoreDataBackup: (name: string) => request<DataRestoreResult>("/system/data-backups/restore", { method: "POST", body: JSON.stringify({ name }) }),
   openSystemPath: (input: SystemPathInput) => request<SystemCommandResult>("/system/open-path", { method: "POST", body: JSON.stringify(input) }),
   getStartupTaskStatus: () => request<StartupTaskStatus>("/system/startup-task"),
   installStartupTask: () => request<SystemCommandResult>("/system/startup-task", { method: "POST", body: JSON.stringify({}) }),

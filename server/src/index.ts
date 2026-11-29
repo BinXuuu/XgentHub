@@ -48,7 +48,8 @@ const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "warn" }, bodyLi
 
 await app.register(cookie);
 await app.register(cors, {
-  origin: (origin, cb) => cb(null, true),
+  // 沙箱里的网页（产出文件预览）来源是 "null"：不给它跨域读接口。
+  origin: (origin, cb) => cb(null, origin !== "null"),
   credentials: true,
 });
 registerErrorHandler(app);

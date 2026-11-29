@@ -160,3 +160,39 @@ export function watchAgyRunLog(
     if (file) claimedLogs.delete(file);
   };
 }
+
+/**
+ * ACP 模式用：agy 启动时用 --log-file 把这一轮的日志写到我们指定的文件，直接盯这个文件，不用猜是哪一份。
+ * 每发现一条重试就调用 onNotice；返回的 stop 在进程结束时调用（会把最后几行也读出来）。出错都静默跳过。
+ */
+export function tailAgyLogFile(file: string, onNotice: (text: string) => void, intervalMs = 5000): () => void {
+  let offset = 0;
+  let pending = "";
+  const readNew = () => {
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      if (size <= offset) return;
+      const buffer = Buffer.alloc(size - offset);
+      fs.readSync(fd, buffer, 0, buffer.length, offset);
+      offset = size;
+      const lines = (pending + buffer.toString("utf8")).split(/\r?\n/);
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        const notice = explainAgyLogLine(line);
+        if (notice) onNotice(notice);
+      }
+    } catch {
+      // 还没建出来、被占用：下次再试
+    } finally {
+      if (fd !== null) fs.closeSync(fd);
+    }
+  };
+  const timer = setInterval(readNew, intervalMs);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+    readNew();
+  };
+}

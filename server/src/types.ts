@@ -689,8 +689,8 @@ export interface AutomationRun {
   id: string;
   automationId: string;
   taskId: string | null;
-  /** schedule：到点自动；manual：点了「立即运行」。 */
-  trigger: "schedule" | "manual";
+  /** schedule：到点自动；manual：点了「立即运行」；webhook：外部系统发请求触发。 */
+  trigger: "schedule" | "manual" | "webhook";
   status: AutomationRunStatus;
   message: string;
   readAt: string | null;
@@ -716,6 +716,8 @@ export interface Automation {
   model: string | null;
   permissionMode: PermissionMode;
   targetTaskId: string | null;
+  /** Webhook 地址里的密钥（/api/hooks/automations/<它>）；null 表示没开 Webhook。 */
+  webhookToken: string | null;
   nextRunAt: string | null;
   lastRunAt: string | null;
   createdAt: string;
@@ -745,6 +747,12 @@ export interface McpServerDefinition {
   updatedAt: string;
 }
 
+/** Agent 回复末尾附带的问题：标题 + 可选答案（没有选项就是让你自己写）。 */
+export interface MessageQuestion {
+  title: string;
+  options: string[] | null;
+}
+
 export interface TaskMessage {
   id: string;
   taskId: string;
@@ -752,6 +760,8 @@ export interface TaskMessage {
   content: string;
   images: string[];
   createdAt: string;
+  /** Agent 在这条回复里问你的问题；点选项就当作你的回复发出去。 */
+  questions?: MessageQuestion[] | null;
 }
 
 export interface ChatConversation {
@@ -804,6 +814,26 @@ export interface FileChange {
   createdAt: string;
 }
 
+/** Agent 中途问你的一个问题（Codex 的 request_user_input、MCP 要你填的表单项）。 */
+export interface UserQuestion {
+  id: string;
+  /** 短标题，比如「方案」「端口」。 */
+  header: string;
+  question: string;
+  /** 可选的答案；空数组表示自己填。 */
+  options: { label: string; description: string }[];
+  /** 有选项时还允许自己填一个。 */
+  allowOther: boolean;
+  /** 密码之类：输入框打码，回答不存进记录。 */
+  secret: boolean;
+  /** 可以选多个。 */
+  multiple?: boolean;
+  /** 只接受数字。 */
+  numeric?: boolean;
+  /** 必须回答。 */
+  required?: boolean;
+}
+
 export interface Approval {
   id: string;
   taskId: string;
@@ -815,6 +845,10 @@ export interface Approval {
   note: string | null;
   createdAt: string;
   resolvedAt: string | null;
+  /** 有值说明这不是命令审批，而是 Agent 在问你问题。 */
+  questions?: UserQuestion[] | null;
+  /** 你的回答（密码类的不存，显示成「已填写」）。 */
+  answers?: Record<string, string[]> | null;
 }
 
 export interface AlwaysAllowRule {
@@ -835,6 +869,8 @@ export interface NotificationItem {
   sourceKey: string;
   readAt: string | null;
   createdAt: string;
+  /** 只在实时推送里有：按通知设置要不要弹系统通知。 */
+  popup?: boolean;
 }
 
 export interface MemoryEntry {

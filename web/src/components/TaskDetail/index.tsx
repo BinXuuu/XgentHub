@@ -30,6 +30,7 @@ import { RecoveryTab } from "./RecoveryTab";
 import { ReviewTab } from "./ReviewTab";
 import { ResourcesTab } from "./ResourcesTab";
 import { alertDialog, confirmDialog, errorDialog } from "../../utils/dialog";
+import { FilePreview } from "../FilePreview";
 
 // 流程图（@xyflow/react，约 150KB）只有点开「流程」标签才下载，不拖慢首屏。
 const FlowTab = lazy(() => import("./FlowTab").then((module) => ({ default: module.FlowTab })));
@@ -65,6 +66,10 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   const [resources, setResources] = useState<TaskResourcesView | null>(null);
   const [resourcesError, setResourcesError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("chat");
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const openPreview = useCallback((path: string) => setPreviewPath(path), []);
+  useEffect(() => setPreviewPath(null), [taskId]);
+  const changedFiles = useMemo(() => Array.from(new Set(files.filter((file) => file.action !== "deleted").map((file) => file.path))), [files]);
   const [stopping, setStopping] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [handoffing, setHandoffing] = useState(false);
@@ -229,6 +234,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
             content: event.payload.content,
             images: event.payload.images ?? [],
             createdAt: event.createdAt,
+            questions: event.payload.questions ?? null,
           },
         ]);
         refreshLiveState("light");
@@ -642,6 +648,25 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
     } finally {
       setRequestingChanges(false);
     }
+  }
+
+  /** 改动页的逐行意见：待复核时按「要求修改」发（进验收记录），运行中排队，其它时候直接发消息。发完回到对话看 Agent 改。 */
+  async function sendDiffComments(message: string) {
+    const current = task!;
+    if (current.status === "review") {
+      const decision = await api.requestTaskChanges(taskId, message);
+      setReviewDecisions((prev) => [...prev, decision]);
+      setTask(await api.getTask(taskId));
+      void refreshFlow();
+      void refreshRecoveryActions();
+    } else if (current.status === "running" || current.status === "needs_approval") {
+      await api.enqueueMessage(taskId, message);
+    } else {
+      await api.sendMessage(taskId, message);
+    }
+    onTaskChanged();
+    refreshLiveState();
+    setTab("chat");
   }
 
   async function submitTaskAction(event: FormEvent<HTMLFormElement>) {
@@ -1087,7 +1112,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         <section className="approval-popup" role="alert">
           <div className="approval-popup-head">
             <strong>
-              {agentDescriptor?.name ?? task.agentKind} 在等你批准
+              {agentDescriptor?.name ?? task.agentKind} {pendingApprovalList[0].questions?.length ? "在问你问题" : "在等你批准"}
               {pendingApprovalList.length > 1 ? `（还有 ${pendingApprovalList.length - 1} 条排队）` : ""}
             </strong>
             <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("approvals")}>
@@ -1110,6 +1135,8 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
             planModeSince={task.planModeSince}
             role={agentDescriptor?.role ? { roleId: agentDescriptor.role.roleId, name: agentDescriptor.name } : null}
             liveEvents={terminalEvents}
+            changedFiles={changedFiles}
+            onPreviewFile={openPreview}
             planEnforced={Boolean(agentDescriptor?.enforcesPlanMode)}
             onSetPlanMode={async (enabled) => {
               setTask(await api.setTaskPlanMode(taskId, enabled));
@@ -1142,11 +1169,12 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         {tab === "memory" && <MemoryTab memories={memories} />}
         {tab === "events" && <EventsTab events={events} />}
         {tab === "terminal" && <TerminalTab text={terminalText} />}
-        {tab === "files" && <FilesTab files={files} onOpenDiff={() => setTab("diff")} />}
-        {tab === "diff" && <DiffTab files={files} />}
+        {tab === "files" && <FilesTab files={files} onOpenDiff={() => setTab("diff")} onPreview={openPreview} />}
+        {tab === "diff" && <DiffTab taskId={taskId} files={files} status={task.status} onSend={sendDiffComments} />}
         {tab === "approvals" && <ApprovalsTab approvals={approvals} />}
         {tab === "usage" && <UsageTab taskId={taskId} />}
       </div>
+      {previewPath && <FilePreview taskId={taskId} path={previewPath} onClose={() => setPreviewPath(null)} />}
     </div>
   );
 }

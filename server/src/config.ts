@@ -51,6 +51,8 @@ export const config = {
     // read-only | workspace-write | danger-full-access（见 `codex exec --help`）
     sandboxMode: process.env.CODEX_SANDBOX_MODE ?? "workspace-write",
     timeoutSec: Number(process.env.CODEX_TIMEOUT ?? 900),
+    /** app-server（默认：常驻协议，能逐条审批）| exec（老办法 `codex exec --json`）。app-server 起不来时会自动退回 exec。 */
+    transport: (process.env.CODEX_TRANSPORT ?? "app-server").trim().toLowerCase(),
   },
   claudeCode: {
     /** 用户配置的值（.env / 配置页里填的），配置页显示和保存都用它。 */
@@ -91,6 +93,8 @@ export const config = {
     effort: process.env.ANTIGRAVITY_EFFORT ?? "",
     printTimeout: process.env.ANTIGRAVITY_PRINT_TIMEOUT ?? "100m",
     timeoutSec: Number(process.env.ANTIGRAVITY_TIMEOUT ?? 6000),
+    /** acp（默认：`agy acp`，要权限的操作进审批）| print（老办法 `agy -p` 无界面模式）。acp 起不来时会自动退回 print。 */
+    transport: (process.env.ANTIGRAVITY_TRANSPORT ?? "acp").trim().toLowerCase(),
   },
   arkCli: {
     bin: process.env.ARK_CLI_BIN ?? "arkcli",

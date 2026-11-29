@@ -1,4 +1,4 @@
-import type { AgentAccountInfo, AgentKind, ApprovalDecision, FileChange, McpTransport, ModelOption, PermissionMode, RiskLevel, KnowledgeEntry } from "../types.ts";
+import type { AgentAccountInfo, AgentKind, ApprovalDecision, FileChange, McpTransport, ModelOption, PermissionMode, RiskLevel, KnowledgeEntry, MessageQuestion, UserQuestion } from "../types.ts";
 
 /** 精简给 adapter 用的 MCP server 描述；name 已经按 AgentHub 的命名规则加好前缀，可以直接当 CLI 里的注册名用。 */
 export interface McpServerSpec {
@@ -46,7 +46,8 @@ export interface TaskRuntimeContext {
 
   log(message: string): void;
   terminal(chunk: string): void;
-  agentMessage(content: string): void;
+  /** extra.questions：回复末尾附带的问题和选项（界面显示成按钮）。 */
+  agentMessage(content: string, extra?: { questions?: MessageQuestion[] }): void;
   fileChange(path: string, action: FileChange["action"], diff?: string): void;
 
   /** 发起一次审批请求；返回值在用户在审批队列里做出决定后 resolve。 */
@@ -60,6 +61,12 @@ export interface TaskRuntimeContext {
    * 免得审批页里留着点了也没用的按钮。只改记录，不会唤醒等待中的 requestApproval。
    */
   cancelPendingApprovals?(note: string): void;
+
+  /**
+   * Agent 中途向你提问（走审批同一套：任务变成「待处理」、弹提醒和通知）。
+   * 回答了返回每个问题的答案（问题 id → 答案列表）；你点了「跳过」或任务停了返回 null。
+   */
+  askUser?(input: { title: string; reason: string; questions: UserQuestion[] }): Promise<Record<string, string[]> | null>;
 
   setStatus(status: "running" | "needs_approval" | "review" | "done" | "failed" | "stopped"): void;
   setSessionKey(sessionKey: string): void;

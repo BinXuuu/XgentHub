@@ -55,6 +55,22 @@ test("killProcessTree on the launcher ends the whole child tree", { skip: proces
   await waitFor(() => (!alive(grandchild) ? true : null), { timeoutMs: 10_000, description: "grandchild ended with the launcher" });
 });
 
+test("forwardStdin: lines written later reach the program one by one, and closing our input ends its input (needed for ACP)", { skip: process.platform !== "win32" }, async () => {
+  const script = "process.stdin.setEncoding('utf8'); let b=''; process.stdin.on('data', d => { b += d; let i; while ((i = b.indexOf('\\n')) >= 0) { console.log('echo:' + b.slice(0, i)); b = b.slice(i + 1); } }); process.stdin.on('end', () => { console.log('eof'); process.exit(0); });";
+  const child = spawnOnHiddenDesktop(process.execPath, ["-e", script], { cwd: env.root, forwardStdin: true })!;
+  let out = "";
+  child.stdout?.on("data", (chunk) => (out += chunk));
+  const done = collect(child);
+  child.stdin!.write("第一行\n");
+  await waitFor(() => (out.includes("echo:第一行") ? true : null), { timeoutMs: 10_000, description: "first line echoed back before more input" });
+  child.stdin!.write("second\n");
+  await waitFor(() => (out.includes("echo:second") ? true : null), { timeoutMs: 10_000, description: "second line echoed" });
+  child.stdin!.end();
+  const result = await done;
+  assert.equal(result.code, 0);
+  assert.match(out, /eof/);
+});
+
 test("non-exe targets are left to the normal spawn path", () => {
   assert.equal(spawnOnHiddenDesktop("C:\\tools\\agy.cmd", [], { cwd: env.root }), null);
 });

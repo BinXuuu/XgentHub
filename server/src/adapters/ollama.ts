@@ -3,15 +3,14 @@ import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
+import { dropOllamaImages, IMAGES_DROPPED_NOTICE, readChatImages, withImageFallback } from "./chatImages.ts";
+import type { OllamaChatMessage } from "./chatImages.ts";
 
 // Ollama adapter：直连本机 Ollama（`ollama serve`，默认 127.0.0.1:11434）的原生 API
 // （不是 OpenAI 兼容层）。/api/tags 拿真实已安装的模型列表用于下拉框，/api/chat 走
 // stream:true 的 NDJSON 流式响应。和 Hermes 一样，它是纯对话模型，没有文件读写/执行能力。
 
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
+type ChatMessage = OllamaChatMessage;
 
 const conversations = new Map<string, ChatMessage[]>();
 const runningOllamaRequests = new Map<string, AbortController>();
@@ -109,21 +108,30 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
     ctx.setStatus("failed");
     return;
   }
-  if (input.images.length) ctx.log(`Ollama adapter 暂不支持图片附件，已忽略 ${input.images.length} 张图片`);
+  const images = readChatImages(input.images, ctx.log, "Ollama");
 
   const history = conversations.get(runtimeKeyOf(ctx)) ?? [
     { role: "system", content: "你是通过 Xgent Hub 调用的本机 Ollama 模型，像结对编程助手一样简洁地回答问题。" },
   ];
-  history.push({ role: "user", content: input.text });
+  history.push({ role: "user", content: input.text, ...(images.length ? { images: images.map((image) => image.base64) } : {}) });
 
   const controller = new AbortController();
   runningOllamaRequests.set(runtimeKeyOf(ctx), controller);
   ctx.setStatus("running");
   try {
-    const reply = await streamChat(ctx, model, history, controller.signal);
+    const { result: reply, dropped } = await withImageFallback(
+      {
+        countImages: () => history.reduce((sum, message) => sum + (message.images?.length ?? 0), 0),
+        dropImages: () => dropOllamaImages(history),
+        signal: controller.signal,
+        log: ctx.log,
+        label: "Ollama",
+      },
+      () => streamChat(ctx, model, history, controller.signal)
+    );
     history.push({ role: "assistant", content: reply });
     conversations.set(runtimeKeyOf(ctx), history);
-    ctx.agentMessage(reply || "(空响应)");
+    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
     // stop() 已经把状态设成 stopped 了，这里不要再改回 failed 盖过去。

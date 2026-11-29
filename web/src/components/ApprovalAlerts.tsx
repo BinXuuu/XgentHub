@@ -3,6 +3,8 @@ import { BellRing, X } from "lucide-react";
 import type { AgentDescriptor, Approval, NotificationItem, Task } from "../api/types";
 import { useSSE } from "../hooks/useSSE";
 import { notificationsSupported, pageInForeground, showSystemNotification, useNotificationSetting } from "../utils/systemNotifications";
+import { notificationPreferences, refreshNotificationPreferences } from "../utils/notificationPreferences";
+import { NOTIFICATIONS_CHANGED_EVENT } from "./NotificationCenter";
 
 interface Props {
   tasks: Task[];
@@ -59,6 +61,14 @@ export function ApprovalAlerts({ tasks, agents, selectedTaskId, onOpenTask }: Pr
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
 
+  // 「设置 → 消息通知」里选了哪些事要弹：打开时读一次，切回页面时再读（别的设备改了也能跟上）。
+  useEffect(() => {
+    void refreshNotificationPreferences();
+    const onFocus = () => void refreshNotificationPreferences();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
   const waitingCount = tasks.filter((task) => task.status === "needs_approval").length;
 
   // 标签页标题：切到别的标签页也能一眼看到有事等你。
@@ -78,10 +88,12 @@ export function ApprovalAlerts({ tasks, agents, selectedTaskId, onOpenTask }: Pr
   }
 
   useSSE<DashboardEvent>("/api/dashboard/stream", "dashboard_event", (event) => {
+    // 消息记录（左下角铃铛）跟着刷新：新通知、审批处理完（对应的通知会标成已读）。
+    if (event.kind === "notification" || event.kind === "approval") window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
     // 任务完成、出错这类后台通知：页面不在前台时弹系统通知（审批走下面那段，这里跳过免得弹两次）
     if (event.kind === "notification" && event.notification) {
       const notification = event.notification;
-      if (notification.source === "approval" || pageInForeground()) return;
+      if (notification.source === "approval" || notification.popup === false || pageInForeground()) return;
       showSystemNotification(notification.title, {
         body: notification.detail || undefined,
         tag: notification.sourceKey,
@@ -102,9 +114,9 @@ export function ApprovalAlerts({ tasks, agents, selectedTaskId, onOpenTask }: Pr
 
     playChime();
     if (!viewingThisTask) setAlerts((prev) => (prev.some((item) => item.id === approval.id) ? prev : [...prev, approval]));
-    if (!pageVisible || !viewingThisTask) {
+    if ((!pageVisible || !viewingThisTask) && notificationPreferences().attention) {
       const { taskTitle, agentName } = describe(approval);
-      showSystemNotification(`${agentName} 在等你批准`, { body: `「${taskTitle}」：${approval.command}`, tag: approval.id, onClick: () => onOpenTask(approval.taskId) });
+      showSystemNotification(`${agentName} ${approval.questions?.length ? "在问你问题" : "在等你批准"}`, { body: `「${taskTitle}」：${approval.command}`, tag: approval.id, onClick: () => onOpenTask(approval.taskId) });
     }
   });
 
@@ -117,9 +129,9 @@ export function ApprovalAlerts({ tasks, agents, selectedTaskId, onOpenTask }: Pr
           <div className="approval-alert" key={approval.id}>
             <BellRing size={18} className="approval-alert-icon" aria-hidden="true" />
             <div className="approval-alert-body">
-              <strong>{agentName} 在等你批准</strong>
+              <strong>{agentName} {approval.questions?.length ? "在问你问题" : "在等你批准"}</strong>
               <span className="approval-alert-task">「{taskTitle}」</span>
-              <code>{approval.command}</code>
+              {approval.questions?.length ? <span className="approval-alert-question">{approval.command}</span> : <code>{approval.command}</code>}
               <div className="approval-alert-actions">
                 <button
                   className="btn btn-primary btn-sm"
@@ -129,7 +141,7 @@ export function ApprovalAlerts({ tasks, agents, selectedTaskId, onOpenTask }: Pr
                     setAlerts((prev) => prev.filter((item) => item.id !== approval.id));
                   }}
                 >
-                  去批准
+                  {approval.questions?.length ? "去回答" : "去批准"}
                 </button>
                 {notificationsSupported() && notifyEnabled && permission === "default" && (
                   <button className="btn btn-ghost btn-sm" type="button" onClick={() => void setNotifyEnabled(true)}>

@@ -2,6 +2,7 @@ import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
 import { bus } from "../eventBus.ts";
 import type { NotificationItem, NotificationLevel } from "../types.ts";
+import { shouldPopup } from "./notificationPreferences.ts";
 
 function now(): string {
   return new Date().toISOString();
@@ -46,7 +47,8 @@ export function createNotification(input: {
     "INSERT INTO notifications (id, level, title, detail, task_id, source, source_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   ).run(id, input.level, input.title, input.detail ?? "", input.taskId ?? null, input.source, input.sourceKey, createdAt);
   const notification = rowToNotification(db.prepare("SELECT * FROM notifications WHERE id = ?").get(id));
-  bus.publishNotification(notification);
+  // popup：按「设置 → 消息通知」里选的类别决定弹不弹系统通知（网页和应用版都看这个）。
+  bus.publishNotification({ ...notification, popup: shouldPopup(notification) });
   return notification;
 }
 
@@ -62,6 +64,12 @@ export function markNotificationReadBySourceKey(sourceKey: string): Notification
   const row = db.prepare("SELECT * FROM notifications WHERE source_key = ?").get(sourceKey) as any;
   if (!row) return undefined;
   return markNotificationRead(row.id);
+}
+
+/** 打开了某个任务：它的通知都算看过了。 */
+export function markTaskNotificationsRead(taskId: string): number {
+  const result = db.prepare("UPDATE notifications SET read_at = ? WHERE task_id = ? AND read_at IS NULL").run(now(), taskId);
+  return Number(result.changes ?? 0);
 }
 
 export function markAllNotificationsRead(): number {

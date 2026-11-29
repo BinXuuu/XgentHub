@@ -59,7 +59,8 @@ async function runTask(agentId: string, title: string, expected = "review") {
     timeoutMs: 15_000,
     description: `${title} to reach ${expected}`,
   });
-  return { task, call: codexCalls().slice(before).find((item) => item.args[0] === "exec") };
+  // 任务默认走 `codex app-server`（fake-codex 还会另记每条 JSON-RPC 请求，那些行没有 args）。
+  return { task, call: codexCalls().slice(before).find((item) => item.args?.[0] === "app-server") };
 }
 
 test("reads the logged-in account from auth.json without exposing tokens", () => {

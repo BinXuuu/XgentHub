@@ -522,7 +522,8 @@ function formatEnvValue(value: string): string {
   return JSON.stringify(clean);
 }
 
-function writeEnvValues(updates: Map<string, string>) {
+/** 改仓库根目录 .env 里的几项（别的行原样保留）。设置页「手机访问」开局域网也用它。 */
+export function writeEnvValues(updates: Map<string, string>) {
   if (updates.size === 0) return;
   const original = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
   const lines = original ? original.split(/\r?\n/) : [];

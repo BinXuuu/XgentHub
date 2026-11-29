@@ -4,6 +4,7 @@ import type { AgentDescriptor, Automation, AutomationInput, AutomationKind, Auto
 import { agentDisplayName } from "../utils/agentAccount";
 import { buildRrule, DEFAULT_SCHEDULE, formFromRrule, WEEKDAYS, type ScheduleForm } from "../utils/automationSchedule";
 import { confirmDialog } from "../utils/dialog";
+import { copyText } from "../utils/clipboard";
 import { StatusBadge } from "./StatusBadge";
 
 // 定时任务页：照 Codex 的自动化。左边列表，右边是详情（运行记录）或编辑表单。
@@ -41,7 +42,19 @@ interface Draft {
   permissionMode: PermissionMode;
   targetTaskId: string;
   schedule: ScheduleForm;
+  webhookEnabled: boolean;
 }
+
+/** 别的系统调用的完整地址：用你现在打开 Xgent 的地址拼出来。 */
+function webhookUrl(token: string): string {
+  return `${window.location.origin}/api/hooks/automations/${token}`;
+}
+
+const TRIGGER_LABEL: Record<AutomationRun["trigger"], string> = {
+  schedule: "到点运行",
+  manual: "手动运行",
+  webhook: "Webhook 触发",
+};
 
 const pad = (value: number) => String(value).padStart(2, "0");
 function formatTime(iso: string | null): string {
@@ -54,6 +67,7 @@ function formatTime(iso: string | null): string {
 }
 
 function describeSchedule(form: ScheduleForm): string {
+  if (form.mode === "none") return "不按时间运行";
   if (form.mode === "hourly") return `每 ${form.intervalHours} 小时，第 ${form.minute} 分`;
   if (form.mode === "daily") return `每天 ${form.time}`;
   if (form.mode === "weekdays") return `工作日 ${form.time}`;
@@ -141,6 +155,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
       permissionMode: "supervised",
       targetTaskId: tasks[0]?.id ?? "",
       schedule: { ...DEFAULT_SCHEDULE },
+      webhookEnabled: false,
     });
   }
 
@@ -158,6 +173,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
       permissionMode: item.permissionMode,
       targetTaskId: item.targetTaskId ?? tasks[0]?.id ?? "",
       schedule: formFromRrule(item.rrule),
+      webhookEnabled: Boolean(item.webhookToken),
     });
   }
 
@@ -184,6 +200,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
         model: draft.kind === "cron" ? draft.model : null,
         permissionMode: draft.permissionMode,
         targetTaskId: draft.kind === "heartbeat" ? draft.targetTaskId : null,
+        webhookEnabled: draft.webhookEnabled,
       };
     } catch (err) {
       setError((err as Error).message);
@@ -195,7 +212,13 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
       setEditing(null);
       setDraft(null);
       setSelectedId(saved.id);
-      setNotice(`已保存，下次运行：${formatTime(saved.nextRunAt)}`);
+      setNotice(
+        saved.nextRunAt
+          ? `已保存，下次运行：${formatTime(saved.nextRunAt)}`
+          : saved.webhookToken
+            ? "已保存，等 Webhook 或手动触发"
+            : "已保存，不按时间运行，需要时点「立即运行」"
+      );
       await refresh();
     } catch (err) {
       setError((err as Error).message);
@@ -234,6 +257,17 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
       await api.deleteAutomation(item.id);
       setSelectedId(null);
     }, "已删除");
+  }
+
+  async function copyWebhook(token: string) {
+    setError(null);
+    if (await copyText(webhookUrl(token))) setNotice("已复制 Webhook 地址");
+    else setError("复制失败，请手动选中地址复制");
+  }
+
+  async function regenerateWebhook(item: Automation) {
+    if (!(await confirmDialog("旧地址马上失效，已经填了旧地址的外部系统要改成新地址。", { title: "换一个 Webhook 地址？" }))) return;
+    await act(() => api.regenerateAutomationWebhook(item.id), "已换成新地址");
   }
 
   function openRun(run: AutomationRun) {
@@ -281,7 +315,9 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
                   </span>
                 </div>
                 <div className="task-row-aside">
-                  <span className="task-row-time">{item.status === "PAUSED" ? "已暂停" : `下次 ${formatTime(item.nextRunAt)}`}</span>
+                  <span className="task-row-time">
+                    {item.status === "PAUSED" ? "已暂停" : item.nextRunAt ? `下次 ${formatTime(item.nextRunAt)}` : item.webhookToken ? "等 Webhook" : "手动运行"}
+                  </span>
                   {item.unreadCount > 0 && <span className="automation-unread" title={`${item.unreadCount} 次运行结果还没看`}>{item.unreadCount}</span>}
                 </div>
               </div>
@@ -400,8 +436,9 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
                 <option value="daily">每天</option>
                 <option value="weekdays">工作日（周一到周五）</option>
                 <option value="weekly">每周指定几天</option>
+                <option value="none">不按时间（只手动或 Webhook）</option>
               </select>
-              {draft.schedule.mode === "hourly" ? (
+              {draft.schedule.mode === "none" ? null : draft.schedule.mode === "hourly" ? (
                 <>
                   <label className="automation-inline">
                     每
@@ -432,7 +469,18 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
               </div>
             )}
             <p className="mcp-transport-hint">
-              {describeSchedule(draft.schedule)}，按这台电脑的时间。Xgent 没开着时到点不会跑，下次打开后补跑一次（错过的几次不会挨个补）。
+              {draft.schedule.mode === "none"
+                ? "不会自己到点运行，只在你点「立即运行」或外部系统调用 Webhook 时运行。"
+                : `${describeSchedule(draft.schedule)}，按这台电脑的时间。Xgent 没开着时到点不会跑，下次打开后补跑一次（错过的几次不会挨个补）。`}
+            </p>
+
+            <label className="automation-webhook-toggle">
+              <input type="checkbox" checked={draft.webhookEnabled} onChange={(e) => patchDraft({ webhookEnabled: e.target.checked })} />
+              允许外部系统用 Webhook 触发
+            </label>
+            <p className="mcp-transport-hint">
+              保存后会给这个定时任务一个专属地址。GitHub、表单、监控报警等往这个地址发一个 POST 请求就运行一次，请求里带的内容会附在提示词后面交给 Agent。
+              外部系统要能访问到这台电脑（同一局域网，或用 Tailscale 等）。
             </p>
 
             {error && <div className="login-error">{error}</div>}
@@ -482,7 +530,28 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
               <dt>运行时间</dt>
               <dd>{selected.scheduleText}</dd>
               <dt>下次运行</dt>
-              <dd>{selected.status === "PAUSED" ? "已暂停" : formatTime(selected.nextRunAt)}</dd>
+              <dd>{selected.status === "PAUSED" ? "已暂停" : selected.nextRunAt ? formatTime(selected.nextRunAt) : "不按时间运行"}</dd>
+              <dt>Webhook</dt>
+              <dd>
+                {selected.webhookToken ? (
+                  <div className="automation-webhook">
+                    <code className="automation-webhook-url">{webhookUrl(selected.webhookToken)}</code>
+                    <div className="automation-webhook-actions">
+                      <button className="btn btn-ghost btn-sm" type="button" onClick={() => void copyWebhook(selected.webhookToken!)}>
+                        复制地址
+                      </button>
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={busy} onClick={() => void regenerateWebhook(selected)}>
+                        换一个地址
+                      </button>
+                    </div>
+                    <span className="automation-webhook-hint">
+                      发 POST 请求就运行一次，请求内容（JSON 或文字）会附给 Agent；同一个定时任务 10 秒内只认一次，暂停时不运行。地址就是密码，别公开。
+                    </span>
+                  </div>
+                ) : (
+                  "没开（编辑里可以打开）"
+                )}
+              </dd>
               <dt>上次运行</dt>
               <dd>{formatTime(selected.lastRunAt)}</dd>
               {selected.kind === "heartbeat" ? (
@@ -535,7 +604,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
                   <div className="automation-run-main">
                     <span className="title">{run.taskTitle ?? (run.taskId ? "（任务已删除）" : RUN_STATUS_LABEL[run.status])}</span>
                     <span className="sub">
-                      {formatTime(run.createdAt)} · {run.trigger === "manual" ? "手动运行" : "到点运行"}
+                      {formatTime(run.createdAt)} · {TRIGGER_LABEL[run.trigger] ?? run.trigger}
                       {run.message ? ` · ${run.message}` : ""}
                     </span>
                   </div>

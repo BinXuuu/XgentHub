@@ -56,6 +56,25 @@ export interface StreamJsonCli {
   preferCmdShim?: boolean;
   /** 任务没选模型时用的模型（配置页里填的默认模型）。 */
   defaultModel?: string;
+  /** 图片能不能作为图片块（base64）随消息发进去。只有 Claude Code 开了；CodeBuddy 没验证过，仍只在提示词里写路径。 */
+  nativeImages?: boolean;
+}
+
+const IMAGE_MEDIA_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+
+/** 把本机图片读成 Anthropic 消息里的图片块；读不了、格式不支持的跳过并说明。 */
+export function claudeImageBlocks(images: string[], log: (message: string) => void): unknown[] {
+  const blocks: unknown[] = [];
+  for (const image of images) {
+    const mediaType = IMAGE_MEDIA_TYPES[path.extname(image).toLowerCase()];
+    try {
+      if (!mediaType) throw new Error("不支持的图片格式");
+      blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data: fs.readFileSync(image).toString("base64") } });
+    } catch (err) {
+      log(`图片 ${image} 没能直接发给 Claude Code（${(err as Error).message}），只在提示词里写了路径`);
+    }
+  }
+  return blocks;
 }
 
 function claudeCli(env: NodeJS.ProcessEnv | undefined): StreamJsonCli {
@@ -66,6 +85,7 @@ function claudeCli(env: NodeJS.ProcessEnv | undefined): StreamJsonCli {
     env,
     permissionPromptFlag: true,
     permissionAnswerStyle: "claude",
+    nativeImages: true,
     missingBinaryHint:
       `Claude Code adapter 尚未接通：未在本机 PATH 中找到 "${config.claudeCode.bin}"。\n` +
       `安装 Claude Code CLI 并设置 CLAUDE_CODE_BIN 后即可使用 headless 模式驱动任务。`,
@@ -417,7 +437,6 @@ export function describeToolPermission(request: CanUseToolRequest, cliLabel = "C
 export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInput, resumeSessionId: string | null, cli: StreamJsonCli): Promise<void> {
   const text = input.text;
   const prompt = buildWorkspacePrompt(ctx.workspacePath, text, ctx.workspacePrompt, ctx.workspaceKnowledge, input.images, ctx.workspaceAccessPaths);
-  if (input.images.length) ctx.log(`${cli.label} 暂不支持原生图片附件，已把 ${input.images.length} 张图片路径写入提示词作为兜底`);
   const risk = scanRisk(text);
   if (risk && shouldGate(risk.riskLevel, ctx.permissionMode)) {
     ctx.log(`检测到潜在高风险内容（${risk.reason}），先进入审批队列再派发给 ${cli.label}`);
@@ -457,9 +476,20 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
   }
   // 「请求批准」「帮我批准」：需要授权的操作交给 AgentHub 审批。计划模式本身不改文件、有自己的批准流程；完全访问不需要问。
   // 输出得是 stream-json 才能收到权限询问，用户在 CLAUDE_CODE_ARGS 里改掉了就退回老办法（没人回答 = 直接拒绝）。
-  const interactivePermissions = !ctx.planMode && ctx.permissionMode !== "full" && args.join(" ").includes("stream-json");
+  const streamJsonOutput = args.join(" ").includes("stream-json");
+  const interactivePermissions = !ctx.planMode && ctx.permissionMode !== "full" && streamJsonOutput;
+  // 图片：消息用 stream-json 输入，图片作为图片块直接发进去（和 Claude 官方 SDK 一样）。不支持的 CLI 只在提示词里写路径。
+  const imageBlocks = cli.nativeImages && streamJsonOutput && input.images.length ? claudeImageBlocks(input.images, ctx.log) : [];
+  if (input.images.length) {
+    ctx.log(
+      imageBlocks.length
+        ? `附带 ${imageBlocks.length} 张图片，直接发给 ${cli.label}`
+        : `${cli.label} 这里暂不支持直接发图片，已把 ${input.images.length} 张图片路径写入提示词作为兜底`
+    );
+  }
+  const jsonInput = interactivePermissions || imageBlocks.length > 0;
+  if (jsonInput && !args.includes("--input-format")) args.push("--input-format", "stream-json");
   if (interactivePermissions) {
-    if (!args.includes("--input-format")) args.push("--input-format", "stream-json");
     if (cli.permissionPromptFlag) args.push("--permission-prompt-tool", "stdio");
     ctx.log(`权限确认：${cli.label} 需要授权的操作会进审批页等你批准`);
   }
@@ -474,8 +504,9 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
 
   await new Promise<void>((resolve) => {
     const child = spawnCli(cli.bin, args, { cwd: ctx.workspacePath, env: cli.env, preferCmdShim: cli.preferCmdShim });
-    // 交互权限模式下 stdin 要一直开着（权限答复从这里送回去），等 result 出来再关。
-    if (interactivePermissions) child.stdin!.write(`${JSON.stringify({ type: "user", message: { role: "user", content: prompt } })}\n`);
+    // stream-json 输入时 stdin 要一直开着（权限答复从这里送回去），等 result 出来再关。
+    const content = imageBlocks.length ? [{ type: "text", text: prompt }, ...imageBlocks] : prompt;
+    if (jsonInput) child.stdin!.write(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`);
     else child.stdin!.end(prompt);
     const runState = { notLoggedIn: false };
     const forwardStreamJsonLine = createLineHandler(ctx, cli, runState);
@@ -511,9 +542,9 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
       if (waitingApprovals === 0) ctx.setStatus("running");
     };
 
-    /** 交互模式下拦截权限询问和最终结果，其余照常转发。 */
+    /** stream-json 输入时拦截权限询问和最终结果（结果出来要关 stdin），其余照常转发。 */
     const handleLine = (line: string) => {
-      if (interactivePermissions) {
+      if (jsonInput) {
         let evt: any = null;
         try {
           evt = JSON.parse(line.trim());
