@@ -674,6 +674,11 @@ export interface Task {
   planMode: boolean;
   /** 这次开启计划模式的时间：只有这之后 Agent 给出过回复，才算有方案可以批准。 */
   planModeSince: string | null;
+  /** 单独分支目录（git worktree）：Agent 在这个文件夹里干活；null 表示就在工作区里。 */
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  /** 拉单独分支时工作区文件夹所在的分支，「合并到主分支」合并回这里。 */
+  worktreeBase: string | null;
   createdAt: string;
   updatedAt: string;
 }

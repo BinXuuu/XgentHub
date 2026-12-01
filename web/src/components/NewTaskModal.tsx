@@ -61,6 +61,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   const [model, setModel] = useState("");
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("supervised");
   const [planMode, setPlanMode] = useState(false);
+  const [useWorktree, setUseWorktree] = useState(false);
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [subAgentId, setSubAgentId] = useState("");
@@ -276,6 +277,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         budgetLimitCny: selectedAgent?.id === "tokenezgo" ? budgetValue : undefined,
         planMode: smartSplit ? false : planMode,
         splitAgentPool: smartSplit ? splitPool : undefined,
+        useWorktree: useWorktree || undefined,
       });
       onCreated(task.id);
     } catch (err) {
@@ -502,6 +504,14 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
             {planMode && !smartSplit && selectedAgent && !selectedAgent.enforcesPlanMode && (
               <em>（{selectedAgent.name} 没有原生只读机制，只能靠指令约束，不能完全保证不改文件）</em>
             )}
+          </span>
+        </label>
+
+        <label className="plan-mode-check">
+          <input type="checkbox" checked={useWorktree} onChange={(e) => setUseWorktree(e.target.checked)} />
+          <span>
+            <strong>单独分支目录（Git）</strong>：从工作区仓库最新的提交拉一个新分支，Agent 在单独的文件夹里改，不碰你正在用的文件夹；改好了在「改动」页提交、推送、开 PR
+            {useWorktree && <em>（工作区里还没提交的改动不会带过去；删任务时分支会保留）</em>}
           </span>
         </label>
 

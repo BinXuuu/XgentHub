@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlarmClock,
+  BarChart3,
   Bot,
   BookOpen,
   Home,
@@ -21,7 +22,7 @@ import { UpdateCenter } from "./UpdateCenter";
 import { NotificationBell, useUnreadNotifications } from "./NotificationCenter";
 import { useTheme } from "../hooks/useTheme";
 
-export type NavView = "dashboard" | "chats" | "tasks" | "automations" | "agents" | "knowledge" | "skills" | "tools" | "mcp" | "catalog" | "settings";
+export type NavView = "dashboard" | "chats" | "tasks" | "automations" | "usage" | "agents" | "knowledge" | "skills" | "tools" | "mcp" | "catalog" | "settings";
 
 interface Props {
   activeView: NavView;
@@ -39,6 +40,7 @@ const NAV_ITEMS: { id: NavView; icon: LucideIcon; label: string }[] = [
   { id: "tasks", icon: ListChecks, label: "任务" },
   { id: "automations", icon: AlarmClock, label: "定时" },
   { id: "agents", icon: Bot, label: "Agent" },
+  { id: "usage", icon: BarChart3, label: "用量" },
   { id: "knowledge", icon: BookOpen, label: "知识库" },
   { id: "skills", icon: Sparkles, label: "Skill" },
   { id: "tools", icon: Wrench, label: "工具" },

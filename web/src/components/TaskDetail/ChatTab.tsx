@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { FindBar } from "../FindBar";
 import { scrollToMessage, takeMessageFocus } from "../../utils/messageFocus";
 import type { ClipboardEvent } from "react";
 import { ChevronDown, Image, ListChecks, Mic, Paperclip, SendHorizontal } from "lucide-react";
@@ -377,6 +378,7 @@ export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMo
 
   return (
     <div className="chat-tab-shell">
+      <FindBar containerRef={listRef} version={messages} />
       <div className="chat-list" ref={listRef}>
         {messages.length === 0 && <div className="empty-state">暂无对话</div>}
         {messages.map((m, index) => {

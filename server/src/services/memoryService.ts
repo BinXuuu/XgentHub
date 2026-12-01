@@ -50,6 +50,9 @@ function rowToTask(row: any): Task {
     splitAgentPool: null,
     planMode: Number(row.plan_mode) > 0,
     planModeSince: Number(row.plan_mode) > 0 ? new Date(Number(row.plan_mode)).toISOString() : null,
+    worktreePath: row.worktree_path ?? null,
+    worktreeBranch: row.worktree_branch ?? null,
+    worktreeBase: row.worktree_base ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -24,6 +24,8 @@ import { ResourceCenter } from "./components/ResourceCenter";
 import { useSSE } from "./hooks/useSSE";
 import { RolePanel } from "./components/RolePanel";
 import { AutomationsView } from "./components/AutomationsView";
+import { UsageView } from "./components/UsageView";
+import { CommandPalette } from "./components/CommandPalette";
 import type {
   AgentDescriptor,
   AgentRole,
@@ -637,6 +639,7 @@ function DashboardShell() {
           {navView === "automations" && (
             <AutomationsView agents={agents} workspaces={workspaces} tasks={tasks} version={automationVersion} onOpenTask={selectTask} />
           )}
+          {navView === "usage" && <UsageView agents={agents} onOpenTask={selectTask} />}
           {navView === "agents" && renderAgentsView()}
           {navView === "knowledge" && <ResourceCenter mode="knowledge" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
           {navView === "skills" && <ResourceCenter mode="skills" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} onOpenStore={() => changeNavView("catalog")} />}
@@ -657,6 +660,19 @@ function DashboardShell() {
       />
 
       <ApprovalAlerts tasks={tasks} agents={agents} selectedTaskId={selectedTaskId} onOpenTask={selectTask} />
+      <CommandPalette
+        tasks={tasks}
+        chats={chats}
+        agents={agents}
+        workspaces={workspaces}
+        onNavigate={changeNavView}
+        onOpenTask={selectTask}
+        onOpenChat={selectChat}
+        onOpenAgent={selectAgent}
+        onOpenWorkspace={selectWorkspace}
+        onNewTask={() => setShowNewTask(true)}
+        onNewChat={() => setShowNewChat(true)}
+      />
 
       {/* 新建任务弹窗 */}
       {showNewChat && (

@@ -82,3 +82,28 @@ test("AgentHub's own data dir is never captured when it lives inside the workspa
   assert.equal(read(ws, "server/data/mcp-servers.json"), "[\"newer config\"]");
   assert.ok(fs.existsSync(path.join(dataDirInWorkspace, "checkpoints", "ws-root.git", "HEAD")));
 });
+
+test("the data dir is still left out when the workspace is opened through a link", async () => {
+  // 工作区路径经过快捷链接（或短文件名、macOS 的 /var → /private/var），和数据目录字面上对不上
+  const via = path.join(path.dirname(env.root), `${path.basename(env.root)}-link`);
+  try {
+    fs.symlinkSync(env.root, via, "junction");
+  } catch {
+    return; // 这台机器建不了链接就跳过
+  }
+  try {
+    write(via, "linked.txt", "v1");
+    write(via, "server/data/tools.json", "[\"keep me\"]");
+    const snap = await snapshots.createSnapshot({ workspaceId: "ws-link", workspacePath: via, taskId: "t-link", kind: "before_run" });
+    write(via, "linked.txt", "v2");
+    write(via, "server/data/tools.json", "[\"newer config\"]");
+    const preview = await snapshots.previewRestore(snap, via);
+    const touched = [...preview.restore, ...preview.remove, ...preview.recreate];
+    assert.ok(touched.includes("linked.txt"));
+    assert.ok(touched.every((file) => !file.startsWith("server/data/")), `data dir leaked into snapshot: ${touched.join(", ")}`);
+    await snapshots.restoreSnapshot(snap, via);
+    assert.equal(read(via, "server/data/tools.json"), "[\"newer config\"]");
+  } finally {
+    fs.rmSync(via, { recursive: true, force: true });
+  }
+});

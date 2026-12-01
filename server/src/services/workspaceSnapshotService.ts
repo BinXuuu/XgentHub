@@ -146,7 +146,15 @@ function shadowGit(workspaceId: string, workspacePath: string) {
 // 否则撤回会把 AgentHub 的配置一起回滚，快照仓库还会把自己装进自己。
 function excludeLines(workspacePath: string): string[] {
   const lines = [...DEFAULT_EXCLUDES];
-  const relative = path.relative(path.resolve(workspacePath), path.resolve(dataDir()));
+  let relative = path.relative(path.resolve(workspacePath), path.resolve(dataDir()));
+  // 工作区路径经过快捷链接、短文件名（macOS 的 /var → /private/var）时字面上对不上，按真实路径再比一次。
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    try {
+      relative = path.relative(fs.realpathSync.native(workspacePath), fs.realpathSync.native(dataDir()));
+    } catch {
+      // 数据目录还没建好：说明它不在工作区里被用到，照原样
+    }
+  }
   if (relative === "") {
     lines.push("/checkpoints/", "*.sqlite", "*.sqlite-*");
   } else if (!relative.startsWith("..") && !path.isAbsolute(relative)) {

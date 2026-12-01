@@ -21,6 +21,10 @@ import type {
   DomainEvent,
   FileChange,
   PreviewLink,
+  TaskGitStatus,
+  LeftoverWorktree,
+  UsageStats,
+  ModelPrice,
   PhoneAccessStatus,
   ConfigExportResult,
   ConfigImportInput,
@@ -348,6 +352,8 @@ export const api = {
     /** AI 智能拆分：第一条需求到了再拆，只分给这些 Agent / 角色。 */
     splitAgentPool?: string[];
     planMode?: boolean;
+    /** 在单独的分支目录（git worktree）里干活。 */
+    useWorktree?: boolean;
   }) =>
     request<Task>("/tasks", { method: "POST", body: JSON.stringify(input) }),
   changeTaskWorkspace: (taskId: string, input: { workspaceId: string; confirmed?: boolean }) =>
@@ -410,6 +416,16 @@ export const api = {
   previewLink: (taskId: string, path: string) =>
     request<PreviewLink>(`/tasks/${taskId}/preview-link`, { method: "POST", body: JSON.stringify({ path }) }),
   getDiff: (taskId: string) => request<{ diff: string }>(`/tasks/${taskId}/diff`),
+  getUsageStats: (days: number) => request<UsageStats>(`/usage/stats?days=${days}`),
+  setModelPrice: (model: string, price: ModelPrice | null) =>
+    request<Record<string, ModelPrice>>("/usage/prices", { method: "PUT", body: JSON.stringify({ model, price }) }),
+  listLeftoverWorktrees: () => request<LeftoverWorktree[]>("/worktrees/leftover"),
+  deleteLeftoverWorktree: (name: string) => request<{ ok: boolean }>(`/worktrees/leftover/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  getTaskGit: (taskId: string) => request<TaskGitStatus>(`/tasks/${taskId}/git`),
+  commitTaskGit: (taskId: string, message: string) =>
+    request<{ hash: string; subject: string; fileCount: number; status: TaskGitStatus }>(`/tasks/${taskId}/git/commit`, { method: "POST", body: JSON.stringify({ message }) }),
+  mergeTaskGit: (taskId: string) => request<{ hash: string; fastForward: boolean; base: string }>(`/tasks/${taskId}/git/merge`, { method: "POST" }),
+  pushTaskGit: (taskId: string) => request<{ branch: string; upstream: string; output: string; status: TaskGitStatus }>(`/tasks/${taskId}/git/push`, { method: "POST" }),
 
   listApprovals: (taskId?: string) => request<Approval[]>(taskId ? `/tasks/${taskId}/approvals` : "/approvals"),
   decideApproval: (approvalId: string, taskId: string, decision: ApprovalDecision, note?: string, answers?: Record<string, string[]>) =>

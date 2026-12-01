@@ -11,6 +11,8 @@ import { startSSE } from "./sseHelper.ts";
 import { searchMessages } from "../services/messageSearchService.ts";
 import { createPreviewLink, previewSecurityHeaders, resolvePreviewRequest } from "../services/filePreviewService.ts";
 import { getWorkspace } from "../services/workspaceService.ts";
+import { commitAll, commitsAheadOf, draftCommitMessage, getGitStatus, mergeBranchInto, pushCurrentBranch } from "../services/gitService.ts";
+import { recordAudit } from "../services/auditService.ts";
 import type { ApprovalDecision, MultiAgentPlan, PermissionMode } from "../types.ts";
 
 interface CreateTaskBody {
@@ -28,6 +30,7 @@ interface CreateTaskBody {
   autoAdvancePlan?: boolean;
   splitAgentPool?: string[];
   planMode?: boolean;
+  useWorktree?: boolean;
 }
 
 interface PlanSubtasksBody {
@@ -154,6 +157,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
       autoAdvancePlan,
       splitAgentPool,
       planMode,
+      useWorktree,
     } = req.body ?? ({} as CreateTaskBody);
     if (!agentId || !workspaceId || !title?.trim()) {
       reply.code(400);
@@ -175,6 +179,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
         autoAdvancePlan,
         splitAgentPool: Array.isArray(splitAgentPool) ? splitAgentPool.filter((item) => typeof item === "string") : undefined,
         planMode: Boolean(planMode),
+        useWorktree: useWorktree === true,
         actor: "admin",
       });
       reply.code(201);
@@ -397,7 +402,117 @@ export function registerTaskRoutes(app: FastifyInstance) {
       return { error: "找不到这个任务的工作区" };
     }
     try {
-      return createPreviewLink(workspace.path, String(req.body?.path ?? ""));
+      return createPreviewLink(taskManager.getTaskWorkDir(task.id), String(req.body?.path ?? ""));
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  // Git：看任务文件夹的状态、提交、推送。提交说明默认用任务标题 + 改了哪些文件草拟（不调用模型）。
+  app.get<{ Params: { id: string } }>("/api/tasks/:id/git", { preHandler: requireAuth }, async (req, reply) => {
+    const task = taskManager.getTask(req.params.id);
+    if (!task) {
+      reply.code(404);
+      return { error: "任务不存在" };
+    }
+    try {
+      const workDir = taskManager.getTaskWorkDir(task.id);
+      const status = await getGitStatus(workDir);
+      // 单独分支目录的任务：还有几个提交没合并回原来的分支
+      const merge = task.worktreePath && task.worktreeBase && status.isRepo ? { base: task.worktreeBase, ahead: await commitsAheadOf(workDir, task.worktreeBase) } : null;
+      return { ...status, draftMessage: status.isRepo ? draftCommitMessage(task.title, status.files ?? []) : "", merge };
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  const gitBusy = (taskId: string): string | null => {
+    const status = taskManager.getTask(taskId)?.status;
+    return status === "running" || status === "needs_approval" ? "Agent 还在干活，等这一轮结束再操作 Git" : null;
+  };
+
+  app.post<{ Params: { id: string }; Body: { message?: string } }>("/api/tasks/:id/git/commit", { preHandler: requireAuth }, async (req, reply) => {
+    const task = taskManager.getTask(req.params.id);
+    if (!task) {
+      reply.code(404);
+      return { error: "任务不存在" };
+    }
+    const busy = gitBusy(task.id);
+    if (busy) {
+      reply.code(409);
+      return { error: busy };
+    }
+    try {
+      const result = await commitAll(taskManager.getTaskWorkDir(task.id), String(req.body?.message ?? ""));
+      recordAudit({ actor: "user", agentId: task.agentId, taskId: task.id, action: "git.commit", detail: result });
+      taskManager.addSystemNote(task.id, `已提交 ${result.hash}：${result.subject}（${result.fileCount} 个文件）`);
+      return { ...result, status: await getGitStatus(taskManager.getTaskWorkDir(task.id)) };
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/tasks/:id/git/push", { preHandler: requireAuth }, async (req, reply) => {
+    const task = taskManager.getTask(req.params.id);
+    if (!task) {
+      reply.code(404);
+      return { error: "任务不存在" };
+    }
+    const busy = gitBusy(task.id);
+    if (busy) {
+      reply.code(409);
+      return { error: busy };
+    }
+    try {
+      const result = await pushCurrentBranch(taskManager.getTaskWorkDir(task.id));
+      recordAudit({ actor: "user", agentId: task.agentId, taskId: task.id, action: "git.push", detail: { branch: result.branch, upstream: result.upstream } });
+      taskManager.addSystemNote(task.id, `已推送分支 ${result.branch} → ${result.upstream}`);
+      return { ...result, status: await getGitStatus(taskManager.getTaskWorkDir(task.id)) };
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  // 单独分支目录的任务：把任务分支合并回原来的分支（在工作区文件夹里合并；有冲突就放弃，不留半截）
+  app.post<{ Params: { id: string } }>("/api/tasks/:id/git/merge", { preHandler: requireAuth }, async (req, reply) => {
+    const task = taskManager.getTask(req.params.id);
+    const workspace = task ? getWorkspace(task.workspaceId) : null;
+    if (!task || !workspace) {
+      reply.code(404);
+      return { error: "任务不存在" };
+    }
+    if (!task.worktreePath || !task.worktreeBranch || !task.worktreeBase) {
+      reply.code(400);
+      return { error: "只有在单独分支目录里干活的任务才能合并" };
+    }
+    const busy = gitBusy(task.id);
+    if (busy) {
+      reply.code(409);
+      return { error: busy };
+    }
+    try {
+      const pending = await getGitStatus(task.worktreePath);
+      if (pending.files?.length) throw new Error(`任务分支里还有 ${pending.files.length} 个没提交的改动，先提交再合并`);
+      const result = await mergeBranchInto(workspace.path, task.worktreeBranch, task.worktreeBase);
+      recordAudit({ actor: "user", agentId: task.agentId, taskId: task.id, action: "git.merge", detail: { branch: task.worktreeBranch, base: task.worktreeBase, ...result } });
+      taskManager.addSystemNote(task.id, `已把分支 ${task.worktreeBranch} 合并到 ${task.worktreeBase}（${result.hash}${result.fastForward ? "，快进" : ""}）`);
+      return { ...result, base: task.worktreeBase };
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  // 删任务时因为有没提交的改动而留下的单独分支目录（设置页里列出来，可以删掉）。
+  app.get("/api/worktrees/leftover", { preHandler: requireAuth }, async () => taskManager.listLeftoverWorktrees());
+  app.delete<{ Params: { name: string } }>("/api/worktrees/leftover/:name", { preHandler: requireAuth }, async (req, reply) => {
+    try {
+      taskManager.deleteLeftoverWorktree(req.params.name, "user");
+      return { ok: true };
     } catch (err) {
       reply.code(400);
       return { error: (err as Error).message };

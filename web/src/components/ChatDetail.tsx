@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { FindBar } from "./FindBar";
 import { scrollToMessage, takeMessageFocus } from "../utils/messageFocus";
 import type { ClipboardEvent, FormEvent } from "react";
 import { ChevronDown, Image, Mic, Paperclip, SendHorizontal } from "lucide-react";
@@ -587,6 +588,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
 
       <div className="tab-content chat-tab-content chat-simple-tab-content" hidden={tab !== "chat"}>
         <div className="chat-tab-shell">
+          <FindBar containerRef={scrollRef} version={messages} enabled={tab === "chat"} />
           <div className="chat-message-stream" ref={scrollRef}>
             {messages.length === 0 && (
               <div className="main-area-empty chat-empty">

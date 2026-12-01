@@ -13,6 +13,7 @@ import {
   type DiffComment,
   type DiffLineInfo,
 } from "../../utils/diffComments";
+import { GitBar } from "./GitBar";
 
 const ACTION_LABEL: Record<FileChange["action"], string> = {
   created: "新建",
@@ -252,6 +253,7 @@ export function DiffTab({
 
   return (
     <div className="diff-tab">
+      <GitBar taskId={taskId} status={status} refreshKey={files.length} />
       {withDiff.length === 0 ? (
         <div className="empty-state">暂无 diff</div>
       ) : (

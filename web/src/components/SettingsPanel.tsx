@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Bell, Database, Download, History, LogOut, Monitor, Moon, RefreshCw, Settings2, Smartphone, Sun, type LucideIcon } from "lucide-react";
+import { Bell, Database, Download, FolderGit2, History, LogOut, Monitor, Moon, RefreshCw, Settings2, Smartphone, Sun, type LucideIcon } from "lucide-react";
 import { api, UNAUTHORIZED_EVENT } from "../api/client";
-import type { DataBackupList, NotificationPreferences, UpdateInfo } from "../api/types";
+import type { DataBackupList, LeftoverWorktree, NotificationPreferences, UpdateInfo } from "../api/types";
+import { copyText } from "../utils/clipboard";
 import { useThemePreference } from "../hooks/useTheme";
 import { alertDialog, confirmDialog, errorDialog } from "../utils/dialog";
 import { rememberNotificationPreferences } from "../utils/notificationPreferences";
@@ -61,6 +62,70 @@ function SettingsSection({ icon: Icon, title, desc, children }: { icon: LucideIc
       </div>
       {children}
     </section>
+  );
+}
+
+/** 删任务时因为有没提交的改动而留下来的单独分支目录：只有有的时候才显示。 */
+function LeftoverWorktreesSection() {
+  const [items, setItems] = useState<LeftoverWorktree[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const load = () => api.listLeftoverWorktrees().then(setItems).catch(() => setItems([]));
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function remove(item: LeftoverWorktree) {
+    const changes = item.changedFiles ? `里面还有 ${item.changedFiles} 个没提交的改动，会一起删掉，删了找不回来。` : "";
+    const branch = item.branch ? `分支 ${item.branch} 会保留，提交过的内容都还在。` : "";
+    if (!(await confirmDialog(`${changes}${branch}`, { title: "删除这个留下的目录？", confirmText: "删除", danger: true }))) return;
+    setBusy(item.name);
+    try {
+      await api.deleteLeftoverWorktree(item.name);
+      await load();
+    } catch (err) {
+      void errorDialog(err, "没有删掉");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (!items.length) return null;
+  return (
+    <SettingsSection
+      icon={FolderGit2}
+      title="留下的单独分支目录"
+      desc="删任务时，单独分支目录里还有没提交的改动，目录就先留着没删。需要的话按路径去拿改动，不要了就删掉。"
+    >
+      <ul className="settings-worktree-list">
+        {items.map((item) => (
+          <li key={item.name}>
+            <div className="settings-worktree-info">
+              <strong>{item.branch ?? "（读不出分支）"}</strong>
+              <span>
+                {item.changedFiles == null ? "读不出改动" : item.changedFiles ? `${item.changedFiles} 个没提交的改动` : "没有没提交的改动"} · {new Date(item.modifiedAt).toLocaleString()}
+              </span>
+              <code>{item.path}</code>
+            </div>
+            <div className="settings-actions">
+              <button
+                className="btn btn-sm"
+                type="button"
+                onClick={() => {
+                  void copyText(item.path).then((ok) => setCopied(ok ? item.name : null));
+                }}
+              >
+                {copied === item.name ? "已复制" : "复制路径"}
+              </button>
+              <button className="btn btn-sm btn-danger" type="button" disabled={busy === item.name} onClick={() => void remove(item)}>
+                {busy === item.name ? "正在删…" : "删除"}
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </SettingsSection>
   );
 }
 
@@ -363,6 +428,7 @@ export function SettingsPanel({ onOpenSetup, onOpenTask }: Props) {
       </div>
 
       <div className="settings-col">
+      <LeftoverWorktreesSection />
       <SettingsSection
         icon={Database}
         title="数据备份"

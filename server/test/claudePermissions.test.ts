@@ -56,6 +56,12 @@ test("a tool permission request becomes a readable approval", () => {
   assert.equal(destructive.riskLevel, "high");
   assert.match(destructive.reason, /风险：包含批量\/强制删除类命令/);
   assert.equal(describeToolPermission({ tool_name: "Write", display_name: "Write", input: { file_path: "D:\\x\\a.txt", content: "hi" } }).command, "Write D:\\x\\a.txt");
+  // 给了工作区：工作区里的文件写成相对路径（和 Codex、Antigravity 一致），工作区外的照写完整路径
+  const ws = path.resolve(path.sep, "work", "site");
+  const edit = (file: string) => describeToolPermission({ tool_name: "Edit", display_name: "Edit", input: { file_path: file } }, "Claude Code", ws).command;
+  assert.equal(edit(path.join(ws, "src", "a.txt")), `Edit ${path.join("src", "a.txt")}`);
+  const outside = path.resolve(path.sep, "etc", "hosts");
+  assert.equal(edit(outside), `Edit ${outside}`);
 });
 
 test("请求批准: Claude Code waits in the approval queue, task shows needs_approval, and approving lets it continue", async () => {

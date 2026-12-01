@@ -1,4 +1,7 @@
 import fs from "node:fs";
+import path from "node:path";
+import { config } from "../config.ts";
+import { createTaskWorktree, deleteLeftoverWorktree, listLeftoverWorktrees, removeTaskWorktree, type LeftoverWorktree } from "./gitService.ts";
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
 import { bus } from "../eventBus.ts";
@@ -121,6 +124,9 @@ function rowToTask(row: any): Task {
     // plan_mode 存的是开启时刻的毫秒时间戳，0 表示关闭。
     planMode: Number(row.plan_mode) > 0,
     planModeSince: Number(row.plan_mode) > 0 ? new Date(Number(row.plan_mode)).toISOString() : null,
+    worktreePath: row.worktree_path ?? null,
+    worktreeBranch: row.worktree_branch ?? null,
+    worktreeBase: row.worktree_base ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -515,6 +521,7 @@ class TaskManager {
     const subtaskRun = opts.subtask ?? null;
     const taskStillExists = () => Boolean(db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task.id));
     const workspace = getWorkspace(task.workspaceId);
+    const workDir = task.worktreePath ?? workspace?.path ?? process.cwd();
     let workspacePrompt: string | null = null;
     try {
       const prompt = getWorkspacePrompt(task.workspaceId).content.trim();
@@ -571,8 +578,11 @@ class TaskManager {
       runtimeKey: subtaskRun ? `${task.id}:${subtaskRun.id}` : task.id,
       agentId: task.agentId,
       workspaceId: task.workspaceId,
-      workspacePath: workspace?.path ?? process.cwd(),
-      workspaceAccessPaths: workspace?.accessPaths ?? (workspace?.path ? [workspace.path] : [process.cwd()]),
+      workspacePath: workDir,
+      // 单独分支目录：把工作区本身换成这个目录，额外开放的目录照旧
+      workspaceAccessPaths: task.worktreePath
+        ? [workDir, ...(workspace?.accessPaths ?? []).filter((item) => item !== workspace?.path)]
+        : workspace?.accessPaths ?? (workspace?.path ? [workspace.path] : [process.cwd()]),
       workspacePrompt,
       workspaceKnowledge,
       sessionKey: subtaskRun ? null : task.sessionKey,
@@ -1070,6 +1080,8 @@ class TaskManager {
     /** 先建任务、后说需求的 AI 智能拆分：第一条需求到了再拆，只分给这些 Agent / 角色。 */
     splitAgentPool?: string[];
     planMode?: boolean;
+    /** 在单独的分支目录（git worktree）里干活，不碰工作区文件夹本身。 */
+    useWorktree?: boolean;
     actor: string;
   }): Task {
     const adapter = getAdapter(input.agentId);
@@ -1101,9 +1113,11 @@ class TaskManager {
     const shouldStart = Boolean(prompt);
     const splitAgentPool = input.splitAgentPool?.length ? [...new Set(input.splitAgentPool.map((item) => item.trim()).filter(Boolean))] : null;
     const autoAdvancePlan = (Boolean(input.multiAgentPlan) && input.autoAdvancePlan !== false) || Boolean(splitAgentPool);
+    // 先建好单独分支目录：建不出来（不是仓库、没提交过）就不建任务，直接告诉用户。
+    const worktree = input.useWorktree ? createTaskWorktree(workspace.path, id, path.join(config.dataDir, "worktrees")) : null;
     db.prepare(
-      `INSERT INTO tasks (id, agent_id, agent_kind, workspace_id, title, prompt, status, session_key, model, permission_mode, sub_agent_id, budget_limit_cny, auto_advance_plan, plan_mode, base_agent_id, split_agent_pool, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO tasks (id, agent_id, agent_kind, workspace_id, title, prompt, status, session_key, model, permission_mode, sub_agent_id, budget_limit_cny, auto_advance_plan, plan_mode, base_agent_id, split_agent_pool, worktree_path, worktree_root, worktree_branch, worktree_base, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       agentId,
@@ -1120,6 +1134,10 @@ class TaskManager {
       input.planMode ? Date.now() : 0,
       role?.baseAgentId ?? null,
       splitAgentPool ? JSON.stringify(splitAgentPool) : null,
+      worktree?.workDir ?? null,
+      worktree?.root ?? null,
+      worktree?.branch ?? null,
+      worktree?.base ?? null,
       createdAt,
       createdAt
     );
@@ -1295,7 +1313,7 @@ class TaskManager {
       if (!this.getTask(task.id)) return;
       const workspace = getWorkspace(task.workspaceId);
       if (!workspace) return;
-      const changes = await diffSinceSnapshot(snapshot, workspace.path);
+      const changes = await diffSinceSnapshot(snapshot, task.worktreePath ?? workspace.path);
       for (const change of changes) ctx.fileChange(change.path, change.action, change.diff);
     } catch (err) {
       try {
@@ -1320,7 +1338,7 @@ class TaskManager {
     let snapshot: TurnSnapshot | null = null;
     if (workspace) {
       try {
-        snapshot = await createSnapshot({ workspaceId: workspace.id, workspacePath: workspace.path, taskId: task.id, runId, messageId, kind: "before_run" });
+        snapshot = await createSnapshot({ workspaceId: workspace.id, workspacePath: task.worktreePath ?? workspace.path, taskId: task.id, runId, messageId, kind: "before_run" });
         // 拍快照期间任务被删了：快照记录是删除之后才写进去的，清掉免得留下孤儿数据。
         if (!this.getTask(task.id)) {
           deleteTaskSnapshots(task.id);
@@ -1346,16 +1364,17 @@ class TaskManager {
     if (!snapshot || snapshot.taskId !== taskId) throw new Error("找不到这个快照");
     const workspace = getWorkspace(snapshot.workspaceId);
     if (!workspace) throw new Error("快照所在的工作区已经不存在");
-    return { task, snapshot, workspace };
+    // 单独分支目录的任务：快照拍的是那个目录，撤回也回到那个目录
+    return { task, snapshot, workspace, workDir: task.worktreePath ?? workspace.path };
   }
 
   previewSnapshotRestore(taskId: string, snapshotId: string): Promise<RestorePreview> {
-    const { snapshot, workspace } = this.resolveSnapshot(taskId, snapshotId);
-    return previewRestore(snapshot, workspace.path);
+    const { snapshot, workDir } = this.resolveSnapshot(taskId, snapshotId);
+    return previewRestore(snapshot, workDir);
   }
 
   async restoreSnapshot(taskId: string, snapshotId: string, actor: string): Promise<{ preview: RestorePreview }> {
-    const { task, snapshot, workspace } = this.resolveSnapshot(taskId, snapshotId);
+    const { task, snapshot, workspace, workDir } = this.resolveSnapshot(taskId, snapshotId);
     const busyStatuses = ["running", "needs_approval", "waiting", "queued"];
     const busyInWorkspace = (db.prepare("SELECT id, title, status FROM tasks WHERE workspace_id = ?").all(workspace.id) as {
       id: string;
@@ -1366,7 +1385,7 @@ class TaskManager {
       throw new Error(`工作区里还有任务在运行（${busyInWorkspace.map((row) => row.title).join("、")}），等它们停下再撤回`);
     }
 
-    const { preview, safety } = await restoreSnapshot(snapshot, workspace.path);
+    const { preview, safety } = await restoreSnapshot(snapshot, workDir);
     const anchor = snapshot.messageId
       ? this.listMessages(taskId).find((message) => message.id === snapshot.messageId)?.content ?? ""
       : "";
@@ -1420,12 +1439,48 @@ class TaskManager {
     return this.recordMessage(taskId, "system", content, []);
   }
 
+  /** 在任务对话里记一条系统说明（比如「已提交 abc123」），界面会实时收到。 */
+  addSystemNote(taskId: string, content: string): string {
+    if (!this.getTask(taskId)) throw new Error("任务不存在");
+    return this.recordSystemMessage(taskId, content);
+  }
+
+  /** 删任务时因为有没提交的改动而留下来的单独分支目录。 */
+  listLeftoverWorktrees(): LeftoverWorktree[] {
+    const active = (db.prepare("SELECT worktree_root FROM tasks WHERE worktree_root IS NOT NULL").all() as { worktree_root: string }[]).map((row) => row.worktree_root);
+    return listLeftoverWorktrees(path.join(config.dataDir, "worktrees"), new Set(active));
+  }
+
+  /** 删掉一个留下的单独分支目录（里面没提交的改动也一起删，分支保留）。 */
+  deleteLeftoverWorktree(name: string, actor: string): void {
+    const target = this.listLeftoverWorktrees().find((item) => item.name === name);
+    if (!target) throw new Error("找不到这个留下的目录（可能已经删了，或者还有任务在用）");
+    deleteLeftoverWorktree(path.join(config.dataDir, "worktrees"), name);
+    recordAudit({ actor, agentId: null, taskId: null, action: "delete_leftover_worktree", detail: target });
+  }
+
+  /** 这个任务实际干活的文件夹：工作区本身。 */
+  getTaskWorkDir(taskId: string): string {
+    const task = this.getTask(taskId);
+    if (!task) throw new Error("任务不存在");
+    if (task.worktreePath) {
+      if (!fs.existsSync(task.worktreePath)) throw new Error(`这个任务的单独分支目录不见了：${task.worktreePath}`);
+      return task.worktreePath;
+    }
+    const workspace = getWorkspace(task.workspaceId);
+    if (!workspace) throw new Error("找不到这个任务的工作区");
+    return workspace.path;
+  }
+
   changeTaskWorkspace(taskId: string, workspaceId: string, confirmed: boolean, actor: string): Task {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`未知任务: ${taskId}`);
     if (task.workspaceId === workspaceId) return task;
     if (task.status === "running" || task.status === "needs_approval") {
       throw new Error("任务正在运行或等待审批，不能切换工作区");
+    }
+    if (task.worktreePath) {
+      throw new Error(`这个任务在单独的分支目录（${task.worktreeBranch ?? "单独分支"}）里干活，不能换工作区；需要的话新建一个任务`);
     }
 
     const oldWorkspace = getWorkspace(task.workspaceId);
@@ -2401,9 +2456,24 @@ ${retryNote}` : basePrompt;
     db.prepare("DELETE FROM message_queue WHERE task_id = ?").run(taskId);
     db.prepare("DELETE FROM audit_log WHERE task_id = ?").run(taskId);
     deleteTaskSnapshots(taskId);
+    // 运行记录会跟着任务删掉（外键级联）：用量先抄一份，「用量」页的统计不会因为删任务变少
+    db.prepare(
+      `INSERT OR IGNORE INTO deleted_task_usage (run_id, task_id, title, agent_id, model, started_at, input_tokens, output_tokens, cached_tokens)
+       SELECT r.id, r.task_id, t.title, r.agent_id, COALESCE(NULLIF(r.model, ''), t.model), r.started_at, r.input_tokens, r.output_tokens, r.cached_tokens
+       FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.task_id = ?`
+    ).run(taskId);
+    const worktreeRoot = (db.prepare("SELECT worktree_root FROM tasks WHERE id = ?").get(taskId) as { worktree_root?: string | null } | undefined)?.worktree_root;
+    // 单独分支目录：删掉目录、保留分支；里面还有没提交的改动时目录原样留着，不丢东西
+    const worktree = worktreeRoot ? removeTaskWorktree(worktreeRoot) : null;
     db.prepare("DELETE FROM tasks WHERE id = ?").run(taskId);
 
-    recordAudit({ actor, agentId: task.agentId, taskId: null, action: "delete_task", detail: { taskId, title: task.title } });
+    recordAudit({
+      actor,
+      agentId: task.agentId,
+      taskId: null,
+      action: "delete_task",
+      detail: { taskId, title: task.title, ...(worktree ? { worktreeRoot, worktreeBranch: task.worktreeBranch, worktreeRemoved: worktree.removed, worktreeKeptBecause: worktree.reason } : {}) },
+    });
     bus.publishTaskDeleted(taskId);
   }
 }

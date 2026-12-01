@@ -685,7 +685,8 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   }
 
   async function remove() {
-    if (!(await confirmDialog("会清空对话、日志、审批等记录，但不会撤销 Agent 已经改动的文件。", { title: `删除任务「${task!.title}」？`, danger: true }))) return;
+    const worktreeNote = task!.worktreeBranch ? `单独分支目录会删掉，分支 ${task!.worktreeBranch} 保留；目录里还有没提交的改动时，目录也会留着。` : "";
+    if (!(await confirmDialog(`会清空对话、日志、审批等记录，但不会撤销 Agent 已经改动的文件。${worktreeNote}`, { title: `删除任务「${task!.title}」？`, danger: true }))) return;
     try {
       await api.deleteTask(taskId);
       onDeleted();

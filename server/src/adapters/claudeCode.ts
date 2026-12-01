@@ -5,6 +5,7 @@ import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { cliAvailable, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
+import { workspaceRelative } from "./workspacePath.ts";
 import { cleanupTempMcpConfigFile, writeTempMcpConfigFile } from "./mcpConfigFile.ts";
 import { ASK_TIMEOUT_MS } from "./askErrors.ts";
 import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
@@ -409,14 +410,18 @@ interface CanUseToolRequest {
 }
 
 /** 把 Claude Code 的一次权限询问翻译成审批页里能看懂的一条：要做什么、为什么问、风险多大。 */
-export function describeToolPermission(request: CanUseToolRequest, cliLabel = "Claude Code"): { command: string; reason: string; riskLevel: RiskLevel } {
+/** workspacePath 给了时，改文件类的路径写成相对工作区的（和 Codex、Antigravity 的审批卡片一致）。 */
+export function describeToolPermission(request: CanUseToolRequest, cliLabel = "Claude Code", workspacePath?: string): { command: string; reason: string; riskLevel: RiskLevel } {
   const tool = request.tool_name ?? "未知工具";
   const label = request.display_name || tool;
   const input = request.input ?? {};
   const str = (value: unknown) => (typeof value === "string" ? value : "");
   let command: string;
   if (SHELL_TOOLS.has(tool)) command = str(input.command) || `${label}（空命令）`;
-  else if (EDIT_TOOLS.has(tool)) command = `${label} ${str(input.file_path) || str(input.notebook_path)}`.trim();
+  else if (EDIT_TOOLS.has(tool)) {
+    const file = str(input.file_path) || str(input.notebook_path);
+    command = `${label} ${workspacePath ? workspaceRelative(workspacePath, file) : file}`.trim();
+  }
   else if (tool === "WebFetch") command = `WebFetch ${str(input.url)}`.trim();
   else command = `${label} ${JSON.stringify(input).slice(0, 300)}`;
   const risk = scanRisk(command);
@@ -519,7 +524,7 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
     };
 
     const answerPermission = async (requestId: string, request: CanUseToolRequest) => {
-      const { command, reason, riskLevel } = describeToolPermission(request, cli.label);
+      const { command, reason, riskLevel } = describeToolPermission(request, cli.label, ctx.workspacePath);
       ctx.log(`${reason}，等待审批：${command}`);
       waitingApprovals += 1;
       let decision: Awaited<ReturnType<TaskRuntimeContext["requestApproval"]>>;

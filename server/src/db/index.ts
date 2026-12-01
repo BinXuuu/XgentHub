@@ -324,6 +324,20 @@ CREATE TABLE IF NOT EXISTS task_runs (
   error TEXT
 );
 
+-- 删掉的任务：运行记录会跟着任务一起删，用量先抄到这里，「用量」页照样算得上。
+CREATE TABLE IF NOT EXISTS deleted_task_usage (
+  run_id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  model TEXT,
+  started_at TEXT NOT NULL,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cached_tokens INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_deleted_task_usage_started ON deleted_task_usage(started_at);
+
 CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -512,6 +526,12 @@ for (const statement of [
   "ALTER TABLE approvals ADD COLUMN answers TEXT",
   // Agent 回复末尾附带的问题和选项（Codex 平时不停下来问，而是把问题放进回复里），界面显示成可点的按钮。
   "ALTER TABLE task_messages ADD COLUMN questions TEXT",
+  // 任务单独的分支目录（git worktree）：Agent 干活的文件夹、检出的整个仓库所在文件夹、分支名；NULL 表示就在工作区里干活。
+  "ALTER TABLE tasks ADD COLUMN worktree_path TEXT",
+  "ALTER TABLE tasks ADD COLUMN worktree_root TEXT",
+  "ALTER TABLE tasks ADD COLUMN worktree_branch TEXT",
+  // 拉单独分支时工作区文件夹所在的分支（「合并到主分支」合并回这里）
+  "ALTER TABLE tasks ADD COLUMN worktree_base TEXT",
 ]) {
   try {
     db.exec(statement);

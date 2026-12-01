@@ -888,6 +888,9 @@ export interface Task {
   splitAgentPool: string[] | null;
   planMode: boolean;
   planModeSince: string | null;
+  /** 单独分支目录（git worktree）：Agent 在这个文件夹里干活；null 表示就在工作区里。 */
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1093,6 +1096,65 @@ export interface PhoneAccessStatus {
 export type PreviewKind = "image" | "html" | "pdf" | "markdown" | "text" | "video" | "audio" | "binary";
 
 /** 产出文件预览的临时地址（只能读这个任务工作区里的文件，2 小时后失效）。 */
+/** 「用量」页。花费按你填的单价算（元 / 百万 token）。 */
+export interface ModelPrice {
+  input: number;
+  cached: number;
+  output: number;
+}
+
+export interface UsageBucket {
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  runs: number;
+  cost: number | null;
+}
+
+export interface UsageStats {
+  days: number;
+  since: string;
+  totals: UsageBucket & { runsWithoutUsage: number; unpricedTokens: number };
+  byDay: (UsageBucket & { date: string })[];
+  byAgent: (UsageBucket & { agentId: string; runsWithoutUsage: number })[];
+  byModel: (UsageBucket & { model: string; priced: boolean })[];
+  topTasks: (UsageBucket & { taskId: string; title: string; deleted: boolean })[];
+  prices: Record<string, ModelPrice>;
+}
+
+/** 删任务时留下来的单独分支目录（里面有没提交的改动）。 */
+export interface LeftoverWorktree {
+  name: string;
+  path: string;
+  branch: string | null;
+  changedFiles: number | null;
+  modifiedAt: string;
+}
+
+/** 任务文件夹的 Git 状态（任务页「改动」上方的 Git 栏）。 */
+export interface GitFileStatus {
+  path: string;
+  code: string;
+}
+
+export interface TaskGitStatus {
+  isRepo: boolean;
+  reason?: string;
+  root?: string;
+  branch?: string | null;
+  upstream?: string | null;
+  ahead?: number;
+  behind?: number;
+  files?: GitFileStatus[];
+  remoteUrl?: string | null;
+  pullRequestUrl?: string | null;
+  lastCommit?: { hash: string; subject: string } | null;
+  draftMessage?: string;
+  /** 单独分支目录的任务：原来的分支、还有几个提交没合并回去（读不出来时 ahead 为 null）。 */
+  merge?: { base: string; ahead: number | null } | null;
+}
+
 export interface PreviewLink {
   url: string;
   baseUrl: string;

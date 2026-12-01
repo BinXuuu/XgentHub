@@ -212,7 +212,8 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
       setRowMessage({ id: task.id, text: "运行中任务请先停止再删除" });
       return;
     }
-    if (!(await confirmDialog("只删除 AgentHub 里的记录，不会撤销工作区文件改动。", { title: `删除任务「${task.title}」？`, danger: true }))) return;
+    const worktreeNote = task.worktreeBranch ? `单独分支目录会删掉，分支 ${task.worktreeBranch} 保留；目录里还有没提交的改动时，目录也会留着。` : "";
+    if (!(await confirmDialog(`只删除 AgentHub 里的记录，不会撤销工作区文件改动。${worktreeNote}`, { title: `删除任务「${task.title}」？`, danger: true }))) return;
     busyTaskRef.current = task.id;
     setBusyTaskId(task.id);
     setRowMessage(null);
