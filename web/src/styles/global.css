@@ -12106,3 +12106,21 @@ a.md-file-link:hover {
 .settings-worktree-info { display: grid; gap: 2px; min-width: 0; flex: 1 1 260px; font-size: 12px; color: var(--text-dim); }
 .settings-worktree-info strong { font-size: 13px; color: var(--text); font-family: var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
 .settings-worktree-info code { font-size: 11px; color: var(--text-faint); overflow-wrap: anywhere; }
+
+/* ---- 选模型：可输入搜索的下拉 ---- */
+.model-picker { position: relative; min-width: 0; width: 100%; }
+.model-picker-input { width: 100%; padding-right: 58px !important; }
+.model-picker-clear, .model-picker-toggle { position: absolute; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-faint); cursor: pointer; }
+.model-picker-clear { right: 30px; }
+.model-picker-toggle { right: 6px; }
+.model-picker-clear:hover, .model-picker-toggle:hover { background: var(--bg-hover); color: var(--text); }
+.model-picker-toggle:disabled { cursor: default; opacity: 0.5; }
+/* 有提示行时按钮按输入框居中，不按整个块 */
+.model-picker:has(.model-picker-note) .model-picker-clear, .model-picker:has(.model-picker-note) .model-picker-toggle { top: 20px; }
+.model-picker-note { margin-top: 4px; font-size: 11.5px; color: var(--warning, #d97706); }
+.model-picker-list { position: fixed; z-index: 3000; overflow-y: auto; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elevated); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); }
+.model-picker-item { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-picker-item.is-default { color: var(--text-dim); }
+.model-picker-item.selected { font-weight: 600; }
+.model-picker-item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.model-picker-empty { padding: 8px 10px; font-size: 12px; color: var(--text-faint); }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ModelPicker } from "./ModelPicker";
 import { FindBar } from "./FindBar";
 import { scrollToMessage, takeMessageFocus } from "../utils/messageFocus";
 import type { ClipboardEvent, FormEvent } from "react";
@@ -484,22 +485,8 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
             <span>只影响这个聊天后续的新消息，历史回复不会重跑。</span>
           </div>
           <div className="model-switch-field">
-            <input
-              className="field"
-              list={`chat-models-${chatId}`}
-              value={modelDraft}
-              onChange={(event) => setModelDraft(event.target.value)}
-              disabled={loadingModels || savingModel}
-              placeholder={loadingModels ? "正在加载模型..." : "留空使用默认模型，也可手动输入模型 ID"}
-            />
-            <datalist id={`chat-models-${chatId}`}>
-              {models.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.label}
-                </option>
-              ))}
-            </datalist>
-            <small>{models.length > 0 ? "可从建议里选，也可以手动输入。" : "这个 Agent 暂未提供模型列表，可以手动输入模型 ID。"}</small>
+            <ModelPicker value={modelDraft} onChange={setModelDraft} options={models} loading={loadingModels} disabled={savingModel} />
+            <small>{models.length > 0 ? "可以打字搜索，也可以手动输入列表里没有的模型 ID。" : "这个 Agent 暂未提供模型列表，可以手动输入模型 ID。"}</small>
           </div>
           <button className="btn btn-primary btn-sm" type="submit" disabled={savingModel || loadingModels}>
             {savingModel ? "保存中..." : loadingModels ? "加载中..." : "确认切换"}

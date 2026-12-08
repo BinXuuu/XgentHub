@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { ModelPicker } from "./ModelPicker";
 import { api } from "../api/client";
 import type { AgentDescriptor, Automation, AutomationInput, AutomationKind, AutomationRun, ModelOption, PermissionMode, Task, Workspace } from "../api/types";
 import { agentDisplayName } from "../utils/agentAccount";
@@ -388,18 +389,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
                 {draftAgent && draftAgent.kind !== "mock" && (
                   <>
                     <label className="field-label">模型（可选，留空用默认）</label>
-                    {draftAgent.supportsModelSelection && modelOptions.length > 0 ? (
-                      <select className="field" value={draft.model} onChange={(e) => patchDraft({ model: e.target.value })}>
-                        <option value="">（默认）</option>
-                        {modelOptions.map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input className="field" value={draft.model} onChange={(e) => patchDraft({ model: e.target.value })} placeholder="留空用默认模型" />
-                    )}
+                    <ModelPicker value={draft.model} onChange={(value) => patchDraft({ model: value })} options={draftAgent.supportsModelSelection ? modelOptions : []} />
                   </>
                 )}
 

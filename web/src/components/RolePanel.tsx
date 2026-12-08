@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ModelPicker } from "./ModelPicker";
 import { api, ApiError } from "../api/client";
 import type { AgentDescriptor, AgentRole, AgentRoleInput, KnowledgeGroup, McpServerDefinition, ModelOption, ResourceLibraryItem, RoleMemory, SkillGroup } from "../api/types";
 import { confirmDialog } from "../utils/dialog";
@@ -315,18 +316,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
               <span className="config-label-row">
                 <span>默认模型</span>
               </span>
-              {models.length > 0 ? (
-                <select className="field" value={form.model ?? ""} onChange={(e) => set("model", e.target.value || null)}>
-                  <option value="">（用底座默认）</option>
-                  {models.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input className="field" value={form.model ?? ""} placeholder="留空用底座默认模型" onChange={(e) => set("model", e.target.value || null)} />
-              )}
+              <ModelPicker value={form.model ?? ""} onChange={(value) => set("model", value || null)} options={models} defaultLabel="底座默认模型" />
             </label>
           </div>
         </section>

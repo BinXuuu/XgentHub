@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ModelPicker } from "../ModelPicker";
 import type {
   AgentDescriptor,
   Approval,
@@ -869,25 +870,13 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
           </div>
           {agentDescriptor?.supportsModelSelection ? (
             <div className="field-label-row">
-              <select className="field" value={modelDraft} onChange={(event) => setModelDraft(event.target.value)} disabled={loadingModelOptions}>
-                <option value="">{loadingModelOptions ? "加载中…" : "（默认）"}</option>
-                {modelOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              <ModelPicker value={modelDraft} onChange={setModelDraft} options={modelOptions} loading={loadingModelOptions} />
               <button className="btn btn-ghost btn-sm" type="button" onClick={refreshModelOptions} disabled={loadingModelOptions}>
                 刷新
               </button>
             </div>
           ) : (
-            <input
-              className="field"
-              value={modelDraft}
-              onChange={(event) => setModelDraft(event.target.value)}
-              placeholder="留空用默认模型"
-            />
+            <ModelPicker value={modelDraft} onChange={setModelDraft} options={[]} />
           )}
           <button className="btn btn-primary btn-sm" type="submit" disabled={savingModel}>
             {savingModel ? "保存中..." : "保存"}

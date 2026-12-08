@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ModelPicker } from "./ModelPicker";
 import type {
   AgentDescriptor,
   GatewayOverview,
@@ -369,23 +370,13 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
                 </button>
               )}
             </div>
-            {selectedAgent.supportsModelSelection ? (
-              <select className="field" value={model} onChange={(e) => setModel(e.target.value)} disabled={loadingModels}>
-                <option value="">{loadingModels ? "加载中…" : "（默认）"}</option>
-                {modelOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                className="field"
-                placeholder={`比如 ${selectedAgent.kind === "codex" ? "gpt-5.1-codex" : "opus"}，留空用默认模型`}
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-              />
-            )}
+            <ModelPicker
+              value={model}
+              onChange={setModel}
+              options={selectedAgent.supportsModelSelection ? modelOptions : []}
+              loading={selectedAgent.supportsModelSelection && loadingModels}
+              placeholder={selectedAgent.supportsModelSelection ? undefined : `比如 ${selectedAgent.kind === "codex" ? "gpt-5.1-codex" : "opus"}，留空用默认模型`}
+            />
             {selectedAgent.supportsModelSelection && !loadingModels && modelOptions.length === 0 && (
               <div className="not-configured">
                 {selectedAgent.kind === "antigravity"

@@ -128,8 +128,8 @@ export function Dashboard({
         </div>
       </section>
 
-      {/* 账号额度：紧跟在标题下面，默认收起 */}
-      <details className="dashboard-quota-disclosure">
+      {/* 账号额度：紧跟在标题下面，默认展开 */}
+      <details className="dashboard-quota-disclosure" open>
         <summary>账号额度 <span>查看各账号余额、剩余额度与重置时间</span></summary>
         <QuotaOverview agents={agents} colors={AGENT_KIND_COLORS} />
       </details>

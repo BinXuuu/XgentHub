@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ModelPicker } from "./ModelPicker";
 import { api, ApiError } from "../api/client";
 import type { AgentDescriptor, McpServerDefinition, ModelOption } from "../api/types";
 import { confirmDialog } from "../utils/dialog";
@@ -118,18 +119,12 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
           {selectedAgent && selectedAgent.kind !== "mock" && (
             <label>
               <span>模型（可选，留空用 agent 默认）</span>
-              {selectedAgent.supportsModelSelection ? (
-                <select className="field" value={model} onChange={(event) => setModel(event.target.value)} disabled={loadingModels}>
-                  <option value="">{loadingModels ? "加载中…" : "（默认）"}</option>
-                  {modelOptions.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input className="field" value={model} onChange={(event) => setModel(event.target.value)} placeholder="留空用默认模型" />
-              )}
+              <ModelPicker
+                value={model}
+                onChange={setModel}
+                options={selectedAgent.supportsModelSelection ? modelOptions : []}
+                loading={selectedAgent.supportsModelSelection && loadingModels}
+              />
             </label>
           )}
           {selectedAgent?.supportsMcp && mcpServers.length > 0 && (
