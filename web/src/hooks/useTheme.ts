@@ -12,11 +12,11 @@ import {
 
 /** 主题选择（亮色 / 暗色 / 跟随系统）和实际颜色；选「跟随系统」时系统一换就跟着换。 */
 export function useThemePreference() {
-  const [preference, setPreferenceState] = useState<ThemePreference>(() => readStoredPreference("light"));
+  const [preference, setPreferenceState] = useState<ThemePreference>(() => readStoredPreference("system"));
   const [systemDark, setSystemDark] = useState(systemPrefersDark);
 
   useEffect(() => {
-    const sync = () => setPreferenceState(readStoredPreference("light"));
+    const sync = () => setPreferenceState(readStoredPreference("system"));
     window.addEventListener(THEME_CHANGED_EVENT, sync);
     window.addEventListener("storage", sync);
     const media = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;

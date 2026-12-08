@@ -1,4 +1,5 @@
 import type { AgentDescriptor, Task, TaskStatus, Workspace } from "../api/types";
+import { AGENT_KIND_COLORS } from "../utils/agentColors";
 import { QuotaOverview } from "./QuotaOverview";
 import { StatusBadge } from "./StatusBadge";
 import type { Filter } from "./TaskList";
@@ -22,22 +23,6 @@ const STATUS_LABEL: Record<TaskStatus, string> = {
   stopped: "已停止",
 };
 
-const AGENT_KIND_COLORS: Record<string, string> = {
-  mock: "#6b7280",
-  openclaw: "#f59e0b",
-  codex: "#4f8cff",
-  "claude-code": "#a78bfa",
-  codebuddy: "#6366f1",
-  "deepseek-harness": "#4d6bfe",
-  antigravity: "#f43f5e",
-  "ark-cli": "#0ea5e9",
-  hermes: "#22c55e",
-  ollama: "#14b8a6",
-  tokenezgo: "#f97316",
-  doubao: "#ef4444",
-  "custom-api": "#38bdf8",
-  "custom-cli": "#eab308",
-};
 
 function timeAgo(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();

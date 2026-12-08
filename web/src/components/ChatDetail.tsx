@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AgentMark } from "./AgentMark";
 import { ModelPicker } from "./ModelPicker";
 import { FindBar } from "./FindBar";
 import { scrollToMessage, takeMessageFocus } from "../utils/messageFocus";
@@ -586,7 +587,14 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
             {messages.map((message) => (
               <div key={message.id} data-message-id={message.id} className={`chat-message ${message.role}`}>
                 <div className="chat-message-meta">
-                  <span>{message.role === "user" ? "你" : "Agent"}</span>
+                  {message.role === "user" ? (
+                    <span>你</span>
+                  ) : (
+                    <span className="agent-speaker">
+                      <AgentMark name={agent?.name ?? chat?.agentId ?? "Agent"} kind={agent?.kind ?? chat?.agentKind} />
+                      {agent?.name ?? chat?.agentId ?? "Agent"}
+                    </span>
+                  )}
                   <span>{formatTime(message.createdAt)}</span>
                 </div>
                 <div className="chat-message-bubble">

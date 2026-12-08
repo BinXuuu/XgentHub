@@ -5,6 +5,7 @@ import { DialogHost } from "./components/DialogHost";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles/global.css";
 import "./styles/ui-polish.css";
+import "./styles/redesign.css";
 import { applyTheme, readStoredTheme } from "./utils/theme";
 
 applyTheme(readStoredTheme("light"));

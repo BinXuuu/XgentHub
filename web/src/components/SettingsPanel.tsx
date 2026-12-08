@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Bell, Database, Download, FolderGit2, History, LogOut, Monitor, Moon, RefreshCw, Settings2, Smartphone, Sun, type LucideIcon } from "lucide-react";
+import type { NavView } from "./NavRail";
+import { BarChart3, Bell, ChevronRight, Database, Download, FolderGit2, Library, History, LogOut, Monitor, Moon, RefreshCw, Settings2, Smartphone, Sun, type LucideIcon } from "lucide-react";
 import { api, UNAUTHORIZED_EVENT } from "../api/client";
 import type { DataBackupList, LeftoverWorktree, NotificationPreferences, UpdateInfo } from "../api/types";
 import { copyText } from "../utils/clipboard";
@@ -17,6 +18,8 @@ interface Props {
   onOpenSetup: () => void;
   /** 消息记录里点一条：打开对应任务。 */
   onOpenTask?: (taskId: string) => void;
+  /** 手机上底部导航只放常用的几页，「资源」「用量」从设置里进。 */
+  onNavigate?: (view: NavView) => void;
 }
 
 const THEME_OPTIONS: { value: ThemePreference; label: string; icon: LucideIcon }[] = [
@@ -130,7 +133,7 @@ function LeftoverWorktreesSection() {
 }
 
 /** 「设置」页：外观、消息通知、版本与更新、数据备份、登录，放在一处。 */
-export function SettingsPanel({ onOpenSetup, onOpenTask }: Props) {
+export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
   const [unreadMessages] = useUnreadNotifications();
   const [showMessages, setShowMessages] = useState(false);
   const app = isDesktopApp();
@@ -305,6 +308,23 @@ export function SettingsPanel({ onOpenSetup, onOpenTask }: Props) {
       )}
 
       {/* 窗口宽时分左右两栏，窄时上下排成一栏 */}
+      {onNavigate && (
+        <nav className="settings-more" aria-label="更多页面">
+          {[
+            { view: "knowledge" as NavView, icon: Library, label: "资源", desc: "知识库、Skill、工具、MCP、推荐" },
+            { view: "usage" as NavView, icon: BarChart3, label: "用量", desc: "各 Agent、各模型用了多少 token" },
+          ].map((item) => (
+            <button key={item.view} type="button" className="settings-more-item" onClick={() => onNavigate(item.view)}>
+              <item.icon size={18} aria-hidden="true" />
+              <span>
+                <strong>{item.label}</strong>
+                <small>{item.desc}</small>
+              </span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>
+          ))}
+        </nav>
+      )}
       <div className="settings-columns">
       <div className="settings-col">
       <SettingsSection icon={Sun} title="外观" desc="选「跟随系统」时，Windows 或手机切到深色模式，这里也跟着变。只记在这个浏览器（或应用）里。">

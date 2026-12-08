@@ -1,0 +1,1073 @@
+/*
+ * 改版（2026-12）：往 Codex / ChatGPT 桌面版那种安静的样子靠——
+ * 中性灰配色、少边框少阴影、只显示图标的窄侧栏、像文档一样的对话、悬浮的圆角输入框。
+ * 这个文件最后加载，规则都挂在 #root 下面，盖过 global.css / ui-polish.css 里的旧样式；
+ * 删掉 main.tsx 里引用它的那一行就回到原来的样子。
+ */
+
+/* ---- 配色：暗色（默认）和亮色两套 ---- */
+:root {
+  --rd-side: #171717;
+  --rd-panel: #1d1d1d;
+  --rd-raise: #262626;
+  --rd-hover: rgb(255 255 255 / 5%);
+  --rd-selected: rgb(255 255 255 / 9%);
+  --rd-line: rgb(255 255 255 / 8%);
+  --rd-line-strong: rgb(255 255 255 / 14%);
+  --rd-ink: #ececec;
+  --rd-ink-2: #bdbdbd;
+  --rd-ink-3: #a0a0a0; /* 卡片 #262626 上 5.8:1、选中行叠上去仍 ≥4.5:1 */
+  --rd-bubble: #2c2c2c;
+  --rd-strong: #ececec;
+  --rd-on-strong: #171717;
+  --rd-accent: #6aa6ff;
+  --rd-shadow: 0 6px 24px rgb(0 0 0 / 35%);
+  /* 暗色下的红提亮：原来 #f43f5e 在深灰小块上只有 4.0:1 */
+  --danger: #fb7185;
+  --rd-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+
+  /* 旧的颜色变量也指到新配色上，没单独改过的页面跟着变素净 */
+  --bg: var(--rd-panel);
+  --bg-elevated: var(--rd-raise);
+  --bg-card: var(--rd-raise);
+  --bg-hover: var(--rd-hover);
+  --border: var(--rd-line-strong);
+  --border-soft: var(--rd-line);
+  --text: var(--rd-ink);
+  --text-dim: var(--rd-ink-2);
+  --text-faint: var(--rd-ink-3);
+  --accent: var(--rd-accent);
+  --surface: var(--rd-raise);
+  --surface-2: var(--rd-raise);
+  --ui-page: var(--rd-panel);
+  --ui-panel: var(--rd-raise);
+  --ui-muted: var(--rd-side);
+  --ui-line: var(--rd-line);
+  --ui-ink: var(--rd-ink);
+  --ui-secondary: var(--rd-ink-2);
+  --ui-selected: var(--rd-selected);
+  --ui-shadow: none;
+  --ui-sans: var(--rd-sans);
+  --sans: var(--rd-sans);
+}
+:root[data-theme="light"] {
+  --rd-side: #f7f7f8;
+  --rd-panel: #ffffff;
+  --rd-raise: #ffffff;
+  --rd-hover: rgb(0 0 0 / 4%);
+  --rd-selected: rgb(0 0 0 / 7%);
+  --rd-line: rgb(0 0 0 / 8%);
+  --rd-line-strong: rgb(0 0 0 / 13%);
+  --rd-ink: #1f1f1f;
+  --rd-ink-2: #5d5d5d;
+  --rd-ink-3: #666666; /* 在白底上 5.7:1、在选中行 #e6e6e7 上 4.6:1 */
+  --rd-bubble: #f1f1f2;
+  --rd-strong: #1f1f1f;
+  --rd-on-strong: #ffffff;
+  --rd-accent: #1a62d6; /* 白底 5.6:1，浅灰代码底上 4.9:1 */
+  --rd-shadow: 0 6px 24px rgb(0 0 0 / 8%);
+  /* 旧的亮色规则（global.css 里 :root[data-theme="light"]）也定义了这些旧变量、优先级更高，这里再指一遍 */
+  --bg: var(--rd-panel);
+  --bg-elevated: var(--rd-raise);
+  --bg-card: var(--rd-raise);
+  --bg-hover: var(--rd-hover);
+  --border: var(--rd-line-strong);
+  --border-soft: var(--rd-line);
+  --text: var(--rd-ink);
+  --text-dim: var(--rd-ink-2);
+  --text-faint: var(--rd-ink-3);
+  --accent: var(--rd-accent);
+  --surface: var(--rd-raise);
+  --surface-2: var(--rd-raise);
+  --ui-page: var(--rd-panel);
+  --ui-panel: var(--rd-raise);
+  --ui-muted: var(--rd-side);
+  --ui-line: var(--rd-line);
+  --ui-ink: var(--rd-ink);
+  --ui-secondary: var(--rd-ink-2);
+  --ui-selected: var(--rd-selected);
+  --ui-shadow: none;
+  /* 亮色下的提醒色加深：原来的橙 #d97706 在白底只有 3.2:1、红 #e11d48 在浅灰上 4.3:1 */
+  --warning: #b45309;
+  --danger: #be123c;
+}
+html body {
+  background: var(--rd-panel);
+  color: var(--rd-ink);
+  font-family: var(--rd-sans);
+}
+
+/* ---- 按钮：默认是安静的描边，主按钮是深色（暗色下是浅色）实心 ---- */
+#root .btn {
+  background: transparent;
+  border: 1px solid var(--rd-line-strong);
+  color: var(--rd-ink);
+  box-shadow: none;
+}
+#root .btn:hover:not(:disabled) {
+  background: var(--rd-hover);
+  border-color: var(--rd-line-strong);
+  color: var(--rd-ink);
+}
+#root .btn-primary,
+#root .btn-primary:hover:not(:disabled) {
+  background: var(--rd-strong);
+  border-color: var(--rd-strong);
+  color: var(--rd-on-strong);
+  box-shadow: none;
+}
+#root .btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+#root .btn-ghost {
+  border-color: transparent;
+}
+#root .btn-danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  color: var(--danger);
+}
+#root .field {
+  background: var(--rd-panel);
+  border: 1px solid var(--rd-line-strong);
+  color: var(--rd-ink);
+}
+#root .field:focus {
+  border-color: var(--rd-ink-3);
+  box-shadow: 0 0 0 3px var(--rd-hover);
+}
+
+/* ---- 外框：窄侧栏只显示图标，和列表栏同一个底色 ---- */
+@media (min-width: 761px) {
+  #root .app-body {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+}
+#root .app-shell,
+#root .app-body {
+  background: var(--rd-side);
+}
+#root .nav-rail {
+  width: 52px;
+  padding: 8px 0 10px;
+  gap: 8px;
+  background: var(--rd-side);
+  border-right: 0;
+}
+#root .nav-rail-brand {
+  width: 30px;
+  height: 30px;
+  margin: 2px auto 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+}
+#root .nav-rail-brand img {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+#root .nav-rail-links {
+  gap: 2px;
+  overflow: visible;
+}
+#root .nav-rail-footer {
+  gap: 2px;
+  border-top: 0;
+  padding-top: 0;
+}
+#root .nav-rail-item,
+#root .nav-rail-theme-toggle {
+  position: relative;
+  width: 36px;
+  min-height: 36px;
+  height: 36px;
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--rd-ink-3);
+  box-shadow: none;
+}
+#root .nav-rail-item .nav-label,
+#root .nav-rail-theme-toggle .nav-label {
+  display: none;
+}
+#root .nav-rail-item .nav-icon,
+#root .nav-rail-theme-toggle .nav-icon {
+  height: auto;
+  color: inherit;
+}
+#root .nav-rail-item:hover,
+#root .nav-rail-theme-toggle:hover {
+  background: var(--rd-hover);
+  color: var(--rd-ink);
+}
+#root .nav-rail-item.active,
+#root .nav-rail-item.active:hover {
+  background: var(--rd-selected);
+  color: var(--rd-ink);
+  box-shadow: none;
+}
+#root .nav-rail-item.active::before {
+  display: none;
+}
+/* 鼠标放上去在右边显示名字 */
+#root .nav-rail [data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 50;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--rd-strong);
+  color: var(--rd-on-strong);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#root .nav-rail .nav-badge {
+  top: 2px;
+  right: 2px;
+}
+#root .nav-rail-version {
+  font-size: 11px;
+  color: var(--rd-ink-3);
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+}
+
+/* ---- 列表栏（任务、聊天、定时）：和侧栏同底色，没有边框的行 ---- */
+#root .view-container {
+  background: var(--rd-panel);
+}
+#root .view-container > .secondary-sidebar,
+#root .secondary-sidebar,
+#root .task-list-pane {
+  background: var(--rd-side);
+  border-right: 1px solid var(--rd-line);
+}
+#root .task-list-head {
+  padding: 12px 12px 6px;
+  border-bottom: 0;
+  background: transparent;
+}
+#root .task-list-head h2,
+#root .task-list-head h3,
+#root .task-list-head strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+#root .list-tools {
+  padding: 4px 12px 6px;
+  gap: 6px;
+  border-bottom: 0;
+  background: transparent;
+}
+#root .list-select,
+#root .list-search {
+  height: 30px;
+  min-height: 30px;
+  font-size: 13px;
+  background: var(--rd-panel);
+  border: 1px solid var(--rd-line);
+  border-radius: 8px;
+}
+#root .filter-tabs {
+  padding: 4px 12px 8px;
+  gap: 4px;
+  border-bottom: 0;
+  background: transparent;
+}
+#root .filter-tab {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--rd-ink-2);
+  font-size: 12px;
+}
+#root .filter-tab:hover {
+  background: var(--rd-hover);
+}
+#root .filter-tab.active {
+  background: var(--rd-selected);
+  color: var(--rd-ink);
+  font-weight: 500;
+}
+#root .filter-tab .count {
+  color: var(--rd-ink-3);
+}
+#root .task-date-label {
+  padding: 10px 14px 4px;
+  color: var(--rd-ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+}
+#root .task-list {
+  padding: 0 6px 12px;
+}
+#root .task-list-pane .task-row,
+#root .task-row {
+  margin: 1px 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+}
+#root .task-row:hover {
+  background: var(--rd-hover);
+}
+#root .task-row.selected,
+#root .task-row.selected:hover {
+  background: var(--rd-selected);
+  box-shadow: none;
+}
+#root .task-row.selected::before {
+  display: none;
+}
+#root .task-row .title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--rd-ink);
+}
+#root .task-row .sub,
+#root .task-row-time {
+  color: var(--rd-ink-3);
+  font-size: 12px;
+}
+#root .workspace-tag {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--rd-ink-3);
+}
+/* 状态：彩色小圆点 + 灰字，不用彩色胶囊 */
+#root .status-badge {
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rd-ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+#root .status-badge .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rd-ink-3);
+  box-shadow: none;
+  animation: none;
+}
+#root .status-running .status-dot {
+  background: var(--rd-accent);
+}
+#root .status-needs_approval .status-dot {
+  background: var(--warning);
+}
+#root .status-review .status-dot {
+  background: var(--success);
+}
+#root .status-done .status-dot {
+  background: var(--rd-ink-3);
+}
+#root .status-failed .status-dot {
+  background: var(--danger);
+}
+#root .status-needs_approval {
+  color: var(--warning);
+}
+#root .status-failed {
+  color: var(--danger);
+}
+
+/* ---- 任务页头部：标题小一号，下面一行灰色的信息 ---- */
+#root .main-area,
+#root .detail-pane {
+  background: var(--rd-panel);
+}
+#root .detail-header {
+  padding: 14px 22px 10px;
+  border-bottom: 0;
+  background: transparent;
+}
+#root .detail-header .title-row h2 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+#root .detail-header .meta-row {
+  gap: 4px 6px;
+  margin-top: 6px;
+}
+#root .agent-meta-chip {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--rd-hover);
+  color: var(--rd-ink-2);
+  font-size: 12px;
+}
+#root .agent-meta-chip button,
+#root .agent-meta-chip .chip-action {
+  color: var(--rd-ink-3);
+  background: transparent;
+  border: 0;
+}
+#root .agent-meta-chip button:hover {
+  color: var(--rd-ink);
+}
+/* 标签：纯文字，选中的下面一条细线 */
+#root .detail-pane > .tabs {
+  padding: 0 18px;
+  border-bottom: 1px solid var(--rd-line);
+  background: transparent;
+}
+#root .detail-pane .tab-btn {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--rd-ink-3);
+  font-size: 13px;
+  box-shadow: none;
+}
+#root .detail-pane .tab-btn:hover {
+  color: var(--rd-ink);
+  background: transparent;
+}
+#root .detail-pane .tab-btn.active {
+  color: var(--rd-ink);
+  font-weight: 500;
+  box-shadow: inset 0 -2px 0 var(--rd-ink);
+  background: transparent;
+}
+#root .detail-pane .tab-group-select {
+  border-color: var(--rd-line);
+  background: transparent;
+  color: var(--rd-ink-2);
+}
+#root .detail-pane .tab-group-select.active {
+  border-color: var(--rd-ink-3);
+  color: var(--rd-ink);
+}
+#root .detail-pane > .tabs > .tab-actions {
+  border-top: 0;
+  padding: 4px 0 8px;
+}
+#root .detail-pane > .tabs > .tab-actions .btn {
+  min-height: 27px;
+  padding: 3px 10px;
+  font-size: 13px;
+}
+#root .tab-content {
+  background: var(--rd-panel);
+}
+
+/* ---- 对话：你说的话在右边浅灰气泡里，Agent 的回复直接排版，像读文档 ---- */
+#root .chat-tab-shell {
+  background: var(--rd-panel);
+}
+#root .chat-list,
+#root .chat-message-stream {
+  padding: 22px max(20px, calc((100% - 820px) / 2)) 12px;
+  gap: 18px;
+  background: var(--rd-panel);
+}
+#root .chat-bubble {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--rd-ink);
+  font-size: 14px;
+  line-height: 1.75;
+}
+#root .chat-bubble .role-label {
+  margin-bottom: 4px;
+  color: var(--rd-ink-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+#root .chat-bubble.user {
+  align-self: flex-end;
+  max-width: min(78%, 620px);
+  padding: 9px 14px;
+  border-radius: 16px;
+  background: var(--rd-bubble);
+}
+/* 自己说的话不用再标「你」；记住、撤回这些按钮移到气泡外面上方的一行 */
+#root .chat-bubble.user .role-label > span:first-child {
+  display: none;
+}
+#root .chat-bubble.user .role-label:not(:has(button)) {
+  display: none;
+}
+#root .chat-bubble.system {
+  align-self: center;
+  max-width: 90%;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--rd-hover);
+  color: var(--rd-ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}
+#root .chat-bubble.system .role-label {
+  display: none;
+}
+#root .chat-undo-button {
+  border: 0;
+  background: transparent;
+  color: var(--rd-ink-3);
+  font-size: 12px;
+  padding: 0 4px;
+}
+#root .chat-undo-button:hover:not(:disabled) {
+  color: var(--rd-ink);
+  text-decoration: underline;
+}
+/* 聊天页 */
+#root .chat-message {
+  max-width: 100%;
+}
+#root .chat-message .chat-message-bubble {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--rd-ink);
+  font-size: 14px;
+  line-height: 1.75;
+}
+#root .chat-message.user {
+  align-self: flex-end;
+  max-width: min(78%, 620px);
+}
+#root .chat-message.user .chat-message-bubble {
+  padding: 9px 14px;
+  border-radius: 16px;
+  background: var(--rd-bubble);
+}
+#root .chat-message-meta {
+  color: var(--rd-ink-3);
+  font-size: 12px;
+}
+
+/* ---- 输入框：悬浮的圆角卡片，发送按钮是圆的 ---- */
+#root .chat-composer-frame {
+  width: auto;
+  max-width: 820px;
+  margin: 0 auto 16px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--rd-line-strong);
+  border-radius: 18px;
+  background: var(--rd-raise);
+  box-shadow: var(--rd-shadow);
+}
+#root .chat-composer-frame:focus-within {
+  border-color: var(--rd-ink-3);
+}
+#root .chat-composer-textarea,
+#root .chat-composer-frame .field {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 4px 4px;
+  font-size: 14px;
+}
+#root .chat-composer-textarea:focus {
+  box-shadow: none;
+}
+#root .composer-tool-button {
+  border: 0;
+  background: transparent;
+  color: var(--rd-ink-2);
+}
+#root .composer-tool-button:hover:not(:disabled) {
+  background: var(--rd-hover);
+  color: var(--rd-ink);
+}
+#root .composer-send-button {
+  border-radius: 999px;
+}
+#root .composer-send-menu {
+  border-radius: 999px;
+}
+
+/* ---- 「资源」里的几页顶部的切换标签 ---- */
+#root .resource-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--rd-panel);
+}
+#root .resource-shell > .resource-center,
+#root .resource-shell > .catalog-page {
+  flex: 1;
+  min-height: 0;
+}
+#root .resource-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 10px 22px 0;
+  flex-shrink: 0;
+  background: var(--rd-panel);
+}
+#root .resource-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rd-ink-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+#root .resource-switch:hover {
+  background: var(--rd-hover);
+  color: var(--rd-ink);
+}
+#root .resource-switch.active {
+  background: var(--rd-selected);
+  color: var(--rd-ink);
+  font-weight: 500;
+}
+
+/* ---- 各页的大标题卡片：去掉框和阴影 ---- */
+#root .resource-hero,
+#root .dashboard-hero,
+#root .workspace-detail-header {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+#root .dashboard,
+#root .resource-center,
+#root .workspace-detail {
+  background: var(--rd-panel);
+}
+#root .resource-panel,
+#root .stat-card,
+#root .quota-card,
+#root .knowledge-card,
+#root .workspace-detail-section,
+#root .workspace-meta-card,
+#root .dashboard-quota-disclosure,
+#root .triage-card {
+  background: var(--rd-raise);
+  border: 1px solid var(--rd-line);
+  box-shadow: none;
+}
+/* 工作台的数字统一用正文颜色，状态靠旁边的字说明 */
+#root .stat-card .stat-card-value,
+#root .stat-card.running .stat-card-value,
+#root .stat-card.approval .stat-card-value,
+#root .stat-card.review .stat-card-value {
+  color: var(--rd-ink);
+  font-weight: 600;
+}
+#root .dashboard-kicker,
+#root .workspace-detail-kicker {
+  color: var(--rd-ink-3);
+}
+
+/* ---- 手机：底部导航保留文字，配色跟着变 ---- */
+@media (max-width: 760px) {
+  #root .bottom-nav {
+    background: var(--rd-side);
+    border-top: 1px solid var(--rd-line);
+    box-shadow: none;
+  }
+  #root .bottom-nav-item {
+    color: var(--rd-ink-3);
+    background: transparent;
+  }
+  #root .bottom-nav-item.active {
+    color: var(--rd-ink);
+    background: var(--rd-selected);
+  }
+  #root .bottom-nav .bottom-nav-theme {
+    background: var(--rd-side);
+    border-left: 1px solid var(--rd-line);
+    box-shadow: none;
+  }
+  #root .chat-list,
+  #root .chat-message-stream {
+    padding: 14px 12px 8px;
+  }
+  #root .chat-composer-frame {
+    margin: 0 10px 10px;
+  }
+  #root .resource-switcher {
+    padding: 8px 12px 0;
+  }
+}
+
+/* ---- 第一轮实测后的修正 ---- */
+#root .task-list,
+#root .task-date-section {
+  background: transparent;
+}
+/* 头部那一行信息：Agent、工作区、权限都是同一种灰色小块；权限仍用红字提醒 */
+#root .detail-header .meta-row > span:not(.status-badge) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--rd-hover);
+  color: var(--rd-ink-2);
+  font-size: 12px;
+  box-shadow: none;
+}
+#root .detail-header .meta-row > span[style*="danger"] {
+  color: var(--danger) !important;
+}
+#root .meta-inline-button {
+  padding: 0 0 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--rd-ink-3);
+  font-size: 12px;
+}
+#root .meta-inline-button:hover {
+  color: var(--rd-ink);
+}
+#root .detail-header .status-badge {
+  margin-right: 4px;
+}
+/* 输入框占满对话区的宽度（最多 820），不随内容缩成一小条 */
+#root .chat-tab-shell > .chat-composer-frame,
+#root .chat-composer > .chat-composer-frame,
+#root .chat-composer-frame {
+  width: calc(100% - 40px);
+  box-sizing: border-box;
+  align-self: center;
+}
+/* 你说的话：「撤回这一轮」「记住这条」放到气泡外的右上角，鼠标移上去才出现，气泡里不留空行 */
+#root .chat-bubble.user {
+  position: relative;
+  margin-top: 14px;
+}
+#root .chat-bubble.user .role-label {
+  position: absolute;
+  right: 6px;
+  bottom: 100%;
+  margin: 0 0 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+#root .chat-bubble.user:hover .role-label,
+#root .chat-bubble.user .role-label:focus-within {
+  opacity: 1;
+}
+#root .resource-switch {
+  flex-direction: row;
+}
+/* 旧的亮色规则用 !important 把资源页、工作区页的底色压成灰蓝，这里同样用 !important 改回来 */
+:root[data-theme="light"] #root .view-container.view-knowledge,
+:root[data-theme="light"] #root .view-container.view-skills,
+:root[data-theme="light"] #root .view-container.view-tools,
+:root[data-theme="light"] #root .view-container.view-mcp,
+:root[data-theme="light"] #root .view-container.view-knowledge .main-area,
+:root[data-theme="light"] #root .view-container.view-skills .main-area,
+:root[data-theme="light"] #root .view-container.view-tools .main-area,
+:root[data-theme="light"] #root .view-container.view-mcp .main-area,
+:root[data-theme="light"] #root .resource-center,
+:root[data-theme="light"] #root .workspace-detail,
+:root[data-theme="light"] #root .view-container.view-agents .workspace-detail,
+:root[data-theme="light"] #root .view-container.view-agents .main-area {
+  background: var(--rd-panel) !important;
+  color: var(--rd-ink);
+}
+@media (max-width: 760px) {
+  /* 手机上标签下面那排按钮：靠左排、挤在一起换行，不要每行居中一两个 */
+  #root .detail-pane > .tabs > .tab-actions {
+    justify-content: flex-start;
+    gap: 6px;
+    max-width: none;
+    width: 100%;
+  }
+  #root .detail-pane > .tabs > .tab-actions > * {
+    flex: 0 0 auto;
+  }
+}
+
+/* 空状态的图标：浅灰圆角块，不用深色方块配蓝色图标 */
+#root .main-area-empty-icon,
+#root .dashboard-empty-icon {
+  background: var(--rd-hover);
+  color: var(--rd-ink-2);
+  border: 0;
+  box-shadow: none;
+}
+#root .main-area-empty,
+#root .dashboard-empty {
+  background: transparent;
+}
+
+/* ==== 按苹果设计规范（apple-design skill）审查后的调整 ==== */
+
+/* 版本号 11px 原来只有 3.1:1，改用次要文字色 */
+#root .nav-rail-version {
+  color: var(--rd-ink-2);
+}
+#root .md-file-link {
+  color: var(--rd-accent);
+}
+
+/* 谁在说话：Agent 颜色的小方块 + 名字（不是笼统的「AGENT」） */
+#root .chat-bubble .role-label,
+#root .chat-message-meta {
+  text-transform: none;
+  letter-spacing: 0;
+}
+#root .agent-speaker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--rd-ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+#root .agent-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+/* 手机「设置」里的「更多」：底部导航放不下的页面从这里进；电脑上左边侧栏都有，不显示 */
+#root .settings-more {
+  display: none;
+}
+@media (max-width: 760px) {
+  #root .settings-more {
+    display: grid;
+    gap: 2px;
+    padding: 4px;
+    border: 1px solid var(--rd-line);
+    border-radius: 12px;
+    background: var(--rd-raise);
+  }
+  #root .settings-more-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--rd-ink);
+    text-align: left;
+    cursor: pointer;
+  }
+  #root .settings-more-item:active {
+    background: var(--rd-hover);
+  }
+  #root .settings-more-item > span {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+  #root .settings-more-item strong {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  #root .settings-more-item small {
+    font-size: 12px;
+    color: var(--rd-ink-3);
+  }
+  #root .settings-more-item > svg:last-child {
+    color: var(--rd-ink-3);
+  }
+
+  /* 底部导航：6 个一行排满，不再左右滑（藏在右边的页面不容易被发现） */
+  #root .bottom-nav {
+    display: flex;
+    gap: 0;
+  }
+  /* 5 个页面和「设置」一起平分整行（容器本身不占位） */
+  #root .bottom-nav-links {
+    display: contents;
+  }
+  #root .bottom-nav-links > .bottom-nav-item,
+  #root .bottom-nav .bottom-nav-theme {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 50px;
+  }
+  #root .bottom-nav .bottom-nav-theme {
+    border-left: 0;
+  }
+
+  /* 点按区域：苹果手机规范最小 28×28、建议 44×44 */
+  #root .btn,
+  #root .btn-sm {
+    min-height: 36px;
+  }
+  #root .detail-pane > .tabs > .tab-actions .btn {
+    min-height: 36px;
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+  #root .filter-tab {
+    min-height: 32px;
+    padding: 6px 10px;
+  }
+  #root .meta-inline-button {
+    min-height: 28px;
+    padding: 4px 6px 4px 8px;
+  }
+  #root .detail-pane .tab-btn {
+    min-height: 40px;
+  }
+  #root .composer-tool-button,
+  #root .composer-icon-button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}
+
+/* 系统开了「增加对比度」：辅助文字和分隔线都加深 */
+@media (prefers-contrast: more) {
+  :root {
+    --rd-ink-2: #d0d0d0;
+    --rd-ink-3: #b8b8b8;
+    --rd-line: rgb(255 255 255 / 22%);
+    --rd-line-strong: rgb(255 255 255 / 34%);
+  }
+  :root[data-theme="light"] {
+    --rd-ink-2: #333333;
+    --rd-ink-3: #4a4a4a;
+    --rd-line: rgb(0 0 0 / 24%);
+    --rd-line-strong: rgb(0 0 0 / 36%);
+  }
+}
+
+/* 系统开了「减少动态效果」：去掉淡入淡出 */
+@media (prefers-reduced-motion: reduce) {
+  #root *,
+  #root *::before,
+  #root *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+/* 列表标题下的「3 个」、每行的「…」更多按钮：亮色下原来 3.3:1 / 3.8:1 */
+#root .task-list-head span,
+#root .task-list-head small {
+  color: var(--rd-ink-3);
+  font-size: 12px;
+}
+#root .task-row-more-button {
+  color: var(--rd-ink-2);
+}
+/* 「推荐」小徽章：亮色下原来是浅橙字配浅橙底，只有 1.5:1 */
+#root .official-badge {
+  font-size: 11px;
+  font-weight: 600;
+}
+:root[data-theme="light"] #root .official-badge {
+  color: #92400e;
+  background: rgb(180 83 9 / 10%);
+  border-color: rgb(180 83 9 / 30%);
+}
+/* 空列表、加载中的提示字：原来 #7a8aa0 在浅底上 3.5:1 */
+#root .workspace-empty,
+#root .workspace-loading {
+  color: var(--rd-ink-3);
+}
+/* 设置里选中的那一项（亮色 / 暗色 / 跟随系统）：原来蓝字配浅蓝底 3.9:1，改成正文色加灰底 */
+#root .settings-choice .on,
+#root .settings-choice button[aria-checked="true"] {
+  color: var(--rd-ink);
+  background: var(--rd-selected);
+  border-color: var(--rd-line-strong);
+  font-weight: 600;
+}
+/* 推荐目录里的许可证小标签：原来 3.4:1 */
+#root .license-badge {
+  color: var(--rd-ink-2);
+  border-color: var(--rd-line-strong);
+}
+/* 资源页分类列表里的数量：选中行底色叠上去后暗色下只有 4.35:1，用次要文字色 */
+#root .resource-category-nav button > span,
+#root .resource-category-row button > span,
+#root .skill-group-nav button > span {
+  color: var(--rd-ink-2);
+}
+#root .catalog-kinds button > span {
+  color: var(--rd-ink-2);
+}
+
+/* 侧栏图标在按钮里上下左右都居中：旧样式按钮从上往下排，22px 高的图标贴在 36px 按钮的上面，
+   选中的灰块看起来往下偏了 7px（应用版截图里能看到） */
+#root .nav-rail-item,
+#root .nav-rail-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+}
+#root .nav-rail-item .nav-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  line-height: 0;
+}
+#root .nav-rail-version {
+  width: 100%;
+  max-width: 52px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+}
+/* 带图标的按钮：图标和文字上下居中对齐（设置页「打开配置中心」原来图标高了 1.5px） */
+#root .btn:has(> svg) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+#root .btn > svg {
+  flex-shrink: 0;
+}

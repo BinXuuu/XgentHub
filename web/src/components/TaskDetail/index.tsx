@@ -1117,6 +1117,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         {tab === "chat" && (
           <ChatTab
             taskId={taskId}
+            agent={{ name: agentDescriptor?.name ?? task.agentId, kind: agentDescriptor?.kind ?? task.agentKind }}
             messages={messages}
             queue={queue}
             status={task.status}

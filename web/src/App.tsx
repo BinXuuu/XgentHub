@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, UNAUTHORIZED_EVENT } from "./api/client";
 import { Login } from "./pages/Login";
-import { NavRail, BottomNav, type NavView } from "./components/NavRail";
+import { NavRail, BottomNav, isResourceView, type NavView } from "./components/NavRail";
+import { ResourceTabs } from "./components/ResourceTabs";
 import { CatalogPanel } from "./components/CatalogPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { NOTIFICATIONS_CHANGED_EVENT } from "./components/NotificationCenter";
@@ -641,12 +642,17 @@ function DashboardShell() {
           )}
           {navView === "usage" && <UsageView agents={agents} onOpenTask={selectTask} />}
           {navView === "agents" && renderAgentsView()}
-          {navView === "knowledge" && <ResourceCenter mode="knowledge" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
-          {navView === "skills" && <ResourceCenter mode="skills" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} onOpenStore={() => changeNavView("catalog")} />}
-          {navView === "tools" && <ResourceCenter mode="tools" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
-          {navView === "mcp" && <ResourceCenter mode="mcp" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
-          {navView === "catalog" && <CatalogPanel />}
-          {navView === "settings" && <SettingsPanel onOpenSetup={() => openOnboarding()} onOpenTask={selectTask} />}
+          {isResourceView(navView) && (
+            <div className="resource-shell">
+              <ResourceTabs active={navView} onChange={changeNavView} />
+              {navView === "knowledge" && <ResourceCenter mode="knowledge" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
+              {navView === "skills" && <ResourceCenter mode="skills" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} onOpenStore={() => changeNavView("catalog")} />}
+              {navView === "tools" && <ResourceCenter mode="tools" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
+              {navView === "mcp" && <ResourceCenter mode="mcp" workspaces={workspaces} onOpenWorkspace={openWorkspaceFromResource} />}
+              {navView === "catalog" && <CatalogPanel />}
+            </div>
+          )}
+          {navView === "settings" && <SettingsPanel onOpenSetup={() => openOnboarding()} onOpenTask={selectTask} onNavigate={changeNavView} />}
           </ErrorBoundary>
         </div>
       </div>

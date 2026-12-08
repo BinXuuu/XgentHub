@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AgentMark } from "../AgentMark";
 import { FindBar } from "../FindBar";
 import { scrollToMessage, takeMessageFocus } from "../../utils/messageFocus";
 import type { ClipboardEvent } from "react";
@@ -17,6 +18,8 @@ import { ChatImage } from "../ChatImage";
 
 interface Props {
   taskId: string;
+  /** 这个任务的 Agent：对话里它的回复用名字和颜色标出来，不是笼统的「Agent」。 */
+  agent?: { name: string; kind: string } | null;
   messages: TaskMessage[];
   queue: QueuedMessage[];
   status: TaskStatus;
@@ -114,7 +117,7 @@ function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "图片";
 }
 
-export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [], changedFiles = [], onPreviewFile }: Props) {
+export function ChatTab({ taskId, agent = null, messages, queue, status, onMessageSent, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [], changedFiles = [], onPreviewFile }: Props) {
   const busy = status === "running" || status === "needs_approval";
   // 这一轮从最后一条消息之后开始（排队消息接着跑时，LiveActivity 会按终端里的启动行重新算）
   const lastMessageAt = messages.length ? Date.parse(messages[messages.length - 1]!.createdAt) : NaN;
@@ -391,7 +394,14 @@ export function ChatTab({ taskId, messages, queue, status, onMessageSent, planMo
           return (
             <div key={m.id} data-message-id={m.id} className={`chat-bubble ${m.role}`}>
               <div className="role-label">
-                <span>{m.role === "user" ? "你" : m.role === "agent" ? (role?.name ?? "Agent") : "系统"}</span>
+                {m.role === "agent" ? (
+                  <span className="agent-speaker">
+                    <AgentMark name={role?.name ?? agent?.name ?? "Agent"} kind={agent?.kind} />
+                    {role?.name ?? agent?.name ?? "Agent"}
+                  </span>
+                ) : (
+                  <span>{m.role === "user" ? "你" : "系统"}</span>
+                )}
                 {role && m.role !== "system" && m.content && (
                   <button className="chat-undo-button" type="button" title={`存为「${role.name}」的长期记忆`} onClick={() => void rememberMessage(m.content)}>
                     记住这条

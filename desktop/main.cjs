@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog, clipboard, ipcMain } = require("electron");
 const { spawn } = require("child_process");
+const TITLEBAR_HEIGHT = 36;
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
@@ -212,15 +213,15 @@ function loadingHtml() {
       min-height: 100vh;
       display: grid;
       place-items: center;
-      background: #080b10;
-      color: #dbe7ff;
+      background: #1d1d1d;
+      color: #ececec;
       font: 14px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     main {
       width: min(420px, calc(100vw - 48px));
-      border: 1px solid #253043;
-      background: #111721;
-      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, .08);
+      background: #262626;
+      border-radius: 14px;
       padding: 22px;
       box-shadow: 0 24px 80px rgba(0, 0, 0, .36);
     }
@@ -231,13 +232,13 @@ function loadingHtml() {
     }
     p {
       margin: 0;
-      color: #8da0ba;
+      color: #bdbdbd;
     }
     .bar {
       height: 4px;
       overflow: hidden;
       border-radius: 99px;
-      background: #202938;
+      background: #333333;
       margin-top: 18px;
     }
     .bar::before {
@@ -246,7 +247,7 @@ function loadingHtml() {
       width: 42%;
       height: 100%;
       border-radius: inherit;
-      background: #3f83ff;
+      background: #ececec;
       animation: move 1.2s ease-in-out infinite alternate;
     }
     @keyframes move { from { transform: translateX(-20%); } to { transform: translateX(160%); } }
@@ -270,7 +271,11 @@ function createWindow() {
     minHeight: 640,
     title: "Xgent Hub",
     icon: getWindowIconPath(),
-    backgroundColor: "#080b10",
+    backgroundColor: "#1d1d1d",
+    // 和应用版一样：不用系统标题栏，页面最上面放一条和侧栏同色的标题栏（preload.cjs 画），
+    // Windows 的最小化 / 最大化 / 关闭按钮叠在右上角，颜色跟着网页的亮色 / 暗色走。
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: "#171717", symbolColor: "#ececec", height: TITLEBAR_HEIGHT },
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -368,6 +373,30 @@ function localImageFromUrl(src) {
 }
 
 // 图片拖出窗口：拖本机的原文件（preload.cjs 在拖动开始时发过来）。
+// 标题栏：网页换主题时把颜色告诉这里，右上角系统按钮的底色跟着换
+ipcMain.on("xgent:titlebar-colors", (event, colors) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || !colors || typeof colors.bg !== "string" || typeof colors.fg !== "string") return;
+  try {
+    win.setTitleBarOverlay({ color: colors.bg, symbolColor: colors.fg, height: TITLEBAR_HEIGHT });
+  } catch {
+    // 旧版 Electron 或不支持的系统：忽略
+  }
+});
+// 标题栏右边的「…」：弹出原来菜单栏里的菜单（刷新、缩放、重启本地服务……）
+ipcMain.on("xgent:titlebar-menu", (event, point) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const menu = Menu.getApplicationMenu();
+  if (!win || !menu) return;
+  menu.popup({ window: win, x: Math.round(Number(point?.x) || 0), y: Math.round(Number(point?.y) || 0) });
+});
+ipcMain.on("xgent:toggle-maximize", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return;
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
+});
+
 ipcMain.on("xgent:drag-image", (event, src) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) return;
   const file = localImageFromUrl(String(src || ""));
