@@ -68,7 +68,8 @@ Xgent Hub 是一个本机 Agent 控制台，把你电脑上装的 coding agent �
 
 Agent 就是真正干活的 AI。Xgent 不自己写代码，而是把任务交给你已经在用的 Agent，并把它们统一管起来：
 
-- **本机命令行 Agent**：Codex、Claude Code、Antigravity、WorkBuddy（CodeBuddy）、DeepSeek Harness、OpenClaw、Ark CLI。它们在你的电脑上直接读写工作区里的文件、跑命令。
+- **本机命令行 Agent**：Codex、Claude Code、Antigravity、Grok Build、WorkBuddy（CodeBuddy）、DeepSeek Harness、OpenClaw、Ark CLI。它们在你的电脑上直接读写工作区里的文件、跑命令。
+- **云端 Bot**：Grok Bot 通过社区 `grok-bot-cli` 接入，可选择已有 Bot、派发任务并回传实际回复。任务在 Bot 的云电脑执行，本机工作区、附件和 MCP 不会自动上传；停止按钮只结束平台等待，云端任务需要在 Grok Bot 中停止。
 - **API 类 Agent**：推荐 API 中转站、豆包、Hermes、本机 Ollama，以及任何 OpenAI 兼容接口，适合聊天和不需要改文件的任务。
 - **自定义 Agent**：接入你自己的 API 或命令行工具。
 

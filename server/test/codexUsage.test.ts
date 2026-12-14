@@ -16,6 +16,17 @@ after(() => {
   env.cleanup();
 });
 
+test("a reset window is pending instead of reporting the previous percentage, while weekly quota remains visible", async () => {
+  const { formatCodexRateLimitSnapshot } = await import("../src/adapters/codex.ts");
+  const summary = formatCodexRateLimitSnapshot({ timestamp: new Date().toISOString(), rateLimits: {
+    primary: { used_percent: 56, resets_at: 1 },
+    secondary: { used_percent: 49, resets_at: Math.floor(Date.now() / 1000) + 86400 },
+  } });
+  assert.match(summary, /5 小时额度：待更新/);
+  assert.doesNotMatch(summary, /剩余 44%/);
+  assert.match(summary, /7 天额度：剩余 51%/);
+});
+
 function writeSession(relative: string, events: Array<{ timestamp: string; used: number }>, mtime: Date) {
   const file = path.join(codexHome, "sessions", relative);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -26,8 +37,8 @@ function writeSession(relative: string, events: Array<{ timestamp: string; used:
       payload: {
         type: "token_count",
         rate_limits: {
-          primary: { used_percent: event.used, window_minutes: 300, resets_at: 1792480193 },
-          secondary: { used_percent: 50, window_minutes: 10080, resets_at: 1792896556 },
+          primary: { used_percent: event.used, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 3600 },
+          secondary: { used_percent: 50, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 86400 },
           plan_type: "plus",
         },
       },

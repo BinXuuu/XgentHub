@@ -105,6 +105,17 @@ export const config = {
     reasoningEffort: process.env.ARK_CLI_REASONING_EFFORT ?? "",
     timeoutSec: Number(process.env.ARK_CLI_TIMEOUT ?? 900),
   },
+  grokBuild: {
+    bin: process.env.GROK_BUILD_BIN || (fs.existsSync(path.join(os.homedir(), ".grok", "bin", process.platform === "win32" ? "grok.exe" : "grok"))
+      ? path.join(os.homedir(), ".grok", "bin", process.platform === "win32" ? "grok.exe" : "grok") : "grok"),
+    defaultModel: process.env.GROK_BUILD_MODEL ?? "",
+    timeoutSec: Number(process.env.GROK_BUILD_TIMEOUT ?? 3600),
+  },
+  grokBot: {
+    bin: process.env.GROK_BOT_BIN ?? "gbot",
+    defaultBot: process.env.GROK_BOT_ID ?? "",
+    timeoutSec: Number(process.env.GROK_BOT_TIMEOUT ?? 1800),
+  },
   hermes: {
     baseUrl: process.env.HERMES_BASE_URL ?? "http://127.0.0.1:8000",
     apiKey: process.env.HERMES_API_KEY ?? "",
@@ -115,10 +126,20 @@ export const config = {
     defaultModel: process.env.OLLAMA_MODEL ?? "",
     keepAlive: process.env.OLLAMA_KEEP_ALIVE?.trim() ?? "",
   },
+  // Strata：留空就自动找本机正在跑的 Strata（地址、端口、API Key 都从它自己的文件里读）
+  strata: {
+    baseUrl: process.env.STRATA_BASE_URL?.trim() ?? "",
+    apiKey: process.env.STRATA_API_KEY?.trim() ?? "",
+    defaultModel: process.env.STRATA_MODEL?.trim() ?? "",
+  },
   tokenezgo: {
     baseUrl: process.env.TOKENEZGO_BASE_URL ?? "https://tokenezgo.com/v1",
     apiKey: process.env.TOKENEZGO_API_KEY ?? "",
     defaultModel: process.env.TOKENEZGO_MODEL ?? "",
+  },
+  doubaoCli: {
+    bin: process.env.DOUBAO_CLI_BIN ?? "doubao",
+    timeoutSec: Number(process.env.DOUBAO_CLI_TIMEOUT ?? 900),
   },
   doubao: {
     baseUrl: process.env.DOUBAO_BASE_URL || process.env.ARK_BASE_URL || "https://ark.cn-beijing.volces.com/api/v3",

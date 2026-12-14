@@ -28,3 +28,15 @@ test("quota lines are translated, including per-model limits like Gemini 4 Argon
   assert.match(summary, /Claude\/GPT 模型：5 小时额度剩余 100%/);
   assert.match(summary, /Gemini 4 Argon：本周额度剩余 100%，2026\/11\/3 10:26 重置/);
 });
+
+test("Claude/GPT quota percentages remain visible when the reset timestamp is absent", () => {
+  const summary = summarizeUsageText("模型额度", [
+    "Claude and GPT models\tWeekly Limit Remaining\t100%\t",
+    "Claude and GPT models\tFive Hour Limit Remaining\t95%",
+    "Remaining Credits\t0",
+  ].join("\n"))!;
+  assert.match(summary, /Claude\/GPT 模型：本周额度剩余 100%/);
+  assert.match(summary, /Claude\/GPT 模型：5 小时额度剩余 95%/);
+  assert.match(summary, /剩余点数：0/);
+  assert.doesNotMatch(summary, /重置/);
+});

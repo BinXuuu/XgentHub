@@ -6,10 +6,14 @@ export type AgentKind =
   | "codebuddy"
   | "deepseek-harness"
   | "antigravity"
+  | "grok-build"
+  | "grok-bot"
   | "ark-cli"
   | "hermes"
   | "ollama"
+  | "strata"
   | "tokenezgo"
+  | "doubao-cli"
   | "doubao"
   | "custom-api"
   | "custom-cli";
@@ -106,6 +110,7 @@ export interface AgentDescriptor {
   billingLabel?: string;
   supportsModelSelection: boolean;
   supportsUsage: boolean;
+  showQuotaOnDashboard?: boolean;
   supportsSubAgentSelection: boolean;
   supportsMcp: boolean;
   supportsAsk: boolean;
@@ -135,7 +140,9 @@ export interface AgentAccountInfo {
   /** 能不能再添加别的账号（Antigravity 不能）。 */
   supportsMultiple: boolean;
   loggedIn: boolean;
-  authMode: "chatgpt" | "claudeai" | "google" | "apikey" | "workbuddy" | "deepseek" | "volcengine" | null;
+  statusMessage?: string | null;
+  accessIssue?: { code: string; message: string; verificationUrl: string | null; observedAt: string } | null;
+  authMode: "chatgpt" | "claudeai" | "google" | "apikey" | "workbuddy" | "deepseek" | "volcengine" | "doubao" | "grok" | null;
   email: string | null;
   plan: string | null;
   apiKeyHint: string | null;
@@ -292,6 +299,7 @@ export interface AgentDiagnosticSummary {
 export type AgentSetupActionKind = "copy_command" | "copy_value" | "config_field" | "open_url" | "install_cli";
 
 export interface BrowserLoginSession {
+  qrImage?: string | null;
   id: string;
   agentId: string;
   label: string;
@@ -396,6 +404,45 @@ export interface ButlerIntentPlan {
 }
 
 /** 哪些事弹系统通知（服务端统一存，网页、应用版、手机都按这份）。 */
+/** 企业微信自建应用（双向对话）的设置和状态；Secret、EncodingAESKey 只告诉填没填。 */
+export interface WecomAppStatus {
+  enabled: boolean;
+  corpId: string;
+  agentId: string;
+  token: string;
+  userIds: string;
+  callbackPort: number;
+  defaultAgentId: string;
+  defaultWorkspaceId: string;
+  allowHighRisk: boolean;
+  categories: NotificationPreferences;
+  secretSet: boolean;
+  encodingAesKeySet: boolean;
+  listening: boolean;
+  listenError: string | null;
+  lastReceivedAt: string | null;
+  lastSentAt: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+}
+
+export type WecomAppPatch = Partial<Pick<WecomAppStatus, "enabled" | "corpId" | "agentId" | "token" | "userIds" | "callbackPort" | "defaultAgentId" | "defaultWorkspaceId" | "allowHighRisk">> & {
+  secret?: string;
+  encodingAesKey?: string;
+  categories?: Partial<NotificationPreferences>;
+};
+
+/** 通知发到手机：企业微信群机器人的状态（机器人地址只露最后 4 位）。 */
+export interface WecomBotStatus {
+  enabled: boolean;
+  configured: boolean;
+  keyTail: string;
+  categories: NotificationPreferences;
+  lastSentAt: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+}
+
 export interface NotificationPreferences {
   /** 需要你处理：等你批准命令、任务转人工复核。 */
   attention: boolean;
@@ -871,6 +918,16 @@ export interface MessageSearchHit {
   snippet: string;
 }
 
+export interface TaskFailoverTarget { agentId: string; model: string | null }
+export interface TaskFailoverPolicy {
+  mode: "manual" | "auto";
+  /** 这个任务能用的 Agent / 模型名单（拆分任务时也就是能分给的 Agent）；按顺序尝试，model 为 null 表示该 Agent 的默认模型。 */
+  targets: TaskFailoverTarget[];
+  maxSwitches: number;
+  /** 总管家（任务主 Agent）自己的名单：这一轮因额度、限流、登录等失败时按顺序换人接着做；空的就不自动换。和上面子 Agent 的名单互不影响。 */
+  coordinatorTargets?: TaskFailoverTarget[];
+}
+
 export interface Task {
   id: string;
   agentId: string;
@@ -885,12 +942,16 @@ export interface Task {
   subAgentId: string | null;
   budgetLimitCny: number | null;
   autoAdvancePlan: boolean;
+  failoverPolicy?: TaskFailoverPolicy;
   splitAgentPool: string[] | null;
   planMode: boolean;
   planModeSince: string | null;
   /** 单独分支目录（git worktree）：Agent 在这个文件夹里干活；null 表示就在工作区里。 */
   worktreePath?: string | null;
   worktreeBranch?: string | null;
+  /** 置顶 / 归档的时间，没有是 null */
+  pinnedAt?: string | null;
+  archivedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -965,6 +1026,8 @@ export interface Subtask {
   title: string;
   status: CoreStatus;
   assignedAgentId: string | null;
+  /** null/omitted inherits the existing policy; empty string uses the Agent default. */
+  model?: string | null;
   dependencyIds: string[];
   plannedPrompt: string | null;
   createdAt: string;
@@ -1124,6 +1187,20 @@ export interface UsageStats {
 }
 
 /** 删任务时留下来的单独分支目录（里面有没提交的改动）。 */
+export interface StorageReport {
+  dataDir: string;
+  items: { key: "database" | "snapshots" | "attachments" | "backups" | "worktrees"; bytes: number; files: number; partial: boolean }[];
+  totalBytes: number;
+  unusedAttachments: { files: number; bytes: number };
+  snapshotKeepDays: number;
+}
+
+export interface MaintenanceSettings {
+  keepAwake: boolean;
+  resumeAfterRestart: boolean;
+  keepAwakeStatus: { active: boolean; since: string | null; error: string | null; busyTasks: number };
+}
+
 export interface LeftoverWorktree {
   name: string;
   path: string;
@@ -1163,6 +1240,14 @@ export interface PreviewLink {
   kind: PreviewKind;
   size: number;
   modifiedAt: string;
+}
+
+/** Diff 页「没提交的 / 跟主分支比」：直接从 Git 读的改动 */
+export interface TaskGitDiff {
+  mode: "uncommitted" | "base";
+  against: string;
+  files: { path: string; action: "created" | "modified" | "deleted"; diff: string }[];
+  truncated: boolean;
 }
 
 export interface FileChange {
@@ -1322,6 +1407,7 @@ export interface CatalogItemView {
   currency?: string;
   owned?: boolean;
   detailUrl?: string;
+  installable?: boolean;
   status: "not_installed" | "installed" | "update";
   installedVersion: string | null;
   savedInputs: Record<string, string>;
@@ -1389,4 +1475,13 @@ export interface CatalogInstallResult {
   targetId: string;
   action: "installed" | "updated";
   warnings: string[];
+}
+export type NotificationChannelKind = "feishu" | "dingtalk" | "telegram" | "discord" | "slack" | "webhook" | "instagram" | "wechat" | "whatsapp";
+export interface NotificationChannelStatus {
+  kind: NotificationChannelKind; enabled: boolean; configured: boolean;
+  values: Record<string, string>; secrets: string[];
+  categories: NotificationPreferences; lastSentAt: string | null; lastError: string | null;
+}
+export interface NotificationChannelLogin {
+  kind: "wechat" | "whatsapp"; state: "waiting" | "finished" | "failed" | "cancelled"; qrText: string | null; message: string;
 }

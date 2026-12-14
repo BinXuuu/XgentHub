@@ -5,6 +5,7 @@ import { config } from "../config.ts";
 import { resolveCliBinary } from "../adapters/winSpawn.ts";
 import type { AgentAccountInfo } from "../types.ts";
 import { openLoginWindow, type LoginWindowResult } from "./loginWindow.ts";
+import { readAntigravityAccessIssue } from "./antigravityAccessService.ts";
 
 // Antigravity（agy）只能显示当前账号，做不了多账号：它的登录令牌存在 Windows 凭据管理器里（目标 gemini:antigravity），
 // 跟用户目录无关——实测把 ANTIGRAVITY_GEMINI_DIR、甚至 USERPROFILE 指到空目录，agy models 照样是登录状态。
@@ -46,6 +47,7 @@ function emailFromLatestLog(): string | null {
 
 export function readAntigravityAccountInfo(): AgentAccountInfo {
   const email = emailFromAccountsFile() ?? emailFromLatestLog();
+  const accessIssue = readAntigravityAccessIssue(email);
   return {
     id: "antigravity",
     name: "默认账号",
@@ -53,6 +55,8 @@ export function readAntigravityAccountInfo(): AgentAccountInfo {
     isDefault: true,
     supportsMultiple: false,
     loggedIn: Boolean(email),
+    statusMessage: accessIssue?.message ?? null,
+    accessIssue,
     authMode: email ? "google" : null,
     email,
     plan: null,

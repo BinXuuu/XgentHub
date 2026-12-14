@@ -8,6 +8,7 @@ import { StdioRpc, stderrTail } from "./jsonRpcStdio.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
 import { workspaceRelative } from "./workspacePath.ts";
+import { verificationFailure } from "./verificationFailure.ts";
 import type { McpServerSpec, TaskRuntimeContext } from "./types.ts";
 import type { ApprovalDecision, RiskLevel } from "../types.ts";
 
@@ -31,6 +32,8 @@ export interface AcpRun {
 
 export interface AcpDispatchOptions {
   ctx: TaskRuntimeContext;
+  /** Other ACP runtimes reuse the protocol without Antigravity-specific arguments. */
+  runtime?: { label: string; bin: string; args: string[]; timeoutSec: number; loginCommand: string; httpMcp?: boolean };
   prompt: string;
   images: string[];
   resumeSessionId: string | null;
@@ -46,10 +49,13 @@ export interface AcpDispatchOptions {
 export type AcpOutcome = { kind: "done" } | { kind: "unavailable"; reason: string };
 
 /** ACP 的 MCP 描述：env 是 [{name, value}] 数组。 */
-export function toAcpMcpServers(servers: McpServerSpec[]) {
+export function toAcpMcpServers(servers: McpServerSpec[], http = false) {
   return servers
-    .filter((server) => server.transport !== "http" && server.command)
-    .map((server) => ({
+    .filter((server) => server.transport === "http" ? http && server.url : server.command)
+    .map((server) => server.transport === "http" ? {
+      type: "http" as const, name: server.name, url: server.url!,
+      headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
+    } : ({
       name: server.name,
       command: server.command!,
       args: server.args ?? [],
@@ -67,14 +73,14 @@ interface AcpToolCall {
 }
 
 /** 把一次权限询问翻成审批页里能看懂的一条。 */
-export function describeAcpPermission(toolCall: AcpToolCall, workspacePath: string): { command: string; reason: string; riskLevel: RiskLevel } {
+export function describeAcpPermission(toolCall: AcpToolCall, workspacePath: string, label = "Antigravity"): { command: string; reason: string; riskLevel: RiskLevel } {
   const input = toolCall.rawInput ?? toolCall.args ?? {};
   const str = (value: unknown) => (typeof value === "string" ? value : "");
   const kind = toolCall.kind ?? "other";
   let command: string;
   let what: string;
   if (kind === "execute") {
-    command = str(input.CommandLine) || str(input.command) || toolCall.title || "（Antigravity 没给出命令）";
+    command = str(input.CommandLine) || str(input.command) || toolCall.title || `（${label} 没给出命令）`;
     what = "执行命令";
   } else if (kind === "edit" || kind === "delete" || kind === "move") {
     const file = str(input.Path) || str(input.TargetFile) || str(input.path) || toolCall.title || "";
@@ -87,7 +93,7 @@ export function describeAcpPermission(toolCall: AcpToolCall, workspacePath: stri
   const risk = scanRisk(command);
   return {
     command,
-    reason: [`Antigravity 请求${what}`, risk?.reason].filter(Boolean).join("：") + (str(input.toolSummary) ? `（${str(input.toolSummary)}）` : ""),
+    reason: [`${label} 请求${what}`, risk?.reason].filter(Boolean).join("：") + (str(input.toolSummary) ? `（${str(input.toolSummary)}）` : ""),
     riskLevel: risk?.riskLevel ?? (kind === "execute" || kind === "edit" || kind === "delete" ? "medium" : "low"),
   };
 }
@@ -108,6 +114,10 @@ function looksUnauthenticated(text: string): boolean {
 
 export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutcome> {
   const { ctx } = opts;
+  const label = opts.runtime?.label ?? "Antigravity";
+  const tag = opts.runtime?.label ?? "antigravity";
+  const bin = opts.runtime?.bin ?? config.antigravity.bin;
+  const timeoutSec = opts.runtime?.timeoutSec ?? config.antigravity.timeoutSec;
   const logDir = path.join(config.dataDir, "agy-logs");
   const logFile = path.join(logDir, `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.log`);
   try {
@@ -115,7 +125,7 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
   } catch {
     // 建不了就不看日志，照样跑
   }
-  const args = [
+  const args = opts.runtime?.args ?? [
     "acp",
     "--log-file",
     logFile,
@@ -127,12 +137,12 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
 
   let child: ChildProcess;
   try {
-    const exe = resolveCliBinary(config.antigravity.bin, { preferCmdShim: true });
-    child = (exe && spawnOnHiddenDesktop(exe, args, { cwd: ctx.workspacePath, forwardStdin: true })) || spawnCli(config.antigravity.bin, args, { cwd: ctx.workspacePath });
+    const exe = resolveCliBinary(bin, { preferCmdShim: true });
+    child = (exe && spawnOnHiddenDesktop(exe, args, { cwd: ctx.workspacePath, forwardStdin: true })) || spawnCli(bin, args, { cwd: ctx.workspacePath });
   } catch (err) {
     return { kind: "unavailable", reason: (err as Error).message };
   }
-  const rpc = new StdioRpc(child, "Antigravity ACP");
+  const rpc = new StdioRpc(child, `${label} ACP`);
   let stderr = "";
   child.stderr?.on("data", (d: Buffer) => {
     stderr = (stderr + d.toString("utf8")).slice(-8000);
@@ -146,7 +156,7 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
     });
     child.on("close", (code) => {
       exited = true;
-      rpc.fail(`Antigravity ACP 已退出（exit ${code}）`);
+      rpc.fail(`${label} ACP 已退出（exit ${code}）`);
       resolve();
     });
   });
@@ -169,16 +179,18 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
   let waitingApprovals = 0;
   let text = "";
   let repliedThisTurn = false;
+  let replyText = "";
   const deniedCommands: string[] = [];
   const tools = new Map<string, AcpToolCall>();
   const flushText = () => {
     if (text.trim()) {
+      replyText += text.trim() + "\n";
       ctx.agentMessage(text.trim());
       repliedThisTurn = true;
     }
     text = "";
   };
-  const stopTail = tailAgyLogFile(logFile, (notice) => ctx.terminal(`\n$ [antigravity:notice] ${notice}\n`));
+  const stopTail = opts.runtime ? () => {} : tailAgyLogFile(logFile, (notice) => ctx.terminal(`\n$ [${tag}:notice] ${notice}\n`));
 
   const stop = (reason: string) => {
     if (stoppedReason) return;
@@ -192,11 +204,11 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
 
   rpc.onRequest = async (method, params) => {
     if (method !== "session/request_permission") {
-      ctx.log(`[antigravity] 收到 Xgent 还不支持的请求 ${method}，已回复不支持`);
+      ctx.log(`[${tag}] 收到 Xgent 还不支持的请求 ${method}，已回复不支持`);
       throw Object.assign(new Error(`Xgent 不支持 ${method}`), { code: -32601 });
     }
     const options = (params.options ?? []) as { optionId: string; kind?: string; name?: string }[];
-    const { command, reason, riskLevel } = describeAcpPermission(params.toolCall ?? {}, ctx.workspacePath);
+    const { command, reason, riskLevel } = describeAcpPermission(params.toolCall ?? {}, ctx.workspacePath, label);
     let decision: ApprovalDecision;
     if (ctx.permissionMode === "auto" && !shouldGate(riskLevel, "auto")) {
       // 帮我批准：只有高风险的才问人，其余自动放行（和别的 Agent 的「帮我批准」一致）。
@@ -238,7 +250,7 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
         const output = Array.isArray(update.content)
           ? update.content.map((part: any) => (part?.content?.type === "text" ? part.content.text : "")).filter(Boolean).join("\n")
           : "";
-        const head = known.kind === "execute" ? String(known.rawInput?.CommandLine ?? known.title ?? "") : `[antigravity:${known.name ?? "tool"}] ${known.title ?? ""}`;
+        const head = known.kind === "execute" ? String(known.rawInput?.CommandLine ?? known.title ?? "") : `[${tag}:${known.name ?? "tool"}] ${known.title ?? ""}`;
         ctx.terminal(`\n$ ${head}${update.status === "failed" ? "（失败 / 被拒绝）" : ""}\n${output ? `${output.slice(0, 4000)}\n` : ""}`);
         break;
       }
@@ -248,15 +260,15 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
   };
 
   const timeout = setTimeout(() => {
-    ctx.log(`Antigravity 运行超时（${config.antigravity.timeoutSec}s），已终止`);
+    ctx.log(`${label} 运行超时（${timeoutSec}s），已终止`);
     stop("超时");
-  }, config.antigravity.timeoutSec * 1000);
+  }, timeoutSec * 1000);
 
   try {
-    const mcpServers = toAcpMcpServers(opts.mcpServers);
+    const mcpServers = toAcpMcpServers(opts.mcpServers, opts.runtime?.httpMcp);
     if (mcpServers.length) ctx.log(`已挂载 MCP（只在这个对话里生效）: ${mcpServers.map((s) => s.name).join(", ")}`);
     ctx.terminal(
-      `$ ${config.antigravity.bin} acp  (${opts.resumeSessionId ? `续接 ${opts.resumeSessionId}` : "新对话"}，${ctx.permissionMode === "full" ? "完全访问：不询问权限" : ctx.permissionMode === "auto" ? "帮我批准：高风险操作才问你" : "请求批准：要权限的操作都问你"})\n`
+      `$ ${bin} ${opts.runtime ? opts.runtime.args.join(" ") : "acp"}  (${opts.resumeSessionId ? `续接 ${opts.resumeSessionId}` : "新对话"}，${ctx.permissionMode === "full" ? "完全访问：不询问权限" : ctx.permissionMode === "auto" ? "帮我批准：高风险操作才问你" : "请求批准：要权限的操作都问你"})\n`
     );
     ctx.setStatus("running");
     let session: any;
@@ -264,13 +276,13 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
       try {
         session = await rpc.request("session/load", { sessionId: opts.resumeSessionId, cwd: ctx.workspacePath, mcpServers }, INIT_TIMEOUT_MS);
       } catch (err) {
-        throw new Error(`接不上之前的 Antigravity 对话（${opts.resumeSessionId}）：${(err as Error).message}`);
+        throw new Error(`接不上之前的 ${label} 对话（${opts.resumeSessionId}）：${(err as Error).message}`);
       }
       sessionId = opts.resumeSessionId;
     } else {
       session = await rpc.request("session/new", { cwd: ctx.workspacePath, mcpServers }, INIT_TIMEOUT_MS);
       sessionId = String(session?.sessionId ?? "");
-      if (!sessionId) throw new Error("agy 没有返回对话 ID");
+      if (!sessionId) throw new Error(`${label} 没有返回对话 ID`);
     }
     ctx.setSessionKey(sessionId);
 
@@ -278,14 +290,15 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
       try {
         await rpc.request("session/set_model", { sessionId, modelId: opts.model }, INIT_TIMEOUT_MS);
       } catch (err) {
-        ctx.log(`[antigravity] 选不了模型 ${opts.model}（${(err as Error).message}），这一轮用 Antigravity 自己的默认模型`);
+        if (opts.runtime) throw err;
+        ctx.log(`[${tag}] 选不了模型 ${opts.model}（${(err as Error).message}），这一轮用 ${label} 自己的默认模型`);
       }
     }
     if (opts.effort) {
       try {
         await rpc.request("session/set_config_option", { sessionId, configId: "thought_level", value: opts.effort }, INIT_TIMEOUT_MS);
       } catch (err) {
-        ctx.log(`[antigravity] 设不了思考强度 ${opts.effort}：${(err as Error).message}`);
+        ctx.log(`[${tag}] 设不了思考强度 ${opts.effort}：${(err as Error).message}`);
       }
     }
     const reported = opts.model || session?.models?.currentModelId;
@@ -298,7 +311,7 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
         if (!mimeType) throw new Error("不支持的图片格式");
         prompt.push({ type: "image", mimeType, data: fs.readFileSync(image).toString("base64") });
       } catch (err) {
-        ctx.log(`图片 ${image} 没能直接发给 Antigravity（${(err as Error).message}），只在提示词里写了路径`);
+        ctx.log(`图片 ${image} 没能直接发给 ${label}（${(err as Error).message}），只在提示词里写了路径`);
       }
     }
     if (opts.images.length) ctx.log(`附带 ${opts.images.length} 张图片`);
@@ -308,7 +321,7 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
     const result = await Promise.race([
       rpc.request("session/prompt", { sessionId, prompt }),
       exitedPromise.then(() => {
-        throw new Error(stoppedReason ? "stopped" : `Antigravity 中途退出了\n${stderrTail(stderr, 5)}`);
+        throw new Error(stoppedReason ? "stopped" : `${label} 中途退出了\n${stderrTail(stderr, 5)}`);
       }),
     ]);
     finished = true;
@@ -324,30 +337,35 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
     }
     const stopReason = String(result?.stopReason ?? "");
     if (stoppedReason || stopReason === "cancelled") {
-      ctx.log(`Antigravity 已停止：${stoppedReason ?? "已取消"}`);
+      ctx.log(`${label} 已停止：${stoppedReason ?? "已取消"}`);
     } else {
-      if (stopReason && stopReason !== "end_turn") ctx.log(`[antigravity] 这一轮结束原因：${stopReason}`);
+      if (stopReason && stopReason !== "end_turn") ctx.log(`[${tag}] 这一轮结束原因：${stopReason}`);
       // agy 被拒绝之后常常一句话不说就结束这一轮（实测），不说明的话对话里像什么都没发生。
       if (!repliedThisTurn) {
         ctx.agentMessage(
           deniedCommands.length
-            ? `Antigravity 没有继续：你拒绝了「${deniedCommands.at(-1)}」，它就结束了这一轮，没有别的回复。需要的话换个说法再让它做。`
-            : "（Antigravity 这一轮没有回复文字，可以在「终端」里看它做了什么。）"
+            ? `${label} 没有继续：你拒绝了「${deniedCommands.at(-1)}」，它就结束了这一轮，没有别的回复。需要的话换个说法再让它做。`
+            : `（${label} 这一轮没有回复文字，可以在「终端」里看它做了什么。）`
         );
       }
-      ctx.setStatus("review");
+      const verification = verificationFailure(replyText, label);
+      if (verification) {
+        ctx.agentMessage(verification);
+        ctx.log(`[${tag}] verification_required`);
+        ctx.setStatus("failed");
+      } else ctx.setStatus("review");
     }
   } catch (err) {
     finished = true;
     flushText();
     if (stoppedReason) {
-      ctx.log(`Antigravity 已停止：${stoppedReason}`);
+      ctx.log(`${label} 已停止：${stoppedReason}`);
     } else {
       const message = (err as Error).message;
       ctx.agentMessage(
         looksUnauthenticated(`${message}\n${stderr}`)
-          ? "Antigravity 需要先登录：请在终端运行 `agy`，按浏览器提示完成登录后再回来重试。"
-          : `调用 Antigravity 失败：${message}`
+          ? `${label} 需要先登录：请运行 ${opts.runtime?.loginCommand ?? "agy"}，完成登录后重试。`
+          : `调用 ${label} 失败：${message}`
       );
       ctx.setStatus("failed");
     }
@@ -355,7 +373,7 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
     clearTimeout(timeout);
     stopTail();
     opts.unregister();
-    if (waitingApprovals > 0) ctx.cancelPendingApprovals?.("Antigravity 已经结束，这条审批自动取消");
+    if (waitingApprovals > 0) ctx.cancelPendingApprovals?.(`${label} 已经结束，这条审批自动取消`);
     // 关掉输入，agy 自己退出；它留下的子进程（比如帮你开着的开发服务器）不动。等不到退出才强制结束。
     child.stdin?.end();
     const forced = setTimeout(() => {

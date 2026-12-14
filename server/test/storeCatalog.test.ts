@@ -201,12 +201,102 @@ test("store MCPs and tools: listed ones install like catalog items, library ones
   mock.extensions.clear();
 });
 
+test("owned manual MCPs remain visible without being offered as automatic installs", async () => {
+  mock.libraryApi = true;
+  mock.extensions.set("mcp-manual", { item: { id: "mcp-manual", kind: "mcp", name: "手动 MCP", version: "1", summary: "仅安装说明", installable: false, detailUrl: `${mock.origin}/mcp/manual` }, listed: false });
+  await store.startStoreBrowse("store");
+  mock.savedExtensions.add("mcp-manual");
+  try {
+    const items = (await storeItems()).items;
+    const manual = items.find(item => item.id === "mcp-manual")!;
+    assert.equal(manual.owned, true);
+    assert.equal(manual.installable, false);
+    const page = await catalogs.getCatalogPage(false);
+    assert.ok(page.items.some(item => item.id === "mcp-manual"));
+    await assert.rejects(() => catalogs.installCatalogItem({ sourceId: "store", itemId: manual.id }), /需要手动安装/);
+    const status = await store.checkStorePurchases("store");
+    assert.ok(status.watch?.errors.some(error => error.includes("查看安装说明")));
+    const repeated = await store.checkStorePurchases("store");
+    assert.equal(repeated.watch?.errors.filter(error => error.includes("查看安装说明")).length, 1);
+  } finally {
+    store.stopStoreBrowse("store");
+    mock.savedExtensions.delete("mcp-manual");
+    mock.extensions.delete("mcp-manual");
+    mock.libraryApi = false;
+  }
+});
+
+test("hidden owned Skills keep real versions and only newer releases become updates", async () => {
+  const id = "version-check";
+  mock.skills.set(id, { id, group: "dev", name: "版本核对", summary: "版本核对", version: "1.0.0", priceCents: 0 });
+  mock.pay([id]);
+  mock.hideOwnedFree = true;
+  const get = async () => (await storeItems()).items.find(item => item.id === id)!;
+  try {
+    assert.equal((await get()).version, "1.0.0", "legacy /purchases version is used for hidden items");
+    await catalogs.installCatalogItem({ sourceId: "store", itemId: id });
+    const recordsFile = path.join(env.root, "catalog-installs.json");
+    const records = JSON.parse(fs.readFileSync(recordsFile, "utf8"));
+    records[`store::${id}`].version = "0.5"; // Older clients could store a catalog placeholder instead of the download version.
+    fs.writeFileSync(recordsFile, JSON.stringify(records));
+    let item = await get();
+    assert.equal(item.installedVersion, "1.0.0", "actual package metadata repairs the view without rewriting history");
+    assert.equal(item.status, "installed");
+    mock.skills.get(id)!.version = "v1";
+    assert.equal((await get()).status, "installed", "equivalent numeric labels are current");
+    mock.skills.get(id)!.version = "0.9";
+    assert.equal((await get()).status, "installed", "an older catalog must not suggest a downgrade");
+    mock.omitPurchaseVersions = true;
+    item = await get();
+    assert.equal(item.versionKnown, false);
+    assert.equal(item.status, "installed", "missing remote version does not invent v1");
+    mock.omitPurchaseVersions = false;
+    mock.skills.get(id)!.version = "2";
+    assert.equal((await get()).status, "update");
+    mock.skills.get(id)!.version = "3"; // Release changes after catalog retrieval but before download.
+    await catalogs.installCatalogItem({ sourceId: "store", itemId: id });
+    const after = JSON.parse(fs.readFileSync(recordsFile, "utf8"));
+    assert.equal(after[`store::${id}`].version, "3", "persist the downloaded version, not the cached catalog version");
+    assert.equal((await get()).status, "installed");
+  } finally {
+    mock.omitPurchaseVersions = false;
+    mock.hideOwnedFree = false;
+    mock.purchases.delete(id);
+    mock.skills.delete(id);
+  }
+});
+
+test("the library includes every installed owned resource beyond the public preview limit", async () => {
+  mock.libraryApi = true;
+  const ids = Array.from({ length: catalogs.STORE_PREVIEW + 3 }, (_, i) => `owned-installed-${i}`);
+  for (const id of ids) {
+    mock.extensions.set(id, { listed: true, item: { id, kind: "tool", group: "owned-test", version: "1", name: id, summary: "owned-resource-keyword", owned: true, tool: { content: "使用说明" } } });
+    mock.savedExtensions.add(id);
+  }
+  try {
+    await catalogs.getCatalog(true);
+    for (const id of ids) await catalogs.installCatalogItem({ sourceId: "store", itemId: id });
+    for (const query of ["", "owned-resource-keyword"]) {
+      const page = await catalogs.getCatalogPage(true, query);
+      const shown = page.items.filter(item => ids.includes(item.id));
+      assert.equal(shown.length, ids.length);
+      assert.ok(shown.every(item => item.owned && item.status === "installed"));
+    }
+  } finally {
+    for (const id of ids) { mock.extensions.delete(id); mock.savedExtensions.delete(id); }
+    mock.libraryApi = false;
+  }
+});
+
 test("the page only gets a few store items per group plus real totals; search runs on the server", async () => {
   for (let i = 1; i <= 15; i++) mock.skills.set(`bulk-${i}`, { id: `bulk-${i}`, group: "dev", version: "1", name: `批量 ${i}`, summary: i === 7 ? "独一无二的关键词" : "批量条目", priceCents: 100 });
   await catalogs.getCatalog(true);
   const page = await catalogs.getCatalogPage(false);
   const devAll = (await catalogs.getCatalog()).items.filter((item) => item.sourceId === "store" && item.group === "dev");
-  const devShown = page.items.filter((item) => item.sourceId === "store" && item.group === "dev" && !(item.owned && item.status !== "installed"));
+  const devShown = page.items.filter((item) => item.sourceId === "store" && item.group === "dev" && !item.owned);
+  const owned = (await catalogs.getCatalog()).items.filter(item => item.sourceId === "store" && item.owned);
+  assert.ok(owned.some(item => item.status === "installed"));
+  for (const item of owned) assert.ok(page.items.some(shown => shown.sourceId === item.sourceId && shown.id === item.id), `all owned resources remain available: ${item.id}`);
   assert.ok(devAll.length > catalogs.STORE_PREVIEW);
   assert.equal(devShown.length, catalogs.STORE_PREVIEW);
   assert.equal(page.totals.groups["store::dev"], devAll.length);

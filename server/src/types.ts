@@ -8,10 +8,14 @@ export type AgentKind =
   | "codebuddy"
   | "deepseek-harness"
   | "antigravity"
+  | "grok-build"
+  | "grok-bot"
   | "ark-cli"
   | "hermes"
   | "ollama"
+  | "strata"
   | "tokenezgo"
+  | "doubao-cli"
   | "doubao"
   | "custom-api"
   | "custom-cli";
@@ -218,6 +222,7 @@ export interface AgentDescriptor {
   billingLabel?: string;
   supportsModelSelection: boolean;
   supportsUsage: boolean;
+  showQuotaOnDashboard?: boolean;
   supportsSubAgentSelection: boolean;
   supportsMcp: boolean;
   /** 支持一次性问答（ask）：能用来聊天，也能当 AI 智能拆分的规划 Agent。 */
@@ -246,7 +251,7 @@ export interface AgentDescriptor {
  * 登录方式：chatgpt = Codex 的 ChatGPT 账号；claudeai = Claude 订阅账号；google = Antigravity 的 Google 账号；
  * apikey = API Key（填了 baseUrl 就是走中转站）。
  */
-export type AgentAuthMode = "chatgpt" | "claudeai" | "google" | "apikey" | "workbuddy" | "deepseek" | "volcengine";
+export type AgentAuthMode = "chatgpt" | "claudeai" | "google" | "apikey" | "workbuddy" | "deepseek" | "volcengine" | "doubao" | "grok";
 
 export interface AgentAccountInfo {
   /** 对应的 agentId（默认账号就是内置 Agent 的 id，比如 "codex"）。 */
@@ -259,6 +264,9 @@ export interface AgentAccountInfo {
   /** 能不能再添加别的账号。Antigravity 的登录存在系统凭据里，一台电脑只能有一个。 */
   supportsMultiple: boolean;
   loggedIn: boolean;
+  /** CLI 登录或套餐访问检查的可操作说明，不包含凭据。 */
+  statusMessage?: string | null;
+  accessIssue?: { code: string; message: string; verificationUrl: string | null; observedAt: string } | null;
   authMode: AgentAuthMode | null;
   email: string | null;
   plan: string | null;
@@ -298,6 +306,8 @@ export interface Subtask {
   title: string;
   status: CoreStatus;
   assignedAgentId: string | null;
+  /** null/omitted inherits the existing policy; empty string uses the Agent default. */
+  model?: string | null;
   dependencyIds: string[];
   /** 自动推进计划时要发给 assignedAgentId 的 prompt（已经注入好技能资料）；人工手动派发的子任务没有这个字段。 */
   plannedPrompt: string | null;
@@ -651,6 +661,16 @@ export interface MachineConfigApplyResult extends SystemCommandResult {
   discovery: MachineConfigDiscovery;
 }
 
+export interface TaskFailoverTarget { agentId: string; model: string | null }
+export interface TaskFailoverPolicy {
+  mode: "manual" | "auto";
+  /** 这个任务能用的 Agent / 模型名单（拆分任务时也就是能分给的 Agent）；按顺序尝试，model 为 null 表示该 Agent 的默认模型。 */
+  targets: TaskFailoverTarget[];
+  maxSwitches: number;
+  /** 总管家（任务主 Agent）自己的名单：这一轮因额度、限流、登录等失败时按顺序换人接着做；空的就不自动换。和上面子 Agent 的名单互不影响。 */
+  coordinatorTargets?: TaskFailoverTarget[];
+}
+
 export interface Task {
   id: string;
   agentId: string;
@@ -668,6 +688,7 @@ export interface Task {
   budgetLimitCny: number | null;
   /** 创建任务时确认了智能多 Agent 规划、且勾选了自动依次执行：子任务跑完一个就自动派发下一个，不需要人工逐步点确认。 */
   autoAdvancePlan: boolean;
+  failoverPolicy?: TaskFailoverPolicy;
   /** 开了「先建任务、后说需求」的 AI 智能拆分时，第一条需求只分给这些 Agent / 角色；null 表示没开。 */
   splitAgentPool: string[] | null;
   /** 计划模式：Agent 只调研、出方案，不改文件；用户批准后关闭并按计划执行。 */
@@ -679,6 +700,10 @@ export interface Task {
   worktreeBranch: string | null;
   /** 拉单独分支时工作区文件夹所在的分支，「合并到主分支」合并回这里。 */
   worktreeBase: string | null;
+  /** 置顶的时间，没置顶是 null */
+  pinnedAt: string | null;
+  /** 归档的时间，没归档是 null。归档的任务记录都在，只是平时不显示 */
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

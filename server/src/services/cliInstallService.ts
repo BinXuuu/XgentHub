@@ -7,14 +7,15 @@ import { withSystemProxy } from "../adapters/systemProxy.ts";
 /**
  * 「配置向导」里的一键安装：在运行 Xgent 的这台电脑上装各家 Agent 的命令行（CLI）。
  *
- * 只跑下面这张表里写死的官方安装命令，页面只能传表里的名字，不能传任意命令。
+ * 只跑下面这张表里写死的安装命令，页面只能传表里的名字，不能传任意命令。
+ * Grok Bot 使用注明来源的社区 CLI，其余使用各厂商官方 CLI。
  * - npm 包用 npm.cmd 装（不经过 npm.ps1）：有的电脑 PowerShell 禁止运行脚本（执行策略），
  *   在 PowerShell 里敲 npm install 会报「因为在此系统上禁止运行脚本」，npm.cmd 不受影响。
  * - 只有 PowerShell 安装脚本的（Antigravity），用 -ExecutionPolicy Bypass 只对这一次安装进程放行，不改系统设置。
  * - 装完重新读一遍系统 PATH（安装程序可能刚把目录加进去），不用重启 Xgent 就能找到新装的命令。
  */
 
-export type CliInstallTarget = "codex" | "claude-code" | "openclaw" | "codebuddy" | "antigravity" | "ark-cli";
+export type CliInstallTarget = "codex" | "claude-code" | "openclaw" | "codebuddy" | "antigravity" | "ark-cli" | "grok-build" | "grok-bot";
 
 interface InstallRecipe {
   label: string;
@@ -25,6 +26,8 @@ interface InstallRecipe {
 }
 
 const RECIPES: Record<CliInstallTarget, InstallRecipe> = {
+  "grok-build": { label: "Grok Build CLI", windowsScript: "https://x.ai/cli/unified/install.ps1" },
+  "grok-bot": { label: "Grok Bot 社区 CLI", npmPackage: "grok-bot-cli@0.12.5" },
   codex: { label: "Codex CLI", npmPackage: "@openai/codex@latest" },
   "claude-code": { label: "Claude Code CLI", npmPackage: "@anthropic-ai/claude-code@latest" },
   openclaw: { label: "OpenClaw CLI", npmPackage: "openclaw@latest" },

@@ -249,7 +249,14 @@ export async function checkStorePurchases(sourceId: string): Promise<StoreStatus
         invalidateCatalogCache(sourceId);
         const catalog = await getCatalog();
         for (const id of fresh) {
-          const name = catalog.items.find((item) => item.sourceId === sourceId && item.id === id)?.name ?? id;
+          const item = catalog.items.find((item) => item.sourceId === sourceId && item.id === id);
+          const name = item?.name ?? id;
+          if (item?.installable === false) {
+            watch.errors.push(`「${name}」已在官网入库，需要手动安装，请在「我的库」点击「查看安装说明」`);
+            watch.baseline.add(id);
+            watch.itemIds = watch.itemIds.filter((entry) => entry !== id);
+            continue;
+          }
           try {
             await installCatalogItem({ sourceId, itemId: id });
             watch.installed.push({ id, name });

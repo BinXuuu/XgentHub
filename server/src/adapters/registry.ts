@@ -1,4 +1,5 @@
 import type { AgentAdapter } from "./types.ts";
+import { dashboardQuotaVisible } from "../services/agentDashboardService.ts";
 import { MockAdapter } from "./mock.ts";
 import { OpenClawAdapter } from "./openclaw.ts";
 import { CodexAdapter } from "./codex.ts";
@@ -9,8 +10,12 @@ import { AntigravityAdapter } from "./antigravity.ts";
 import { ArkCliAdapter } from "./arkCli.ts";
 import { HermesAdapter } from "./hermes.ts";
 import { OllamaAdapter } from "./ollama.ts";
+import { StrataAdapter } from "./strata.ts";
 import { TokenEzgoAdapter } from "./tokenezgo.ts";
+import { DoubaoCliAdapter } from "./doubaoCli.ts";
 import { DoubaoAdapter } from "./doubao.ts";
+import { GrokBuildAdapter } from "./grokBuild.ts";
+import { GrokBotAdapter } from "./grokBot.ts";
 import { createCustomAdapter } from "./custom.ts";
 import { getRuntimeProfile } from "./runtimeMetadata.ts";
 import type { AgentAccountInfo, AgentDescriptor } from "../types.ts";
@@ -46,11 +51,15 @@ const adapters: AgentAdapter[] = [
   new CodeBuddyAdapter(),
   new DeepSeekHarnessAdapter(),
   new AntigravityAdapter(),
+  new GrokBuildAdapter(),
+  new GrokBotAdapter(),
   new ArkCliAdapter(),
   new OpenClawAdapter(),
+  new DoubaoCliAdapter(),
   new DoubaoAdapter(),
   new HermesAdapter(),
   new OllamaAdapter(),
+  new StrataAdapter(),
   ...(mockEnabled ? [new MockAdapter()] : []),
 ];
 
@@ -162,6 +171,7 @@ export function toDescriptor(a: AgentAdapter): AgentDescriptor {
     supportsModelSelection: Boolean(a.listModels),
     // 没装 CLI 时不查用量：查用量要用登录目录里的凭据，那可能是别的软件留下的。
     supportsUsage: Boolean(a.getUsageSummary) && configured,
+    showQuotaOnDashboard: dashboardQuotaVisible(id),
     supportsSubAgentSelection: Boolean(a.listSubAgents),
     supportsMcp: Boolean(a.supportsMcp),
     supportsAsk: Boolean(a.ask),

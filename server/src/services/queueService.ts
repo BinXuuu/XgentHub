@@ -29,6 +29,17 @@ export function enqueue(taskId: string, content: string, images: string[]): Queu
   return rowToItem({ id, task_id: taskId, content, images: JSON.stringify(images), position, created_at: createdAt });
 }
 
+export function getItem(taskId: string, itemId: string): QueuedMessage | null {
+  const row = db.prepare("SELECT * FROM message_queue WHERE id = ? AND task_id = ?").get(itemId, taskId) as any;
+  return row ? rowToItem(row) : null;
+}
+
+/** 改排队中一条消息的文字（图片不动）。 */
+export function updateItem(taskId: string, itemId: string, content: string): QueuedMessage | null {
+  db.prepare("UPDATE message_queue SET content = ? WHERE id = ? AND task_id = ?").run(content, itemId, taskId);
+  return getItem(taskId, itemId);
+}
+
 export function removeItem(taskId: string, itemId: string): void {
   db.prepare("DELETE FROM message_queue WHERE id = ? AND task_id = ?").run(itemId, taskId);
 }

@@ -27,10 +27,12 @@ const INTERRUPT_GRACE_MS = 4_000;
 
 type JsonValue = unknown;
 
-/** 正在跑的 app-server：停止按钮调 stop()。 */
+/** 正在跑的 app-server：停止按钮调 stop()，插话调 steer()。 */
 export interface CodexAppServerRun {
   child: ChildProcess;
   stop(reason: string): void;
+  /** 往正在跑的这一轮里塞一条消息（turn/steer）；这一轮还没开始或已经结束返回 false。 */
+  steer(text: string, images: string[]): Promise<boolean>;
 }
 
 export interface AppServerDispatchOptions {
@@ -188,7 +190,15 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
       resolveTurn(null);
     }, INTERRUPT_GRACE_MS).unref();
   };
-  opts.register({ child, stop });
+  const steer = async (text: string, images: string[]) => {
+    if (!threadId || !turnId || finished || stoppedReason || exited) return false;
+    const steerInput = [{ type: "text", text, text_elements: [] }, ...images.map((image) => ({ type: "localImage", path: image }))];
+    // expectedTurnId：这一轮刚好结束、换成下一轮时 Codex 会拒绝，不会塞错地方
+    await rpc.request("turn/steer", { threadId, input: steerInput, expectedTurnId: turnId }, INIT_TIMEOUT_MS);
+    ctx.log(`插话：${text.length > 80 ? `${text.slice(0, 80)}…` : text}`);
+    return true;
+  };
+  opts.register({ child, stop, steer });
 
   const approve = async (input: { command: string; riskLevel: RiskLevel; reason: string; cwd?: string | null }) => {
     waitingApprovals += 1;

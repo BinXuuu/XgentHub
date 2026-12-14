@@ -56,6 +56,7 @@ function rowToSubtask(row: any): Subtask {
     title: row.title,
     status: row.status,
     assignedAgentId: row.assigned_agent_id,
+    model: row.model ?? null,
     dependencyIds: safeJsonParse(row.dependency_ids, []) as string[],
     plannedPrompt: row.planned_prompt ?? null,
     createdAt: row.created_at,

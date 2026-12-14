@@ -1,8 +1,10 @@
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
+import { expandPastedText } from "./pastedText.ts";
 import { getAdapter } from "../adapters/registry.ts";
 import { resolveMcpServers } from "./mcpServerService.ts";
 import { buildLibraryContext } from "./resourceLibraryService.ts";
+import { buildSkillReadAccess } from "./skillAccessService.ts";
 import { getKnowledgeEntriesByIds, selectTurnKnowledge } from "./knowledgeService.ts";
 import type { AgentKind, ChatStatus, MessageRole } from "../types.ts";
 
@@ -115,13 +117,17 @@ function insertMessage(chatId: string, role: MessageRole, content: string, image
 const HISTORY_MAX_MESSAGES = 20;
 const HISTORY_MAX_CHARS = 8000;
 const HISTORY_ITEM_CHARS = 1500;
+const CHAT_FAILURE_PREFIX = "调用失败：";
 
 /**
  * 聊天的 ask() 是一次性调用，Agent 自己不记得前文，所以每轮把之前的对话带上：
  * 从最新往前取，最多 20 条、约 8000 字，单条过长截断，再按时间顺序排好。
  */
 export function formatChatHistory(messages: Pick<ChatMessage, "role" | "content" | "images">[]): string | null {
-  const conversation = messages.filter((message) => message.role === "user" || message.role === "agent");
+  // 调用失败时存下来的「调用失败：…」只是给用户看的报错，不是 Agent 说的话，不带进历史。
+  const conversation = messages.filter(
+    (message) => message.role === "user" || (message.role === "agent" && !message.content.startsWith(CHAT_FAILURE_PREFIX))
+  );
   const picked: string[] = [];
   let used = 0;
   let omitted = false;
@@ -305,18 +311,23 @@ export const chatService = {
     const userMessage = insertMessage(chatId, "user", text, images);
     let answer: string | null = null;
     const imageNote = images.length > 0 ? `\n\n图片附件路径：\n${images.map((image, index) => `${index + 1}. ${image}`).join("\n")}` : "";
-    const mcpServers = resolveMcpServers(chat.mcpServerIds);
+    const skillIds = [...new Set([...chat.skillIds, ...(agent.roleInfo?.skillIds ?? [])])];
+    const skillAccess = agent.supportsMcp ? buildSkillReadAccess(skillIds) : null;
+    const mcpServers = [...resolveMcpServers([...new Set([...chat.mcpServerIds, ...(agent.roleInfo?.mcpServerIds ?? [])])]), ...(skillAccess?.server ? [skillAccess.server] : [])];
     setChatStatus(chatId, "running");
     try {
-      answer = await agent.ask(buildChatPrompt(chat, `${text || "请查看图片附件。"}${imageNote}`, history, agent.roleInfo?.knowledgeGroupIds ?? []), { model: chat.model, mcpServers });
+      const prompt = buildChatPrompt({ ...chat, skillIds }, `${expandPastedText(text) || "请查看图片附件。"}${imageNote}`, history, agent.roleInfo?.knowledgeGroupIds ?? []);
+      answer = await agent.ask([skillAccess?.prompt, prompt].filter(Boolean).join("\n\n"), { model: chat.model, mcpServers, images });
       const agentMessage = insertMessage(chatId, "agent", answer?.trim() || "没有返回内容");
       setChatStatus(chatId, "idle");
       return { userMessage, agentMessage };
     } catch (err) {
-      answer = `调用失败：${(err as Error).message}`;
+      answer = `${CHAT_FAILURE_PREFIX}${(err as Error).message}`;
       const agentMessage = insertMessage(chatId, "agent", answer);
       setChatStatus(chatId, "failed");
       return { userMessage, agentMessage };
+    } finally {
+      skillAccess?.close();
     }
   },
 };

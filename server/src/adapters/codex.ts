@@ -14,9 +14,11 @@ import { codexEnvForHome, defaultCodexHome, readCodexAccountInfo } from "../serv
 import { probeHttpMcpServer } from "../services/mcpServerService.ts";
 import { ASK_TIMEOUT_MS, ASK_TIMEOUT_SEC, cliAskError } from "./askErrors.ts";
 import { dispatchViaAppServer } from "./codexAppServer.ts";
+import { askWorkDir } from "./askWorkDir.ts";
+import { codexQuotaCache, type CodexRateLimitSnapshot } from "./codexQuota.ts";
 
 const execFileAsync = promisify(execFile);
-const runningCodexProcesses = new Map<string, { child: ChildProcess; kill: (reason: string) => void }>();
+const runningCodexProcesses = new Map<string, { child: ChildProcess; kill: (reason: string) => void; steer?: (text: string, images: string[]) => Promise<boolean> }>();
 
 // Codex 桌面端那个模型选择器背后读的就是这份本地缓存（~/.codex/models_cache.json），CLI 自己
 // 每次调用也会顺带刷新它——实测这台机器上这份缓存的 fetched_at 在我们这次会话里就被刷新过。
@@ -219,16 +221,6 @@ function additionalWorkspaceDirs(ctx: TaskRuntimeContext): string[] {
   return dirs;
 }
 
-interface CodexRateLimitSnapshot {
-  timestamp: string;
-  rateLimits: {
-    primary?: { used_percent?: number; window_minutes?: number; resets_at?: number };
-    secondary?: { used_percent?: number; window_minutes?: number; resets_at?: number };
-    credits?: { has_credits?: boolean; unlimited?: boolean; balance?: string | null } | null;
-    plan_type?: string | null;
-  };
-}
-
 /** Codex 自己的默认模型：~/.codex/config.toml 顶层的 model = "..."（第一个 [段落] 之前）。 */
 function readCodexDefaultModel(home: string = defaultCodexHome()): string | null {
   try {
@@ -355,12 +347,13 @@ function formatCodexResetTime(value?: number): string {
 
 function formatRateWindow(label: string, window?: { used_percent?: number; window_minutes?: number; resets_at?: number }): string | null {
   if (!window || typeof window.used_percent !== "number") return null;
+  if (window.resets_at && window.resets_at * 1000 <= Date.now()) return `${label}：待更新（上次窗口已重置）`;
   // Codex 给的是已用多少，页面上统一显示剩余多少。
   const remaining = Math.max(0, Math.round((100 - window.used_percent) * 10) / 10);
   return `${label}：剩余 ${remaining}%，${formatCodexResetTime(window.resets_at)} 重置`;
 }
 
-function formatCodexRateLimitSnapshot(snapshot: CodexRateLimitSnapshot): string {
+export function formatCodexRateLimitSnapshot(snapshot: CodexRateLimitSnapshot): string {
   const { rateLimits } = snapshot;
   const lines = [
     "Codex 额度",
@@ -475,7 +468,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
       resumeThreadId: resumeSessionId,
       model: resolvedModel.model,
       extraDirs,
-      register: (run) => runningCodexProcesses.set(runtimeKeyOf(ctx), { child: run.child, kill: run.stop }),
+      register: (run) => runningCodexProcesses.set(runtimeKeyOf(ctx), { child: run.child, kill: run.stop, steer: run.steer }),
       unregister: () => runningCodexProcesses.delete(runtimeKeyOf(ctx)),
     });
     if (outcome.kind === "done") return;
@@ -678,12 +671,13 @@ export class CodexAdapter implements AgentAdapter {
     return readCodexModelsCache(this.home);
   }
 
-  async getUsageSummary(): Promise<string | null> {
-    const snapshot = findLatestRateLimitSnapshot(this.home);
+  async getUsageSummary(options?: { refresh?: boolean }): Promise<string | null> {
+    const result = await codexQuotaCache.get(this.home, () => findLatestRateLimitSnapshot(this.home), options?.refresh);
+    const snapshot = result.snapshot;
     if (!snapshot) {
-      return "Codex 额度\n暂无本机额度快照：请先运行一次 Codex 任务，或在 Codex CLI 活跃会话里输入 /status 查看。";
+      return `Codex 额度\n额度状态：${result.refreshing ? "后台更新中" : "暂时无法获取额度，请检查账号登录或稍后刷新"}`;
     }
-    return formatCodexRateLimitSnapshot(snapshot);
+    return formatCodexRateLimitSnapshot(snapshot) + `\n额度状态：${result.refreshing ? "后台更新中" : result.stale ? "旧快照，尚未同步最新额度" : "已同步"}`;
   }
 
   /**
@@ -715,6 +709,13 @@ export class CodexAdapter implements AgentAdapter {
     await dispatch(ctx, input, ctx.sessionKey, this.home);
   }
 
+  /** 插话：只有走 app-server 的这一轮能插（codex exec 一跑起来就收不了新消息）。 */
+  async steer(ctx: TaskRuntimeContext, input: TurnInput): Promise<boolean> {
+    const running = runningCodexProcesses.get(runtimeKeyOf(ctx));
+    if (!running?.steer) return false;
+    return running.steer(input.text, input.images);
+  }
+
   async stop(ctx: TaskRuntimeContext): Promise<void> {
     const running = runningCodexProcesses.get(runtimeKeyOf(ctx));
     if (running) {
@@ -742,7 +743,7 @@ export class CodexAdapter implements AgentAdapter {
     return new Promise((resolve, reject) => {
       let child;
       try {
-        child = spawnCli(config.codex.bin, args, { cwd: process.cwd(), preferCmdShim: true, env: codexEnvForHome(this.home) });
+        child = spawnCli(config.codex.bin, args, { cwd: askWorkDir(), preferCmdShim: true, env: codexEnvForHome(this.home) });
       } catch (err) {
         reject(new Error(`启动 Codex 失败：${(err as Error).message}`));
         return;

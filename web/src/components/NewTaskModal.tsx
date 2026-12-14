@@ -1,6 +1,8 @@
+import { AgentPoolGrid, EMPTY_POOL, FailoverModeFields, MaxSwitchesField, targetsFromPool, type AgentPool } from "./AgentPool";
 import { useEffect, useState } from "react";
 import { ModelPicker } from "./ModelPicker";
 import type {
+  TaskFailoverPolicy,
   AgentDescriptor,
   GatewayOverview,
   KnowledgeGroup,
@@ -87,7 +89,13 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   // AI 智能拆分：所选 Agent 当总管家。建任务时只勾这次能分给谁，需求在任务里发第一条消息时再拆，
   // 拆完依赖满足的子任务同时派发，最后交回总管家汇总；拆分结果在流程图里看、能改派和重做。
   const [smartSplit, setSmartSplit] = useState(false);
-  const [splitPool, setSplitPool] = useState<string[]>([]);
+  // 子 Agent 名单：拆分时能分给的 Agent，也是子任务失败时能换的；每个 Agent 可以多选模型
+  const [pool, setPool] = useState<AgentPool>(EMPTY_POOL);
+  const splitPool = pool.agentIds;
+  // 总管家自己的名单：总管家失败时换成谁（和子 Agent 名单分开，拆不拆分都能设）
+  const [failoverOn, setFailoverOn] = useState(false);
+  const [coordPool, setCoordPool] = useState<AgentPool>(EMPTY_POOL);
+  const [failoverMode, setFailoverMode] = useState<TaskFailoverPolicy>({ mode: "auto", targets: [], maxSwitches: 2, coordinatorTargets: [] });
   const selectedAgent = agents.find((a) => a.id === agentId);
   async function requestClose() {
     if (submitting) return;
@@ -105,14 +113,10 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
 
   // 刚打开智能拆分时默认全选；换了工作区，去掉新工作区里用不了的。
   useEffect(() => {
-    if (!smartSplit) return;
     const usable = new Set(planAgentIds.split("|").filter(Boolean));
-    setSplitPool((prev) => (prev.length ? prev.filter((id) => usable.has(id)) : [...usable]));
+    if (smartSplit) setPool((prev) => ({ ...prev, agentIds: prev.agentIds.length ? prev.agentIds.filter((id) => usable.has(id)) : [...usable] }));
+    setCoordPool((prev) => ({ ...prev, agentIds: prev.agentIds.filter((id) => usable.has(id)) }));
   }, [smartSplit, planAgentIds]);
-
-  function toggleSplitAgent(id: string, checked: boolean) {
-    setSplitPool((prev) => (checked ? [...new Set([...prev, id])] : prev.filter((item) => item !== id)));
-  }
 
   useEffect(() => {
     setModel(selectedAgent?.role?.model ?? "");
@@ -252,8 +256,12 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   }
 
   async function submit() {
-    if (!agentId || !workspaceId || !title.trim()) {
-      setError("请选择 agent、workspace 并填写任务名称");
+    if (!agentId || !workspaceId) {
+      setError("请选择 agent 和 workspace");
+      return;
+    }
+    if (failoverOn && coordPool.agentIds.length === 0) {
+      setError("总管家失败时自动换人至少要勾一个能换的 Agent，或者关掉这一项");
       return;
     }
     if (smartSplit && splitPool.length === 0) {
@@ -278,6 +286,11 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         budgetLimitCny: selectedAgent?.id === "tokenezgo" ? budgetValue : undefined,
         planMode: smartSplit ? false : planMode,
         splitAgentPool: smartSplit ? splitPool : undefined,
+        failoverPolicy: smartSplit
+          ? { ...failoverMode, targets: targetsFromPool(pool), coordinatorTargets: failoverOn ? targetsFromPool(coordPool) : [] }
+          : failoverOn
+            ? { mode: "manual", targets: [], maxSwitches: failoverMode.maxSwitches, coordinatorTargets: targetsFromPool(coordPool) }
+            : undefined,
         useWorktree: useWorktree || undefined,
       });
       onCreated(task.id);
@@ -296,7 +309,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         <label className="field-label">任务名称</label>
         <input
           className="field"
-          placeholder="例如：修复图片附件预览"
+          placeholder="可以不填：不填就用工作区的名字（重名的自动加 1、2、3）"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           maxLength={160}
@@ -515,31 +528,34 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
 
         {smartSplit && (
           <section className="subtask-plan multi-agent-plan">
-            <div className="field-label-row">
-              <label className="field-label">这次可以分给（{splitPool.length}/{planAgents.length}）</label>
-              <button
-                className="btn btn-ghost btn-sm"
-                type="button"
-                onClick={() => setSplitPool(splitPool.length === planAgents.length ? [] : planAgents.map((agent) => agent.id))}
-              >
-                {splitPool.length === planAgents.length ? "全不选" : "全选"}
-              </button>
-            </div>
-            <div className="split-pool-grid">
-              {planAgents.map((agent) => (
-                <label key={agent.id} className={`split-pool-item ${splitPool.includes(agent.id) ? "selected" : ""}`}>
-                  <input type="checkbox" checked={splitPool.includes(agent.id)} onChange={(e) => toggleSplitAgent(agent.id, e.target.checked)} />
-                  <span>
-                    {agent.role?.icon ? `${agent.role.icon} ` : ""}
-                    {agent.name}
-                  </span>
-                </label>
-              ))}
-            </div>
+            <label className="field-label">子 Agent：这次可以分给（子任务失败时也只在这些里面换）</label>
+            <AgentPoolGrid agents={planAgents} value={pool} onChange={setPool} disabled={submitting} />
             <div className="config-field-help">
-              只管第一次自动分配。之后在任务的流程图里，每个子任务都能改派给任何 Agent 或角色并重做。
+              勾上的 Agent 旁边可以多选模型，不选就用它的默认模型。之后在任务头的「子 Agent」「子模型」里随时改；流程图里每个子任务也能单独改派重做。
               {selectedAgent && !selectedAgent.supportsAsk && ` ${selectedAgent.name} 不支持一次性问答，会用本地规则拆分。`}
             </div>
+            <FailoverModeFields policy={failoverMode} onChange={setFailoverMode} disabled={submitting} />
+          </section>
+        )}
+
+        <label className="plan-mode-check">
+          <input type="checkbox" checked={failoverOn} onChange={(e) => setFailoverOn(e.target.checked)} />
+          <span>
+            <strong>{smartSplit ? "总管家失败时自动换人" : "失败时自动换人"}</strong>：上面选的 Agent 额度用完、限流或要重新登录时，自动换成下面勾的 Agent / 模型接着做（会带上之前的对话）
+            {smartSplit ? "；这份名单和上面子 Agent 的分开" : ""}
+          </span>
+        </label>
+
+        {failoverOn && (
+          <section className="subtask-plan multi-agent-plan">
+            <label className="field-label">{smartSplit ? "总管家能换成（按顺序试）" : "能换成（按顺序试）"}</label>
+            <AgentPoolGrid agents={planAgents} value={coordPool} onChange={setCoordPool} disabled={submitting} />
+            <div className="config-field-help">之后在任务头的「{smartSplit ? "管家" : "Agent"} ▾」「{smartSplit ? "管家模型" : "模型"} ▾」里随时改。</div>
+            {!smartSplit && (
+              <div className="failover-mode-fields">
+                <MaxSwitchesField policy={failoverMode} onChange={setFailoverMode} label="连续最多换" disabled={submitting} />
+              </div>
+            )}
           </section>
         )}
 

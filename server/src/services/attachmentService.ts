@@ -56,7 +56,9 @@ export function getAttachment(filePath: string): { path: string; contentType: st
           ? "image/gif"
           : ext === ".webp"
             ? "image/webp"
-            : "application/octet-stream";
+            : ext === ".txt"
+              ? "text/plain; charset=utf-8"
+              : "application/octet-stream";
   return { path: resolved, contentType };
 }
 

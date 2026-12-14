@@ -53,6 +53,8 @@ function rowToTask(row: any): Task {
     worktreePath: row.worktree_path ?? null,
     worktreeBranch: row.worktree_branch ?? null,
     worktreeBase: row.worktree_base ?? null,
+    pinnedAt: row.pinned_at ?? null,
+    archivedAt: row.archived_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

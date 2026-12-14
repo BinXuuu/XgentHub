@@ -138,7 +138,7 @@ test("服务重启后：上次没跑完的任务、运行、子任务、审批�
   );
 
   const result = taskManager.recoverInterruptedWork();
-  assert.deepEqual(result, { tasks: 1, runs: 1, approvals: 1 });
+  assert.deepEqual(result, { tasks: 1, runs: 1, approvals: 1, taskIds: [task.id] });
   assert.equal(taskManager.getTask(task.id)?.status, "stopped");
   const stoppedRun = listTaskRuns(task.id).find((item) => item.id === run.id)!;
   assert.equal(stoppedRun.status, "stopped");
@@ -153,7 +153,150 @@ test("服务重启后：上次没跑完的任务、运行、子任务、审批�
   assert.ok(taskManager.listMessages(task.id).some((message) => message.role === "system" && /服务重启/.test(message.content)));
 
   // 再启动一次不会重复处理
-  assert.deepEqual(taskManager.recoverInterruptedWork(), { tasks: 0, runs: 0, approvals: 0 });
+  assert.deepEqual(taskManager.recoverInterruptedWork(), { tasks: 0, runs: 0, approvals: 0, taskIds: [] });
+
+  // 打开「重启后自动接着做」时：给它发一句接着做，Agent 跑完这一轮
+  const resumed = taskManager.resumeInterruptedTasks(result.taskIds);
+  assert.deepEqual(resumed, [task.id]);
+  const resumeMessage = taskManager.listMessages(task.id).filter((message) => message.role === "user").at(-1)!;
+  assert.match(resumeMessage.content, /服务刚才重启了/);
+  await waitFor(() => (["review", "done", "stopped", "failed"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null), {
+    timeoutMs: 10_000,
+    description: "resumed turn to finish",
+  });
+  // 已经在跑或已经删掉的不会重复发
+  assert.deepEqual(taskManager.resumeInterruptedTasks(["no-such-task"]), []);
+});
+
+test("服务重启：超过 24 小时没动的任务不进自动接着做的名单", () => {
+  const dir = path.join(env.root, "ws-old");
+  fs.mkdirSync(dir);
+  const workspace = createWorkspace({ name: "old", path: dir, allowedAgentKinds: [] });
+  const task = taskManager.createTask({ agentId: "codex", workspaceId: workspace.id, title: "很久以前", actor: "test" });
+  const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  db.prepare("UPDATE tasks SET status = 'running', updated_at = ? WHERE id = ?").run(old, task.id);
+  const result = taskManager.recoverInterruptedWork();
+  assert.equal(result.tasks, 1);
+  assert.deepEqual(result.taskIds, []);
+  assert.equal(taskManager.getTask(task.id)?.status, "stopped");
+});
+
+test("服务重启：并行的几个子任务一起被打断时，自动接着做会把每个子任务都接上，不只接上最后一个", async () => {
+  const dir = path.join(env.root, "ws-parallel-restart");
+  fs.mkdirSync(dir);
+  const workspace = createWorkspace({ name: "parallel-restart", path: dir, allowedAgentKinds: [] });
+  const task = taskManager.createTask({ agentId: "codex", workspaceId: workspace.id, title: "并行被打断", actor: "test" });
+  const at = new Date().toISOString();
+  const insert = db.prepare(
+    "INSERT INTO subtasks (id, task_id, parent_subtask_id, title, status, assigned_agent_id, dependency_ids, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'codex', ?, ?, ?)"
+  );
+  insert.run("par-root", task.id, null, "并行被打断", "done", "[]", at, at);
+  insert.run("par-a", task.id, "par-root", "做前端", "running", "[]", at, at);
+  insert.run("par-b", task.id, "par-root", "做后端", "needs_approval", "[]", at, at);
+  insert.run("par-c", task.id, "par-root", "汇总", "queued", JSON.stringify(["par-a", "par-b"]), at, at);
+  db.prepare("UPDATE tasks SET status = 'running' WHERE id = ?").run(task.id);
+
+  const result = taskManager.recoverInterruptedWork();
+  assert.ok(result.taskIds.includes(task.id));
+  const status = (id: string) => (db.prepare("SELECT status FROM subtasks WHERE id = ?").get(id) as { status: string }).status;
+  assert.equal(status("par-a"), "stopped");
+  assert.equal(status("par-b"), "stopped");
+
+  assert.deepEqual(taskManager.resumeInterruptedTasks([task.id]), [task.id]);
+  assert.ok(taskManager.listMessages(task.id).some((message) => message.role === "system" && /自动接着做被打断的 2 个子任务/.test(message.content)));
+  // 两个子任务各派发了一次，指令里带着「被重启打断、先看工作区」的说明
+  const prompts = (db.prepare("SELECT prompt FROM agent_requests WHERE task_id = ? AND source = 'subtask_dispatch'").all(task.id) as { prompt: string }[]).map((row) => row.prompt);
+  assert.equal(prompts.filter((prompt) => /这一步上一轮做到一半被中断/.test(prompt)).length, 2);
+  assert.ok(prompts.some((prompt) => /做前端/.test(prompt)) && prompts.some((prompt) => /做后端/.test(prompt)));
+  // 依赖它们的「汇总」还在排队，等它们做完再跑
+  assert.equal(status("par-c"), "queued");
+  await waitFor(() => (["par-a", "par-b"].every((id) => !["running", "needs_approval", "queued"].includes(status(id))) ? true : null), {
+    timeoutMs: 15_000,
+    description: "both resumed subtasks to finish",
+  });
+  await taskManager.stopTask(task.id, "test");
+});
+
+test("转交 / 重做换人：新 Agent 拿到之前的对话和最初的需求，不是只拿到一句「重试」", async () => {
+  const dir = path.join(env.root, "ws-handoff-context");
+  fs.mkdirSync(dir);
+  const workspace = createWorkspace({ name: "handoff-context", path: dir, allowedAgentKinds: [] });
+  // 先建一个空任务，需求是在对话里说的（task.prompt 为空）
+  const task = taskManager.createTask({ agentId: "codex", workspaceId: workspace.id, title: "空任务", actor: "test" });
+  const settled = () => (["review", "done", "stopped", "failed"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null);
+  taskManager.sendMessage(task.id, "检查这个文件项目的进度", [], "test");
+  await waitFor(settled, { timeoutMs: 10_000, description: "first turn" });
+
+  taskManager.dispatchAgentHandoff(task.id, { agentId: "codex", prompt: "重试" }, "test");
+  const handoff = db.prepare("SELECT prompt FROM agent_requests WHERE task_id = ? AND source = 'agent_handoff'").get(task.id) as { prompt: string };
+  assert.match(handoff.prompt, /之前的对话/);
+  assert.match(handoff.prompt, /【用户】检查这个文件项目的进度/);
+  assert.match(handoff.prompt, /转交说明（现在请你接着做的）：重试$/);
+  await waitFor(settled, { timeoutMs: 10_000, description: "handoff turn" });
+
+  // 在流程里把「转交：重试」这一步换人重做：用的是通用模板，原始任务不能是空的
+  const handoffSubtask = (db.prepare("SELECT id FROM subtasks WHERE task_id = ? AND title LIKE '转交：%'").get(task.id) as { id: string }).id;
+  taskManager.redoSubtask(task.id, handoffSubtask, { agentId: "codex" }, "test");
+  await waitFor(() => db.prepare("SELECT 1 FROM agent_requests WHERE task_id = ? AND source = 'subtask_dispatch'").get(task.id) ?? null, { timeoutMs: 10_000, description: "redo dispatched" });
+  const redo = db.prepare("SELECT prompt FROM agent_requests WHERE task_id = ? AND source = 'subtask_dispatch' ORDER BY created_at DESC").get(task.id) as { prompt: string };
+  assert.match(redo.prompt, /原始任务：检查这个文件项目的进度/);
+  assert.match(redo.prompt, /【用户】转交给 .+：重试/);
+  // Xgent 自己记的「派发子任务给…」不算用户说的话
+  assert.doesNotMatch(redo.prompt, /【用户】派发子任务给/);
+  await waitFor(settled, { timeoutMs: 10_000, description: "redo turn" });
+});
+
+test("新建任务名称空着：用工作区名字，重名的依次加 1、2；自己写了名字就用自己的", () => {
+  const dir = path.join(env.root, "ws-default-title");
+  fs.mkdirSync(dir);
+  const workspace = createWorkspace({ name: "示例 网页", path: dir, allowedAgentKinds: [] });
+  const make = (input: { title?: string; prompt?: string }) => taskManager.createTask({ agentId: "codex", workspaceId: workspace.id, actor: "test", ...input }).title;
+  assert.equal(make({}), "示例 网页");
+  assert.equal(make({ title: "  " }), "示例 网页 1");
+  assert.equal(make({}), "示例 网页 2");
+  assert.equal(make({ title: "自己起的名字" }), "自己起的名字");
+});
+
+test("防睡眠：有任务在跑且开关开着才申请，跑完或关掉开关就撤掉；进程意外退出会记下来", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { KeepAwake, inhibitorCommand } = await import("../src/services/keepAwakeService.ts");
+  const { getMaintenanceSettings, updateMaintenanceSettings } = await import("../src/services/maintenanceSettings.ts");
+  const spawned: any[] = [];
+  const keeper = new KeepAwake(() => {
+    const child: any = new EventEmitter();
+    child.exitCode = null;
+    child.kill = () => {
+      child.exitCode = 0;
+      child.emit("exit", 0);
+    };
+    spawned.push(child);
+    return child;
+  });
+  keeper.sync(0, true);
+  assert.equal(keeper.status().active, false);
+  keeper.sync(2, true);
+  keeper.sync(1, true);
+  assert.equal(keeper.status().active, true);
+  assert.equal(spawned.length, 1, "only one inhibitor at a time");
+  keeper.sync(1, false);
+  assert.equal(keeper.status().active, false);
+  assert.equal(spawned[0].exitCode, 0);
+  keeper.sync(1, true);
+  spawned[1].emit("error", Object.assign(new Error("spawn caffeinate ENOENT"), { code: "ENOENT" }));
+  assert.equal(keeper.status().active, false);
+  assert.match(keeper.status().error ?? "", /找不到/);
+
+  assert.equal(inhibitorCommand("darwin", 42)?.command, "caffeinate");
+  assert.deepEqual(inhibitorCommand("darwin", 42)?.args, ["-i", "-w", "42"]);
+  assert.equal(inhibitorCommand("win32")?.command, "powershell.exe");
+  assert.equal(inhibitorCommand("linux")?.command, "systemd-inhibit");
+  assert.match(inhibitorCommand("win32", 4321)!.args.at(-1)!, /Get-Process -Id 4321/, "the Windows helper exits when Xgent is gone");
+  assert.match(inhibitorCommand("linux", 4321)!.args.at(-1)!, /kill -0 4321/);
+
+  // 设置：默认开防睡眠、关自动续跑；只认布尔值
+  assert.deepEqual(getMaintenanceSettings(), { keepAwake: true, resumeAfterRestart: false });
+  assert.deepEqual(updateMaintenanceSettings({ resumeAfterRestart: true, keepAwake: "no" }), { keepAwake: true, resumeAfterRestart: true });
+  assert.deepEqual(getMaintenanceSettings(), { keepAwake: true, resumeAfterRestart: true });
 });
 
 test("附件目录按目录层级判断：旁边名字相近的目录、链到外面的目录联接都不算，也不会被删", async () => {

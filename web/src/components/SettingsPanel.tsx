@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { NavView } from "./NavRail";
-import { BarChart3, Bell, ChevronRight, Database, Download, FolderGit2, Library, History, LogOut, Monitor, Moon, RefreshCw, Settings2, Smartphone, Sun, type LucideIcon } from "lucide-react";
+import { BarChart3, Bell, ChevronRight, Database, Download, FolderGit2, Library, History, LogOut, Monitor, Moon, RefreshCw, Settings2, Smartphone, Sun, Zap, HardDrive, type LucideIcon } from "lucide-react";
 import { api, UNAUTHORIZED_EVENT } from "../api/client";
-import type { DataBackupList, LeftoverWorktree, NotificationPreferences, UpdateInfo } from "../api/types";
+import type { DataBackupList, LeftoverWorktree, MaintenanceSettings, NotificationPreferences, StorageReport, UpdateInfo } from "../api/types";
 import { copyText } from "../utils/clipboard";
 import { useThemePreference } from "../hooks/useTheme";
 import { alertDialog, confirmDialog, errorDialog } from "../utils/dialog";
@@ -12,6 +12,7 @@ import type { ThemePreference } from "../utils/theme";
 import { UpdateCenter } from "./UpdateCenter";
 import { NotificationPanel, useUnreadNotifications } from "./NotificationCenter";
 import { PhoneAccess } from "./PhoneAccess";
+import { NotificationChannels } from "./NotificationChannels";
 
 interface Props {
   /** 打开配置中心（环境自检、迁移、开机启动这些一次性的安装设置）。 */
@@ -65,6 +66,185 @@ function SettingsSection({ icon: Icon, title, desc, children }: { icon: LucideIc
       </div>
       {children}
     </section>
+  );
+}
+
+/** Agent 干活时不让电脑睡眠、服务重启后自动接着做。存在服务端，所有设备共用。 */
+function RunSection() {
+  const [settings, setSettings] = useState<MaintenanceSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const load = () =>
+      api
+        .getMaintenanceSettings()
+        .then((value) => {
+          setSettings(value);
+          setError(null);
+        })
+        .catch((err) => setError((err as Error).message));
+    void load();
+    const timer = window.setInterval(load, 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  async function toggle(key: "keepAwake" | "resumeAfterRestart", value: boolean) {
+    setSaving(true);
+    try {
+      setSettings(await api.updateMaintenanceSettings({ [key]: value }));
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const status = settings?.keepAwakeStatus;
+  const awakeHint = !settings
+    ? ""
+    : status?.error
+      ? `没能阻止睡眠：${status.error}`
+      : status?.active
+        ? `现在有 ${status.busyTasks} 个任务在跑，正在阻止电脑睡眠。`
+        : "现在没有任务在跑，电脑可以正常睡眠。";
+
+  return (
+    <SettingsSection icon={Zap} title="运行" desc="让 Agent 不被电脑睡眠、服务重启打断。所有设备共用这份设置。">
+      {error && <div className="settings-error">{error}</div>}
+      <div className="settings-row">
+        <div>
+          <strong>Agent 干活时不让电脑睡眠</strong>
+          <span>有任务在跑或等你审批时，电脑不会自动睡眠，屏幕照常可以关。合上笔记本盖子、手动点睡眠照样会睡。{awakeHint && <em className="settings-inline-status">{awakeHint}</em>}</span>
+        </div>
+        <label className="settings-switch">
+          <input
+            type="checkbox"
+            aria-label="Agent 干活时不让电脑睡眠"
+            checked={settings?.keepAwake ?? true}
+            disabled={!settings || saving}
+            onChange={(event) => void toggle("keepAwake", event.target.checked)}
+          />
+          <i />
+        </label>
+      </div>
+      <div className="settings-row">
+        <div>
+          <strong>服务重启后自动接着做</strong>
+          <span>更新、崩溃或电脑重启后，Xgent 再打开时，给做到一半被打断的任务（24 小时内的）发一句「接着做」，Agent 会先看工作区现状再继续。会花 token，所以默认关。</span>
+        </div>
+        <label className="settings-switch">
+          <input
+            type="checkbox"
+            aria-label="服务重启后自动接着做"
+            checked={settings?.resumeAfterRestart ?? false}
+            disabled={!settings || saving}
+            onChange={(event) => void toggle("resumeAfterRestart", event.target.checked)}
+          />
+          <i />
+        </label>
+      </div>
+    </SettingsSection>
+  );
+}
+
+const STORAGE_LABELS: Record<StorageReport["items"][number]["key"], { label: string; hint: string }> = {
+  database: { label: "数据库", hint: "任务、聊天、过程记录都在这里。删掉的东西空出来的地方要整理一下才会还给硬盘" },
+  snapshots: { label: "撤回快照", hint: "每一轮开始前给工作区拍的快照，用来撤回 Agent 的改动" },
+  attachments: { label: "图片附件", hint: "发给 Agent 的图片" },
+  backups: { label: "数据备份", hint: "每天自动备份，只留最近 14 份" },
+  worktrees: { label: "单独分支目录", hint: "任务各自的分支文件夹，删任务时一起删" },
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+/** Xgent 自己的数据占了多少地方，能清的给按钮。打开设置时才去数，文件多时要一两秒。 */
+function StorageSection() {
+  const [report, setReport] = useState<StorageReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [result, setResult] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .getStorageReport()
+      .then(setReport)
+      .catch((err) => setError((err as Error).message));
+  }, []);
+
+  async function cleanup(target: "snapshots" | "attachments" | "database") {
+    const confirmText: Record<typeof target, [string, string]> = {
+      snapshots: ["清理撤回快照？", "7 天前的撤回快照会删掉，那些轮次就不能再撤回了。最近 7 天的都留着。"],
+      attachments: [
+        "删掉没用到的附件？",
+        `${report?.unusedAttachments.files ?? 0} 个图片已经没有任何对话在用了（比如任务删掉了），会删掉。刚上传还没发出去的不会动。`,
+      ],
+      database: ["整理数据库？", "把删掉的东西空出来的地方还给硬盘。数据不会少，可能要几秒，这期间 Xgent 会卡一下。"],
+    };
+    const [title, body] = confirmText[target];
+    if (!(await confirmDialog(body, { title, confirmText: target === "database" ? "整理" : "删除", danger: target !== "database" }))) return;
+    setBusy(target);
+    setResult(null);
+    try {
+      const response = await api.cleanupStorage(target, target === "snapshots" ? 7 : undefined);
+      setReport(response.report);
+      setResult(`${response.message}${response.freedBytes > 0 ? `，腾出 ${formatBytes(response.freedBytes)}` : ""}。`);
+    } catch (err) {
+      void errorDialog(err, "没清理成功");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const actions: Partial<Record<StorageReport["items"][number]["key"], { target: "snapshots" | "attachments" | "database"; label: string; disabled?: boolean }>> = {
+    database: { target: "database", label: "整理" },
+    snapshots: { target: "snapshots", label: "只留 7 天" },
+    attachments: { target: "attachments", label: report?.unusedAttachments.files ? `删掉没用到的 ${report.unusedAttachments.files} 个` : "没有可删的", disabled: !report?.unusedAttachments.files },
+  };
+
+  return (
+    <SettingsSection icon={HardDrive} title="存储" desc={report ? `Xgent 自己的数据一共 ${formatBytes(report.totalBytes)}，放在 ${report.dataDir}。只清理这里面的东西，不碰工作区文件。` : "Xgent 自己的数据占了多少地方。"}>
+      {error && <div className="settings-error">{error}</div>}
+      {!report && !error && <div className="settings-muted">正在统计…</div>}
+      {result && (
+        <div className="settings-ok" role="status">
+          {result}
+        </div>
+      )}
+      {report && (
+        <ul className="settings-storage-list">
+          {report.items.map((item) => {
+            const meta = STORAGE_LABELS[item.key];
+            const action = actions[item.key];
+            return (
+              <li key={item.key}>
+                <div>
+                  <strong>
+                    {meta.label}
+                    <span className="settings-storage-size">
+                      {item.partial ? "超过 " : ""}
+                      {formatBytes(item.bytes)}
+                    </span>
+                  </strong>
+                  <span>{meta.hint}</span>
+                </div>
+                {action && (
+                  <button className="btn btn-sm" type="button" disabled={Boolean(busy) || action.disabled} onClick={() => void cleanup(action.target)}>
+                    {busy === action.target ? "正在清理…" : action.label}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </SettingsSection>
   );
 }
 
@@ -134,6 +314,7 @@ function LeftoverWorktreesSection() {
 
 /** 「设置」页：外观、消息通知、版本与更新、数据备份、登录，放在一处。 */
 export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
+  const [category, setCategory] = useState("general");
   const [unreadMessages] = useUnreadNotifications();
   const [showMessages, setShowMessages] = useState(false);
   const app = isDesktopApp();
@@ -176,6 +357,7 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
   }
 
   useEffect(() => {
+    if (category !== "notifications") return;
     api
       .getNotificationPreferences()
       .then((value) => {
@@ -183,13 +365,17 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
         rememberNotificationPreferences(value);
       })
       .catch((err) => setPrefsError((err as Error).message));
-    void checkUpdate();
-    void loadBackups();
+  }, [category]);
+
+  useEffect(() => {
+    if (category === "updates") void checkUpdate();
+    if (category === "storage") void loadBackups();
+    if (category !== "access") return;
     api
       .getSession()
       .then((session) => setRequiresToken(session.requiresToken))
       .catch(() => undefined);
-  }, []);
+  }, [category]);
 
   useEffect(() => {
     if (!notice) return;
@@ -325,8 +511,19 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
           ))}
         </nav>
       )}
-      <div className="settings-columns">
-      <div className="settings-col">
+      <div className="settings-layout">
+      <nav className="settings-category-nav" aria-label="设置分类">
+        {[
+          { id: "general", label: "通用与外观", icon: Sun, hint: "主题与显示" },
+          { id: "notifications", label: "消息通知", icon: Bell, hint: "提醒方式与渠道连接" },
+          { id: "runtime", label: "运行设置", icon: Zap, hint: "防止睡眠与任务恢复" },
+          { id: "storage", label: "存储与备份", icon: Database, hint: "空间管理与数据恢复" },
+          { id: "access", label: "访问与安全", icon: Smartphone, hint: "手机访问与登录" },
+          { id: "updates", label: "版本与更新", icon: RefreshCw, hint: "当前版本与升级" },
+        ].map(item => <button key={item.id} type="button" className={category === item.id ? "active" : ""} aria-current={category === item.id ? "page" : undefined} onClick={() => setCategory(item.id)}><item.icon size={17} /><span><strong>{item.label}</strong><small>{item.hint}</small></span></button>)}
+      </nav>
+      <div className="settings-category-content" key={category}>
+      {category === "general" && <>
       <SettingsSection icon={Sun} title="外观" desc="选「跟随系统」时，Windows 或手机切到深色模式，这里也跟着变。只记在这个浏览器（或应用）里。">
         <div className="settings-choice" role="radiogroup" aria-label="主题">
           {THEME_OPTIONS.map((option) => {
@@ -348,6 +545,8 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
         </div>
       </SettingsSection>
 
+      </>}
+      {category === "notifications" && <>
       <SettingsSection icon={Bell} title="消息通知" desc="后台有事时在屏幕右下角弹系统通知。页面里的提示、提示音和待审批红点不受这里影响。">
         <div className="settings-row">
           <div>
@@ -401,6 +600,12 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
         </div>
       </SettingsSection>
 
+      <NotificationChannels />
+      </>}
+
+      {category === "runtime" && <RunSection />}
+
+      {category === "updates" && <>
       <SettingsSection icon={RefreshCw} title="版本与更新" desc={`更新源：github.com/${update?.repo ?? "…"}。打开页面时会自动检查，之后每 6 小时查一次。`}>
         <div className="settings-row">
           <div>
@@ -445,9 +650,9 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
         </div>
       </SettingsSection>
 
-      </div>
-
-      <div className="settings-col">
+      </>}
+      {category === "storage" && <>
+      <StorageSection />
       <LeftoverWorktreesSection />
       <SettingsSection
         icon={Database}
@@ -491,6 +696,9 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
         )}
       </SettingsSection>
 
+      </>}
+      {category === "access" && <>
+      {app && <SettingsSection icon={Smartphone} title="访问与安全" desc="应用的访问设置在窗口右上角齿轮（Ctrl+,）中管理。"><p className="settings-muted">可以在那里设置浏览器与手机访问、访问令牌和窗口行为。</p></SettingsSection>}
       {/* 桌面版在自己的设置窗口里管「浏览器和手机访问」 */}
       {!app && (
         <SettingsSection icon={Smartphone} title="手机访问" desc="同一个 Wi-Fi 里的手机扫码就能打开 Xgent，不用在手机上输访问令牌。">
@@ -513,6 +721,7 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
         </SettingsSection>
       )}
 
+      </>}
       </div>
       </div>
 

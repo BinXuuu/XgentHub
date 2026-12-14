@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
@@ -17,6 +19,7 @@ import { killProcessTree, spawnCli } from "../adapters/winSpawn.ts";
 export type BrowserLoginStatus = "starting" | "waiting" | "needs_code" | "verifying" | "succeeded" | "failed" | "cancelled";
 
 export interface BrowserLoginSession {
+  qrImage?: string | null;
   id: string;
   agentId: string;
   label: string;
@@ -82,6 +85,7 @@ function finish(run: Running, status: BrowserLoginStatus, error: string | null) 
   if (["succeeded", "failed", "cancelled"].includes(session.status)) return;
   clearTimeout(run.timer);
   session.status = status;
+  session.qrImage = null;
   session.error = error;
   session.finishedAt = new Date().toISOString();
   running.delete(session.id);
@@ -91,6 +95,21 @@ function finish(run: Running, status: BrowserLoginStatus, error: string | null) 
 function onOutput(run: Running, chunk: string) {
   run.output = (run.output + chunk.replace(ANSI_RE, "")).slice(-16_000);
   const { session } = run;
+  if (session.agentId === "doubao-cli" && !session.qrImage) {
+    const file = /QR_IMAGE=([^\r\n]+)/.exec(run.output)?.[1]?.trim();
+    if (file) {
+      const resolved = path.resolve(file);
+      const tempRoot = path.resolve(os.tmpdir()) + path.sep;
+      if (resolved.toLowerCase().startsWith(tempRoot.toLowerCase()) && path.basename(resolved) === "qrcode.png") {
+        try {
+          if (fs.statSync(resolved).size <= 512_000) {
+            session.qrImage = "data:image/png;base64," + fs.readFileSync(resolved).toString("base64");
+            session.status = "waiting";
+          }
+        } catch { /* The CLI may still be writing the QR image. */ }
+      }
+    }
+  }
   if (!session.url) {
     const url = (run.output.match(URL_RE) ?? []).map((item) => item.replace(/[.,;)]+$/, "")).find((item) => !isLocalUrl(item));
     if (url) {

@@ -54,7 +54,11 @@ test("create first, say what to do later: the first message is split and the pla
     const summary = listSubtasks(task.id).find((s) => isPlanSummarySubtask(s));
     return summary && (summary.status === "done" || summary.status === "review") ? summary : null;
   }, { timeoutMs: 20_000, description: "summary finishes" });
-  assert.ok(listTaskRuns(task.id).length >= 4, "coordinator + 2 subtasks + summary");
+  assert.ok(listTaskRuns(task.id).length >= 4, "plan note run + 2 subtasks + summary");
+  assert.ok(
+    !taskManager.listDomainEvents(task.id).some((event) => event.runId === listTaskRuns(task.id)[0]!.id && String((event.payload as any)?.message ?? "").startsWith("收到任务：")),
+    "the first run only records the plan, it does not call the coordinator agent"
+  );
 
   // 拆过以后，后面的消息就是普通的继续对话，不会再拆一次。
   const before = listSubtasks(task.id).length;

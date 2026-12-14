@@ -92,6 +92,21 @@ test("createPlannedSubtasksFromPlan persists each subtask's own assignedAgentId 
   assert.deepEqual(created[2]?.dependencyIds, [created[1]!.id]);
 });
 
+test("a plan with a single subtask gets no extra summary step", () => {
+  const workspace = createWorkspace({ name: "Single Step Plan Workspace", path: env.root, allowedAgentKinds: ["mock"] });
+  const task = taskManager.createTask({ agentId: "mock", workspaceId: workspace.id, title: "只有一步", actor: "test" });
+  const created = createPlannedSubtasksFromPlan(task, {
+    prompt: task.title,
+    source: "llm",
+    plannerAgentId: "mock",
+    reasoning: "",
+    warnings: [],
+    subtasks: [{ index: 1, title: "唯一一步", description: "", dependsOn: [], targetAgentId: "mock", skillIds: [], prompt: "做完它" }],
+  });
+  assert.equal(created.length, 1);
+  assert.ok(!created.some((subtask) => isPlanSummarySubtask(subtask)));
+});
+
 test("a task with autoAdvancePlan=true runs independent subtasks at the same time, then hands their results back for a summary", async () => {
   const workspace = createWorkspace({ name: "Auto Advance Workspace", path: env.root, allowedAgentKinds: ["mock"] });
 
@@ -118,21 +133,23 @@ test("a task with autoAdvancePlan=true runs independent subtasks at the same tim
 
   assert.equal(taskManager.getTask(task.id)?.autoAdvancePlan, true);
 
-  // 总管家第一轮只统筹（收到的是带子任务清单、"不要自己动手"的指令），对话里记的仍是用户原话。
-  const brief = await waitFor(
-    () =>
-      taskManager
-        .listEvents(task.id)
-        .map((event) => String(event.payload?.message ?? ""))
-        .find((message) => message.startsWith("收到任务：")) ?? null,
-    { description: "coordinator receives its first turn" }
+  // 第一轮不调用总管家 Agent：只在对话里记一条计划说明，对话里记的仍是用户原话。
+  const note = await waitFor(
+    () => taskManager.listMessages(task.id).find((message) => message.role === "system" && message.content.startsWith("已拆成 2 个子任务")) ?? null,
+    { description: "plan note recorded" }
   );
-  assert.match(brief, /拆成下面 2 个子任务，依赖满足的会同时派给各自的 Agent 并行去做/);
-  assert.doesNotMatch(brief, /汇总结果/);
-  assert.match(brief, /1\. 子任务 A（Mock Agent）/);
-  assert.match(brief, /不要自己动手做这些子任务/);
-  assert.match(brief, /用户原始需求：\n请完成这个带两个子任务的计划/);
+  assert.match(note.content, /全部完成后交给 Mock Agent 汇总/);
+  assert.doesNotMatch(note.content, /汇总结果/);
+  assert.match(note.content, /1\. 子任务 A（Mock Agent）/);
   assert.equal(taskManager.listMessages(task.id).find((message) => message.role === "user")?.content, "请完成这个带两个子任务的计划");
+  const coordinatorRun = listTaskRuns(task.id)[0]!;
+  await waitFor(() => (listTaskRuns(task.id)[0]?.finishedAt ? true : null), { description: "coordinator run closes by itself" });
+  assert.ok(
+    !taskManager
+      .listDomainEvents(task.id)
+      .some((event) => event.runId === coordinatorRun.id && String((event.payload as any)?.message ?? "").startsWith("收到任务：")),
+    "第一轮不应该调用总管家 Agent"
+  );
 
   // 主任务第一轮跑完后，A、B 互不依赖，应该同时派出去，而不是 A 跑完才派 B。
   const planned = () => listSubtasks(task.id).filter((s) => s.parentSubtaskId);
@@ -177,7 +194,7 @@ test("a task with autoAdvancePlan=true runs independent subtasks at the same tim
   assert.ok(agentMessages.some((content) => content.startsWith("【子任务 A · Mock Agent】")));
   assert.ok(agentMessages.some((content) => content.startsWith("【子任务 B · Mock Agent】")));
 
-  await waitFor(() => (taskManager.getTask(task.id)?.status === "review" ? true : null), { timeoutMs: 10_000, description: "task ends in review" });
+  await waitFor(() => (["review", "done"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null), { timeoutMs: 10_000, description: "task ends in review" });
   assert.equal(planned().length, 3);
 });
 
@@ -332,5 +349,5 @@ test("a subtask that depends on another one receives that subtask's last reply i
     .find((message) => message.startsWith("收到任务：只定方案"));
   assert.ok(first && !first.includes("这一步依赖前面的子任务"));
 
-  await waitFor(() => (taskManager.getTask(task.id)?.status === "review" ? true : null), { timeoutMs: 15_000, description: "task finishes" });
+  await waitFor(() => (["review", "done"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null), { timeoutMs: 15_000, description: "task finishes" });
 });

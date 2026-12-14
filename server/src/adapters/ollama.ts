@@ -1,18 +1,21 @@
 import { config } from "../config.ts";
-import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
 import { dropOllamaImages, IMAGES_DROPPED_NOTICE, readChatImages, withImageFallback } from "./chatImages.ts";
 import type { OllamaChatMessage } from "./chatImages.ts";
+import { askWithImages, type ChatImage } from "./chatImages.ts";
+import { ApiConversationStore, apiSystemPrompt, ollamaCodec } from "./apiConversation.ts";
+import { openToolSet, runToolLoop, toolsPrompt, usedToolsNote, type ModelTurn, type OpenAiToolDef, type ToolCall, type ToolHost } from "./toolLoop.ts";
 
 // Ollama adapter：直连本机 Ollama（`ollama serve`，默认 127.0.0.1:11434）的原生 API
 // （不是 OpenAI 兼容层）。/api/tags 拿真实已安装的模型列表用于下拉框，/api/chat 走
-// stream:true 的 NDJSON 流式响应。和 Hermes 一样，它是纯对话模型，没有文件读写/执行能力。
+// stream:true 的 NDJSON 流式响应。模型本身只会对话；勾了 MCP 时 Xgent 把工具交给它、替它调用（见 toolLoop.ts）。
 
 type ChatMessage = OllamaChatMessage;
 
-const conversations = new Map<string, ChatMessage[]>();
+const conversations = new ApiConversationStore<ChatMessage>(ollamaCodec);
 const runningOllamaRequests = new Map<string, AbortController>();
 
 function keepAliveValue(): string | number | undefined {
@@ -33,15 +36,48 @@ async function fetchModels(): Promise<ModelOption[]> {
   }
 }
 
-async function streamChat(ctx: TaskRuntimeContext, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<string> {
+type OllamaLoopMessage =
+  | ChatMessage
+  | { role: "assistant"; content: string; tool_calls: Array<{ function: { name: string; arguments: Record<string, unknown> } }> }
+  | { role: "tool"; content: string; tool_name: string };
+
+function parseArgs(text: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(text || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+const ollamaLoopMessages = {
+  assistantMessage(turn: ModelTurn): OllamaLoopMessage {
+    return { role: "assistant", content: turn.content, tool_calls: turn.toolCalls.map((call) => ({ function: { name: call.name, arguments: parseArgs(call.arguments) } })) };
+  },
+  toolMessage(call: ToolCall, text: string): OllamaLoopMessage {
+    return { role: "tool", content: text, tool_name: call.name };
+  },
+  userNote(text: string): OllamaLoopMessage {
+    return { role: "user", content: text };
+  },
+};
+
+/** 流式请求一次 /api/chat（NDJSON）；带工具时把 tools 一起发，工具调用从 message.tool_calls 里取。 */
+async function streamChat(
+  host: Pick<ToolHost, "terminal">,
+  model: string,
+  messages: OllamaLoopMessage[],
+  tools: OpenAiToolDef[] | undefined,
+  signal: AbortSignal
+): Promise<ModelTurn> {
   const url = `${config.ollama.baseUrl.replace(/\/$/, "")}/api/chat`;
   const keepAlive = keepAliveValue();
-  ctx.terminal(`$ POST ${url} (model=${model}, stream=true${keepAlive !== undefined ? `, keep_alive=${keepAlive}` : ""})\n`);
+  host.terminal(`$ POST ${url} (model=${model}, stream=true${keepAlive !== undefined ? `, keep_alive=${keepAlive}` : ""}${tools?.length ? `, tools=${tools.length}` : ""})\n`);
 
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model, messages, stream: true, ...(keepAlive !== undefined ? { keep_alive: keepAlive } : {}) }),
+    body: JSON.stringify({ model, messages, stream: true, ...(tools?.length ? { tools } : {}), ...(keepAlive !== undefined ? { keep_alive: keepAlive } : {}) }),
     signal,
   });
 
@@ -53,8 +89,10 @@ async function streamChat(ctx: TaskRuntimeContext, model: string, messages: Chat
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let full = "";
-
+  let content = "";
+  let reasoning = "";
+  let phase: "none" | "thinking" | "answer" = "none";
+  const toolCalls: ToolCall[] = [];
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -64,25 +102,45 @@ async function streamChat(ctx: TaskRuntimeContext, model: string, messages: Chat
       const line = buffer.slice(0, idx).trim();
       buffer = buffer.slice(idx + 1);
       if (!line) continue;
+      let json: any;
       try {
-        const json = JSON.parse(line);
-        const delta: string | undefined = json?.message?.content;
-        if (delta) {
-          full += delta;
-          ctx.terminal(delta);
-        }
-        if (json?.error) throw new Error(json.error);
-      } catch (err) {
-        if (err instanceof SyntaxError) continue; // 分片不完整的一行，忽略
-        throw err;
+        json = JSON.parse(line);
+      } catch {
+        continue; // 分片不完整的一行，忽略
+      }
+      if (json?.error) throw new Error(json.error);
+      const thinking: string | undefined = json?.message?.thinking;
+      if (thinking) {
+        if (phase !== "thinking") host.terminal("\n【思考】\n");
+        phase = "thinking";
+        reasoning += thinking;
+        host.terminal(thinking);
+      }
+      const delta: string | undefined = json?.message?.content;
+      if (delta) {
+        if (phase === "thinking") host.terminal("\n\n【回答】\n");
+        phase = "answer";
+        content += delta;
+        host.terminal(delta);
+      }
+      for (const call of json?.message?.tool_calls ?? []) {
+        const name = call?.function?.name;
+        if (typeof name !== "string" || !name) continue;
+        const args = call.function.arguments;
+        toolCalls.push({ id: `call_${toolCalls.length}`, name, arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}) });
       }
     }
   }
-  return full;
+  return { content, reasoning, toolCalls };
 }
 
 /** 一次性问答用：不走流式、不写 ctx.terminal，直接拿完整回复文本。查不到/失败返回 null。 */
-async function askOnce(prompt: string, requestedModel?: string | null): Promise<string | null> {
+/** 用户消息：图片放在 images 里（纯 base64）。 */
+function userMessage(prompt: string, images: ChatImage[]): ChatMessage {
+  return { role: "user", content: prompt, ...(images.length ? { images: images.map((image) => image.base64) } : {}) };
+}
+
+async function askOnce(prompt: string, images: ChatImage[], requestedModel?: string | null): Promise<string | null> {
   const model = requestedModel || config.ollama.defaultModel;
   if (!model) throw new Error("Ollama 没有指定模型：请选一个已安装的模型，或设置 OLLAMA_MODEL");
   let res: Response;
@@ -90,7 +148,7 @@ async function askOnce(prompt: string, requestedModel?: string | null): Promise<
     res = await fetch(`${config.ollama.baseUrl.replace(/\/$/, "")}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], stream: false }),
+      body: JSON.stringify({ model, messages: [userMessage(prompt, images)], stream: false }),
     });
   } catch (err) {
     throw networkAskError("Ollama", err);
@@ -101,7 +159,30 @@ async function askOnce(prompt: string, requestedModel?: string | null): Promise<
   return typeof text === "string" && text.trim() ? text : null;
 }
 
-async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
+/** 聊天里带 MCP 的一次性问答：工具直接调用，回答末尾附一行用了哪些工具。 */
+async function askWithTools(prompt: string, images: ChatImage[], mcpServers: McpServerSpec[], requestedModel?: string | null): Promise<string | null> {
+  const model = requestedModel || config.ollama.defaultModel;
+  if (!model) throw new Error("Ollama 没有指定模型：请选一个已安装的模型，或设置 OLLAMA_MODEL");
+  const host: ToolHost = { log: (message) => console.warn(`[聊天工具] ${message}`), terminal: () => {} };
+  const toolSet = await openToolSet(host, mcpServers);
+  const signal = AbortSignal.timeout(10 * 60_000);
+  try {
+    const system = toolsPrompt(toolSet);
+    const { turn, used } = await runToolLoop<OllamaLoopMessage>({
+      host,
+      messages: [...(system ? [{ role: "system" as const, content: system }] : []), userMessage(prompt, images)],
+      toolSet,
+      signal,
+      send: (messages, defs) => streamChat(host, model, messages, defs, signal),
+      ...ollamaLoopMessages,
+    });
+    return turn.content.trim() ? `${turn.content}${usedToolsNote(used)}` : null;
+  } finally {
+    toolSet.close();
+  }
+}
+
+async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolean): Promise<void> {
   const model = ctx.model || config.ollama.defaultModel;
   if (!model) {
     ctx.agentMessage("没有指定模型：新建任务时请从下拉框选择一个已安装的 Ollama 模型，或设置 OLLAMA_MODEL 作为默认值。");
@@ -110,16 +191,19 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
   }
   const images = readChatImages(input.images, ctx.log, "Ollama");
 
-  const history = conversations.get(runtimeKeyOf(ctx)) ?? [
-    { role: "system", content: "你是通过 Xgent Hub 调用的本机 Ollama 模型，像结对编程助手一样简洁地回答问题。" },
-  ];
-  history.push({ role: "user", content: input.text, ...(images.length ? { images: images.map((image) => image.base64) } : {}) });
-
   const controller = new AbortController();
   runningOllamaRequests.set(runtimeKeyOf(ctx), controller);
   ctx.setStatus("running");
+  const toolSet = await openToolSet(ctx, ctx.mcpServers);
   try {
-    const { result: reply, dropped } = await withImageFallback(
+    const tools = toolsPrompt(toolSet, ctx.workspacePath);
+    const { messages: history, commit } = conversations.prepare(
+      ctx,
+      [apiSystemPrompt("你是通过 Xgent Hub 调用的本机 Ollama 模型，像结对编程助手一样简洁地回答问题。", ctx), tools].filter(Boolean).join("\n\n"),
+      { role: "user", content: input.text, ...(images.length ? { images: images.map((image) => image.base64) } : {}) },
+      { fresh }
+    );
+    const { result, dropped } = await withImageFallback(
       {
         countImages: () => history.reduce((sum, message) => sum + (message.images?.length ?? 0), 0),
         dropImages: () => dropOllamaImages(history),
@@ -127,11 +211,19 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
         log: ctx.log,
         label: "Ollama",
       },
-      () => streamChat(ctx, model, history, controller.signal)
+      () =>
+        runToolLoop<OllamaLoopMessage>({
+          host: ctx,
+          messages: [...history],
+          toolSet,
+          signal: controller.signal,
+          send: (messages, defs) => streamChat(ctx, model, messages, defs, controller.signal),
+          ...ollamaLoopMessages,
+        })
     );
-    history.push({ role: "assistant", content: reply });
-    conversations.set(runtimeKeyOf(ctx), history);
-    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
+    const reply = result.turn.content;
+    commit(reply);
+    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}${usedToolsNote(result.used)}`);
     ctx.setStatus("review");
   } catch (err) {
     // stop() 已经把状态设成 stopped 了，这里不要再改回 failed 盖过去。
@@ -143,6 +235,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
     );
     ctx.setStatus("failed");
   } finally {
+    toolSet.close();
     if (runningOllamaRequests.get(runtimeKeyOf(ctx)) === controller) runningOllamaRequests.delete(runtimeKeyOf(ctx));
   }
 }
@@ -151,6 +244,8 @@ export class OllamaAdapter implements AgentAdapter {
   readonly kind = "ollama" as const;
   readonly name = "Ollama";
   readonly description = "直连本机 Ollama，用你已安装的本地模型对话";
+  /** 模型自己不会连 MCP，Xgent 替它连、替它调用（见 toolLoop.ts）。 */
+  readonly supportsMcp = true;
 
   isConfigured() {
     return Boolean(config.ollama.baseUrl);
@@ -171,15 +266,17 @@ export class OllamaAdapter implements AgentAdapter {
 
   async run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
     ctx.setSessionKey(`ollama-${runtimeKeyOf(ctx)}`);
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, true);
   }
 
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, false);
   }
 
-  async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {
-    return askOnce(prompt, options?.model);
+  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[]; images?: string[] }): Promise<string | null> {
+    return askWithImages(options?.images, "Ollama", (images) =>
+      options?.mcpServers?.length ? askWithTools(prompt, images, options.mcpServers, options.model) : askOnce(prompt, images, options?.model)
+    );
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

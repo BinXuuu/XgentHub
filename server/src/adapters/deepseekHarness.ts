@@ -1,3 +1,4 @@
+import { deepSeekQuota } from "./providerQuota.ts";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -5,6 +6,7 @@ import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { cliAvailable, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
+import { askWorkDir } from "./askWorkDir.ts";
 import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, ModelOption, PermissionMode } from "../types.ts";
@@ -324,11 +326,15 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
   }
 
   account(): AgentAccountInfo {
-    return readCliAccountInfo("deepseek-harness", {
+    const account = readCliAccountInfo("deepseek-harness", {
       id: this.accountOptions?.id ?? "deepseek-harness",
       name: this.accountOptions?.name ?? "默认账号",
       home: this.accountOptions?.home ?? null,
     });
+    if (config.deepseekHarness.provider === "api-key") {
+      return { ...account, loggedIn: Boolean(process.env.DEEPSEEK_API_KEY), authMode: process.env.DEEPSEEK_API_KEY ? "apikey" : null };
+    }
+    return account;
   }
   readonly description = "通过 DeepSeek Harness（dsh）的 headless 模式驱动任务，默认用桌面版登录的 DeepSeek 账号";
   readonly enforcesPlanMode = true as const;
@@ -341,6 +347,14 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
     return config.deepseekHarness.bin
       ? `使用 DSH_BIN="${config.deepseekHarness.bin}"`
       : `使用桌面版自带的 dsh（${config.deepseekHarness.desktopDir}），需要先在 DeepSeek Harness 桌面版登录 DeepSeek 账号`;
+  }
+
+  private usageAuth: boolean | null = null;
+  usageAuthenticated() { return this.usageAuth; }
+  async getUsageSummary(options?: { refresh?: boolean }) {
+    const result = await deepSeekQuota(this.account().home, config.deepseekHarness.provider === "api-key" ? (process.env.DEEPSEEK_API_KEY || "") : null, options?.refresh);
+    this.usageAuth = result.authenticated;
+    return result.text;
   }
 
   async discoverWorkspaces() {
@@ -377,7 +391,7 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
     const launch = resolveDshLaunch();
     if (!launch) throw new Error("找不到 DeepSeek Harness，请先安装桌面版并登录 DeepSeek 账号");
     const model = options?.model || config.deepseekHarness.defaultModel || MODELS[0].id;
-    const child = spawnDsh(launch, headlessArgs(writePatchFile(model, this.accountOptions?.id ?? null), null), process.cwd(), "read-only", this.accountOptions?.home ?? null);
+    const child = spawnDsh(launch, headlessArgs(writePatchFile(model, this.accountOptions?.id ?? null), null), askWorkDir(), "read-only", this.accountOptions?.home ?? null);
     child.stdin?.end(prompt);
     const messages: string[] = [];
     const handler = createDshEventHandler({

@@ -5,6 +5,7 @@ import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { cliAvailable, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
+import { askWorkDir } from "./askWorkDir.ts";
 import { workspaceRelative } from "./workspacePath.ts";
 import { cleanupTempMcpConfigFile, writeTempMcpConfigFile } from "./mcpConfigFile.ts";
 import { ASK_TIMEOUT_MS } from "./askErrors.ts";
@@ -146,8 +147,9 @@ function translateResetTime(raw: string): string {
 
 // claude CLI 的 /usage 只输出英文，这里把 "Current session/week: N% used · resets ..."
 // 转成中文，日期/时区解析失败就原样保留那一段，不影响百分比这个最关键的数字。
-function translateUsageLine(raw: string): string {
-  const m = raw.match(/^Current (session|week)(?:\s*\(([^)]*)\))?:\s*(\d+)%\s*used(?:\s*·\s*resets\s*(.+))?$/i);
+// 新版 CLI 在中间多了进度（"· 1h 21m of 5h ·"、"· day 5 of 7 ·"），中间这些段跳过。
+export function translateUsageLine(raw: string): string {
+  const m = raw.match(/^Current (session|week)(?:\s*\(([^)]*)\))?:\s*(\d+)%\s*used(?:\s*·(?!\s*resets\b)[^·]*)*(?:\s*·\s*resets\s*(.+))?$/i);
   if (!m) return raw;
   const [, scope, extra, percent, resetsRaw] = m;
   const label = scope.toLowerCase() === "session" ? "当前会话" : "本周额度";
@@ -177,6 +179,9 @@ function formatUsageSummary(text: string): string {
     .filter((line) => /^Current (session|week)/i.test(line));
   return keyLines.length ? ["Claude Code 额度", ...keyLines.map(translateUsageLine)].join("\n") : text.slice(0, 300);
 }
+
+/** 额度快照多新就不用重查（用户手动刷新不受限）。 */
+const USAGE_REFRESH_MIN_INTERVAL_MS = 5 * 60 * 1000;
 
 function readUsageSnapshot(agentId: string): ClaudeUsageSnapshot | null {
   try {
@@ -341,7 +346,7 @@ export function runAskCommand(prompt: string, model: string | null | undefined, 
         mcpConfigPath = writeTempMcpConfigFile(`ask-${Date.now()}`, mcpServers);
         args.push("--mcp-config", mcpConfigPath, "--dangerously-skip-permissions");
       }
-      child = spawnCli(cli.bin, args, { env: cli.env, preferCmdShim: cli.preferCmdShim });
+      child = spawnCli(cli.bin, args, { cwd: askWorkDir(), env: cli.env, preferCmdShim: cli.preferCmdShim });
       child.stdin?.end(promptViaStdin ? prompt : undefined);
     } catch (err) {
       cleanupTempMcpConfigFile(mcpConfigPath);
@@ -720,13 +725,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return CLAUDE_CODE_MODEL_OPTIONS;
   }
 
-  async getUsageSummary(): Promise<string | null> {
+  async getUsageSummary(options?: { refresh?: boolean }): Promise<string | null> {
     const snapshot = readUsageSnapshot(this.agentId);
-    refreshUsageSnapshotInBackground(this.agentId, this.env());
+    // 额度卡片开着时每 2 分钟来查一次，每查一次都起一个 claude 进程太勤了：快照还新鲜就直接用，用户点「刷新」才强制重查。
+    const age = snapshot ? Date.now() - Date.parse(snapshot.timestamp) : Infinity;
+    const refreshing = Boolean(options?.refresh) || !(age >= 0 && age < USAGE_REFRESH_MIN_INTERVAL_MS);
+    if (refreshing) refreshUsageSnapshotInBackground(this.agentId, this.env());
     if (!snapshot) {
       return "Claude Code 额度\n暂无本地额度快照：已在后台刷新，请稍后再点一次查询用量。";
     }
-    return `${snapshot.summary}\n快照时间：${formatSnapshotTime(snapshot.timestamp)}\n后台刷新：已触发`;
+    return `${snapshot.summary}\n快照时间：${formatSnapshotTime(snapshot.timestamp)}${refreshing ? "\n后台刷新：已触发" : ""}`;
   }
 
   async run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {

@@ -1,6 +1,6 @@
 import type { KnowledgeEntry } from "../types.ts";
 
-function formatKnowledge(entries: KnowledgeEntry[]): string | null {
+export function formatKnowledge(entries: KnowledgeEntry[]): string | null {
   const normalized = entries
     .map((entry) => ({
       ...entry,

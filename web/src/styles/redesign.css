@@ -933,6 +933,10 @@ html body {
   #root .bottom-nav .bottom-nav-theme {
     border-left: 0;
   }
+  /* 打开任务 / 对话详情后底部导航照旧收起（左上角「← 返回」），不然它盖住输入框和发送按钮 */
+  #root .app-shell.mobile-detail-open .bottom-nav {
+    display: none;
+  }
 
   /* 点按区域：苹果手机规范最小 28×28、建议 44×44 */
   #root .btn,
@@ -1071,3 +1075,313 @@ html body {
 #root .btn > svg {
   flex-shrink: 0;
 }
+
+/* 设置 → 运行：开关说明后面跟一句现在的状态 */
+#root .settings-inline-status { display: block; margin-top: 2px; font-style: normal; color: var(--rd-ink-2); }
+
+/* ---- 任务列表：已归档的展开按钮、撤销提示 ---- */
+/* 列表至少占满整栏：撤销提示贴在可见区域底部（列表长的时候也一样） */
+#root .task-list-pane { min-height: 100%; }
+#root .task-archived-toggle {
+  display: block;
+  width: calc(100% - 16px);
+  margin: 6px 8px 12px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rd-ink-3);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+#root .task-archived-toggle:hover { background: var(--rd-hover); color: var(--rd-ink-2); }
+#root .task-undo-toast {
+  position: sticky;
+  bottom: 12px;
+  margin: 0 10px 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--rd-ink);
+  color: var(--rd-panel);
+  font-size: 12.5px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+#root .task-undo-toast span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#root .task-undo-toast button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+/* ---- 排队消息：改文字、马上发 / 插话 ---- */
+/* 地方不够时（手机上又有审批卡片）排队区先缩、里面自己滚，输入框不被挤到底部导航下面 */
+#root .queue-panel { max-height: 220px; flex: 0 1 auto; min-height: 30px; overflow-y: auto; }
+/* 语音输入的提示：原来是深色主题的浅粉色，浅色主题下白底上几乎看不见 */
+#root .speech-status { background: transparent; border-top: 0; padding: 4px 16px 0; }
+#root .speech-error { color: var(--danger); }
+/* 任务头和新建任务里的下拉：点了在下面展开，不弹新窗口 */
+#root .meta-dropdown { position: relative; display: inline-flex; }
+#root .meta-dropdown-trigger { display: inline-flex; align-items: center; gap: 4px; font: inherit; cursor: pointer; }
+#root .meta-dropdown-trigger:hover { color: var(--rd-ink); }
+#root .meta-dropdown-trigger:disabled { cursor: default; opacity: 0.6; }
+#root .meta-dropdown-caret { font-size: 10px; color: var(--rd-ink-3); }
+#root .meta-dropdown-panel {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 60;
+  width: max-content; min-width: 300px; max-width: min(460px, 92vw); max-height: 70vh; overflow: auto;
+  padding: 12px; border: 1px solid var(--rd-line); border-radius: 12px;
+  background: var(--rd-raise); color: var(--rd-ink); font-size: 13px; text-align: left; white-space: normal;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+#root .meta-dropdown-panel.align-right { left: auto; right: 0; }
+#root .meta-dropdown-panel .workspace-switch-panel,
+#root .meta-dropdown-panel .agent-handoff-panel {
+  display: flex; flex-direction: column; align-items: stretch; gap: 10px;
+  margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none;
+}
+#root .meta-dropdown-panel .agent-handoff-grid { grid-template-columns: 1fr; }
+#root .meta-dropdown-panel .agent-handoff-head .btn-ghost { display: none; }
+#root .pool-check { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
+#root .pool-check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#root .pool-panel { display: flex; flex-direction: column; gap: 10px; }
+#root .pool-panel-head, #root .pool-models-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#root .pool-panel-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; max-height: 240px; overflow: auto; }
+#root .pool-panel-group { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--rd-line); }
+#root .pool-panel-group:first-child { padding-top: 0; border-top: 0; }
+#root .pool-models { display: flex; flex-direction: column; gap: 6px; }
+#root .pool-models-note, #root .pool-save-state { margin: 0; color: var(--rd-ink-3); font-size: 12px; }
+#root .pool-save-state:empty { display: none; }
+#root .pool-models-custom { display: flex; gap: 6px; }
+#root .pool-models-custom .field { flex: 1; min-width: 0; }
+#root .failover-mode-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+#root .failover-mode-fields > label:not(.pool-check) { display: grid; grid-template-columns: 9em 1fr; align-items: center; gap: 8px; }
+#root .split-pool-item { justify-content: space-between; cursor: default; }
+#root .split-pool-item .pool-check { flex: 1; }
+#root .pool-model-dropdown { padding: 1px 6px; border-radius: 6px; background: var(--rd-hover); color: var(--rd-ink-2); font-size: 11.5px; white-space: nowrap; }
+#root .pool-count { color: var(--rd-ink-3); font-size: 12px; }
+/* 管家模型：每行后面「正在用」或「现在用」 */
+#root .pool-model-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+#root .pool-model-row .pool-check { flex: 1; min-width: 0; }
+#root .pool-model-current { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--rd-selected); color: var(--rd-ink); font-size: 11.5px; }
+#root .pool-model-use { flex: none; padding: 0 6px; min-height: 0; font-size: 11.5px; color: var(--rd-ink-3); visibility: hidden; }
+#root .pool-model-row:hover .pool-model-use, #root .pool-model-use:focus-visible { visibility: visible; }
+@media (hover: none) { #root .pool-model-use { visibility: visible; } }
+/* 「管家 ▾」里手动换人收在下面，点开才有表单；「模型 ▾」里上下两块用细线隔开 */
+#root .meta-dropdown-panel .manual-switch { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rd-line); }
+#root .meta-dropdown-panel .manual-switch > summary { cursor: pointer; color: var(--rd-ink-2); font-size: 13px; }
+#root .meta-dropdown-panel .manual-switch[open] > summary { margin-bottom: 10px; }
+#root .meta-dropdown-panel .workspace-switch-panel + .pool-panel { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rd-line); }
+/* 任务头那一行原来是横向滚动条，会把下拉裁掉：改成放不下就换行 */
+#root .detail-header .meta-row { overflow: visible; flex-wrap: wrap; }
+#root .detail-header .meta-row > span.meta-dropdown { padding: 0; background: transparent; border: 0; }
+#root .detail-header .meta-dropdown-trigger {
+  min-height: 22px; padding: 2px 8px; border: 0; border-radius: 6px;
+  background: var(--rd-hover); color: var(--rd-ink-2); font-size: 12px; box-shadow: none; white-space: nowrap;
+}
+#root .detail-header .meta-dropdown-trigger:hover,
+#root .detail-header .meta-dropdown.open > .meta-dropdown-trigger { color: var(--rd-ink); background: var(--rd-selected, var(--rd-hover)); }
+/* 格子里的 span 原来一律截断，下拉本身和里面的字不能跟着截 */
+#root .split-pool-item .meta-dropdown { overflow: visible; flex: none; }
+#root .split-pool-item .meta-dropdown-panel span { overflow: visible; white-space: normal; }
+#root .split-pool-item .meta-dropdown-panel { z-index: 80; }
+#root .queue-panel h4 { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--rd-ink-3); }
+#root .queue-hint { font-weight: 400; color: var(--rd-ink-3); }
+#root .queue-notice { margin: 0 0 6px; font-size: 12px; color: var(--rd-ink-2); }
+#root .queue-item { background: var(--rd-bubble); border-color: transparent; border-radius: 8px; }
+#root .queue-item.editing { cursor: default; align-items: flex-start; }
+#root .queue-item .queue-action,
+#root .queue-item button.remove {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rd-ink-3);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+#root .queue-item .queue-action:hover,
+#root .queue-item button.remove:hover { background: var(--rd-panel); color: var(--rd-ink); }
+#root .queue-item button.remove:hover { color: var(--danger); }
+#root .queue-item .queue-send { color: var(--rd-accent); }
+#root .queue-item .queue-action:disabled { opacity: 0.5; cursor: default; }
+#root .queue-edit {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--rd-line);
+  border-radius: 6px;
+  background: var(--rd-panel);
+  color: var(--rd-ink);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ---- Diff 页：每一轮 / 没提交的 / 跟主分支比 ---- */
+#root .diff-view-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 16px 10px; }
+#root .diff-view-switch { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; background: var(--rd-bubble); }
+#root .diff-view-switch button {
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rd-ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+#root .diff-view-switch button.on { background: var(--rd-panel); color: var(--rd-ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
+:root:not([data-theme="light"]) #root .diff-view-switch button.on { background: #3a3a3a; }
+#root .diff-view-meta { color: var(--rd-ink-3); font-size: 12px; }
+
+/* ---- 设置 → 存储 ---- */
+#root .settings-storage-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+#root .settings-storage-list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--rd-line); }
+#root .settings-storage-list li:first-child { border-top: 0; }
+#root .settings-storage-list li > div { display: grid; gap: 2px; min-width: 0; }
+#root .settings-storage-list strong { font-size: 13px; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+#root .settings-storage-list span { color: var(--rd-ink-3); font-size: 12px; line-height: 1.5; }
+#root .settings-storage-list .settings-storage-size { color: var(--rd-ink-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+#root .settings-ok { font-size: 12.5px; color: var(--rd-ink-2); padding: 6px 0; }
+#root .settings-muted { font-size: 12.5px; color: var(--rd-ink-3); padding: 6px 0; }
+@media (max-width: 720px) {
+  #root .settings-storage-list li { flex-direction: column; align-items: stretch; }
+}
+
+/* ---- 选中 Agent 回复里的文字：引用按钮 ---- */
+.quote-selection-button {
+  position: fixed;
+  z-index: 1000;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--rd-ink, #1f1f1f);
+  color: var(--rd-panel, #fff);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+.quote-selection-button:hover { opacity: 0.92; }
+
+/* ---- 你发的消息里：粘贴的长文本 ---- */
+.pasted-text-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--rd-selected);
+  color: var(--rd-ink);
+  font-size: 12.5px;
+  text-decoration: none;
+}
+.pasted-text-chip span { color: var(--rd-ink-3); }
+.pasted-text-chip:hover { background: var(--rd-line-strong); }
+
+/* Task recovery actions live with the latest Agent response. */
+#root .chat-response-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+#root .chat-response-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rd-ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+#root .chat-response-action:hover:not(:disabled) { background: var(--rd-hover); color: var(--rd-ink); }
+#root .chat-response-action:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 2px; }
+#root .chat-response-action:disabled { opacity: .5; cursor: default; }
+#root .chat-response-fallback { padding: 0 16px 12px; }
+#root .chat-bubble .task-action-panel { margin: 10px 0 0; }
+
+/* Money uses a static outline: no percentage is inferred without a total. */
+#root .quota-money-outline { fill: none; stroke: var(--success); stroke-width: 7; }
+#root .quota-money-ring > strong { width: 58px; font-variant-numeric: tabular-nums; }
+#root .quota-money-ring.unlimited > strong { font-size: 28px; font-weight: 500; }
+
+/* 手机、平板没有鼠标悬停：行尾的「…」菜单（置顶、归档、改名、删除）一直显示，不然根本找不到 */
+@media (hover: none) {
+  #root .task-row-actions { opacity: 1; }
+}
+
+/* 设置页「企业微信自建应用」的表单 */
+#root .wecom-app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 14px; }
+#root .wecom-app-field { display: grid; gap: 4px; min-width: 0; }
+#root .wecom-app-field strong { font-size: 12.5px; font-weight: 600; }
+#root .wecom-app-field small { font-size: 11.5px; color: var(--rd-ink-3); line-height: 1.45; }
+#root .wecom-app-field .field { width: 100%; min-width: 0; }
+#root .wecom-app-help { font-size: 12px; line-height: 1.7; color: var(--rd-ink-2); padding: 8px 10px; border-radius: 8px; background: var(--bg-hover); overflow-wrap: anywhere; }
+#root .wecom-app-help code { font-family: var(--mono); font-size: 11.5px; }
+
+/* Task-level actions belong to the flow, leaving the view tabs uncluttered. */
+#root .flow-task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+#root .flow-task-actions > .task-action-panel { flex-basis: 100%; margin: 0; }
+.settings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start; }
+.settings-category-nav { display: grid; gap: 5px; position: sticky; top: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-panel, var(--bg)); }
+.settings-category-nav button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 12px; text-align: left; background: transparent; color: var(--text-dim); border: 1px solid transparent; border-radius: 9px; cursor: pointer; }
+.settings-category-nav button.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-color: color-mix(in srgb, var(--accent) 22%, transparent); }
+.settings-category-nav button:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.settings-category-nav span { display: grid; gap: 4px; }
+.settings-category-nav strong { font-size: 13px; }
+.settings-category-nav small { color: var(--text-faint); font-size: 11px; }
+.settings-category-content { display: grid; gap: 18px; min-width: 0; }
+.channel-center { display: grid; gap: 20px; }
+.channel-center-head { display: flex; align-items: center; gap: 13px; }
+.channel-center-head > svg { color: var(--accent); flex-shrink: 0; }
+.channel-center-head h3, .notification-channel-editor h3 { margin: 0; font-size: 16px; }
+.channel-center-head p { margin: 6px 0 0; font-size: 12px; color: var(--text-dim); line-height: 1.65; }
+.notification-channel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.notification-channel-card { display: flex; align-items: center; gap: 12px; padding: 20px 16px; border: 1px solid var(--border); border-radius: 12px; color: var(--text); background: transparent; text-align: left; cursor: pointer; min-width: 0; }
+.notification-channel-card > svg { color: var(--accent); flex-shrink: 0; }
+.notification-channel-card > span:first-of-type { display: grid; gap: 7px; flex: 1; min-width: 0; }
+.notification-channel-card strong { font-size: 14px; }
+.notification-channel-card small { font-size: 12px; line-height: 1.5; color: var(--text-faint); }
+.notification-channel-card:hover, .notification-channel-card.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.channel-card-status { font-size: 11px; color: var(--text-dim); display: flex; align-items: center; white-space: nowrap; gap: 3px; }
+.notification-channel-editor { border: 1px solid var(--border); border-radius: 12px; padding: 22px; display: grid; gap: 18px; min-width: 0; }
+.notification-channel-editor > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.channel-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
+.channel-fields label { display: grid; gap: 8px; min-width: 0; font-size: 12px; color: var(--text-dim); }
+.channel-fields input { width: 100%; min-width: 0; box-sizing: border-box; }
+.channel-qr-area { display: grid; gap: 12px; }
+.channel-qr-scroll { overflow: auto; max-width: 100%; }
+.channel-qr { display: inline-block; margin: 0; padding: 18px; color: #000; background: #fff; font: 10px/10px "Consolas", monospace; white-space: pre; letter-spacing: 0; }
+.channel-legacy { display: grid; gap: 14px; min-width: 0; }
+@media (max-width: 850px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .settings-category-nav { position: static; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .settings-category-nav button { padding: 10px 8px; gap: 7px; }
+  .settings-category-nav small { display: none; }
+  .channel-fields { grid-template-columns: minmax(0, 1fr); }
+  .notification-channel-editor { padding: 16px; }
+}
+@media (max-width: 480px) { .settings-category-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

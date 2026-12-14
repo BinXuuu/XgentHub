@@ -13,6 +13,14 @@ export async function loadAgentUsage(
 ): Promise<void> {
   const first = await api.getAgentUsage(agentId);
   handlers.onText(first.text);
+  if (/^Codex 额度/m.test(first.text ?? "")) {
+    handlers.onWaiting(true);
+    try {
+      const latest = await api.getAgentUsage(agentId, true);
+      if (handlers.isActive()) handlers.onText(latest.text);
+    } finally { handlers.onWaiting(false); }
+    return;
+  }
   if (!refreshingInBackground(first.text)) return;
   const before = snapshotTime(first.text);
   handlers.onWaiting(true);

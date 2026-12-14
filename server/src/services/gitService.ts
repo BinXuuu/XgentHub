@@ -39,8 +39,10 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 
 export function runGit(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<GitResult> {
   return new Promise((resolve) => {
-    let stdout = "";
-    let stderr = "";
+    // 先收原始字节、最后再按 UTF-8 解：一个中文字被拆在两块数据里时，逐块解会变成乱码
+    const out: Buffer[] = [];
+    const errOut: Buffer[] = [];
+    const text = (chunks: Buffer[]) => Buffer.concat(chunks).toString("utf8");
     let settled = false;
     const child = spawn("git", args, {
       cwd,
@@ -56,12 +58,12 @@ export function runGit(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_
     };
     const timer = setTimeout(() => {
       child.kill();
-      finish({ code: -1, stdout, stderr: `${stderr}\ngit ${args[0]} 超过 ${Math.round(timeoutMs / 1000)} 秒没有结束，已停止` });
+      finish({ code: -1, stdout: text(out), stderr: `${text(errOut)}\ngit ${args[0]} 超过 ${Math.round(timeoutMs / 1000)} 秒没有结束，已停止` });
     }, timeoutMs);
-    child.stdout.on("data", (chunk) => (stdout += chunk.toString("utf8")));
-    child.stderr.on("data", (chunk) => (stderr += chunk.toString("utf8")));
-    child.on("error", (err) => finish({ code: -1, stdout, stderr: (err as NodeJS.ErrnoException).code === "ENOENT" ? "这台电脑上找不到 git，请先安装 Git" : err.message }));
-    child.on("close", (code) => finish({ code: code ?? -1, stdout, stderr }));
+    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => errOut.push(chunk));
+    child.on("error", (err) => finish({ code: -1, stdout: text(out), stderr: (err as NodeJS.ErrnoException).code === "ENOENT" ? "这台电脑上找不到 git，请先安装 Git" : err.message }));
+    child.on("close", (code) => finish({ code: code ?? -1, stdout: text(out), stderr: text(errOut) }));
   });
 }
 
@@ -358,6 +360,134 @@ export async function mergeBranchInto(mainDir: string, branch: string, base: str
   const parents = (after[1] ?? "").split(" ").filter(Boolean);
   // 快进合并时新的 HEAD 只有一个父提交，而且不是原来的 HEAD 合并出来的新提交
   return { hash: after[0] ?? "", fastForward: parents.length <= 1 && before !== "" };
+}
+
+// ---- Diff 页的另外两种看法：这个文件夹里全部没提交的改动、跟主分支比 ----
+
+export interface GitDiffFile {
+  /** 相对任务文件夹、用 / 分隔。 */
+  path: string;
+  action: "created" | "modified" | "deleted";
+  diff: string;
+}
+
+export interface GitDiffResult {
+  mode: "uncommitted" | "base";
+  /** 跟谁比：没提交的是 HEAD，跟主分支比是主分支名（比如 main、origin/main） */
+  against: string;
+  files: GitDiffFile[];
+  /** 改动太多只显示了一部分 */
+  truncated: boolean;
+}
+
+const MAX_DIFF_CHARS = 2_000_000;
+const MAX_FILE_DIFF_CHARS = 200_000;
+const MAX_UNTRACKED_FILES = 200;
+const MAX_UNTRACKED_BYTES = 256 * 1024;
+
+/** 把 `git diff` 一大段输出按文件拆开。 */
+export function splitUnifiedDiff(output: string): GitDiffFile[] {
+  const files: GitDiffFile[] = [];
+  const chunks = output.split(/^(?=diff --git )/m).filter((chunk) => chunk.startsWith("diff --git "));
+  for (const chunk of chunks) {
+    const lines = chunk.split("\n");
+    const header = lines[0] ?? "";
+    const plus = lines.find((line) => line.startsWith("+++ "));
+    const minus = lines.find((line) => line.startsWith("--- "));
+    const strip = (value: string) => value.replace(/^"|"$/g, "").replace(/^[ab]\//, "");
+    let file = plus && !plus.endsWith("/dev/null") ? strip(plus.slice(4)) : minus && !minus.endsWith("/dev/null") ? strip(minus.slice(4)) : "";
+    if (!file) {
+      // 二进制、只改了权限：没有 ---/+++ 行，从第一行取（a/x b/x）
+      const match = /^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/.exec(header.trim());
+      file = match?.[2] ?? header.slice("diff --git ".length).trim();
+    }
+    const action = lines.some((line) => line.startsWith("new file mode")) ? "created" : lines.some((line) => line.startsWith("deleted file mode")) ? "deleted" : "modified";
+    const body = chunk.replace(/\n$/, "");
+    files.push({ path: file, action, diff: body.length > MAX_FILE_DIFF_CHARS ? `${body.slice(0, MAX_FILE_DIFF_CHARS)}\n…（这个文件改动太长，后面省略）` : body });
+  }
+  return files;
+}
+
+/** 新文件（还没 git add）：git diff 里看不到，自己拼成「全是新增」的 diff。 */
+function untrackedFileDiff(dir: string, relative: string): GitDiffFile {
+  const full = path.join(dir, relative);
+  let diff: string;
+  try {
+    const stat = fs.statSync(full);
+    if (stat.size > MAX_UNTRACKED_BYTES) {
+      diff = `diff --git a/${relative} b/${relative}\nnew file mode 100644\n（新文件 ${Math.round(stat.size / 1024)} KB，太大不显示内容）`;
+    } else {
+      const buffer = fs.readFileSync(full);
+      if (buffer.subarray(0, 8000).includes(0)) {
+        diff = `diff --git a/${relative} b/${relative}\nnew file mode 100644\nBinary files /dev/null and b/${relative} differ`;
+      } else {
+        const lines = buffer.toString("utf8").replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+        diff = [`diff --git a/${relative} b/${relative}`, "new file mode 100644", "--- /dev/null", `+++ b/${relative}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)].join("\n");
+      }
+    }
+  } catch {
+    diff = `diff --git a/${relative} b/${relative}\nnew file mode 100644\n（读不到这个文件）`;
+  }
+  return { path: relative, action: "created", diff };
+}
+
+async function refExists(dir: string, ref: string): Promise<boolean> {
+  return (await runGit(dir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).code === 0;
+}
+
+/**
+ * 找「主分支」：任务单独分支目录记着从哪个分支拉出来的，优先用它；
+ * 否则用远程默认分支（origin/HEAD 指向的，比如 main），本地有同名分支就用本地的；
+ * 自己就在主分支上时跟远程的比（= 还没推上去的改动）。
+ */
+export async function resolveBaseRef(dir: string, preferred?: string | null): Promise<string | null> {
+  const current = (await runGit(dir, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim();
+  if (preferred && preferred !== current && (await refExists(dir, preferred))) return preferred;
+  const originHead = await runGit(dir, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+  const remoteDefault = originHead.code === 0 ? originHead.stdout.trim() : null; // origin/main
+  const names = [remoteDefault?.replace(/^origin\//, ""), "main", "master"].filter((name, index, all): name is string => Boolean(name) && all.indexOf(name) === index);
+  for (const name of names) {
+    if (name !== current && (await refExists(dir, name))) return name;
+  }
+  for (const name of names) {
+    const remote = `origin/${name}`;
+    if (await refExists(dir, remote)) return remote;
+  }
+  return null;
+}
+
+export async function getWorkingDiff(dir: string, mode: "uncommitted" | "base", preferredBase?: string | null): Promise<GitDiffResult> {
+  if (!(await repoRoot(dir))) throw new Error("这个文件夹还不是 Git 仓库");
+  const hasHead = await refExists(dir, "HEAD");
+  let from: string;
+  let against: string;
+  if (mode === "uncommitted") {
+    // 还没提交过：跟空仓库比（git 内置的空树）
+    from = hasHead ? "HEAD" : "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    against = hasHead ? "HEAD" : "（还没有提交）";
+  } else {
+    if (!hasHead) throw new Error("这个仓库还没有提交过，没有可以比的");
+    const base = await resolveBaseRef(dir, preferredBase);
+    if (!base) throw new Error("找不到主分支（main / master 或远程默认分支），没法比");
+    const mergeBase = await runGit(dir, ["merge-base", base, "HEAD"]);
+    if (mergeBase.code !== 0) throw new Error(`现在的分支和 ${base} 没有共同的历史，没法比`);
+    from = mergeBase.stdout.trim();
+    against = base;
+  }
+  // 跟工作区（含没提交的）比；只看这个文件夹；路径相对这个文件夹；中文路径不转义；不认改名（简单清楚）
+  const result = await runGit(dir, ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--relative", from, "--", "."], 60_000);
+  if (result.code !== 0) throw gitError("读取改动", result);
+  let truncated = result.stdout.length > MAX_DIFF_CHARS;
+  const files = splitUnifiedDiff(truncated ? result.stdout.slice(0, MAX_DIFF_CHARS) : result.stdout);
+  // 还没 git add 的新文件也算没提交的改动
+  const untracked = await runGit(dir, ["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z", "--", "."]);
+  if (untracked.code === 0) {
+    const list = untracked.stdout.split("\0").filter(Boolean);
+    if (list.length > MAX_UNTRACKED_FILES) truncated = true;
+    for (const relative of list.slice(0, MAX_UNTRACKED_FILES)) files.push(untrackedFileDiff(dir, relative.replace(/\\/g, "/")));
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return { mode, against, files, truncated };
 }
 
 /** 草拟一条提交说明：任务标题 + 改了哪些文件。不调用模型，不花 token。 */

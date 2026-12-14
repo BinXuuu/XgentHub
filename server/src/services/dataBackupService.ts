@@ -20,6 +20,7 @@ const DATA_FILES = [
   "gateway-settings.json",
   "gateway-usage-ledger.json",
   "notification-preferences.json",
+  "notification-channels.json",
 ];
 
 export const DATA_BACKUP_KEEP = 14;

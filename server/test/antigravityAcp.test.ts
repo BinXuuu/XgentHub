@@ -43,6 +43,13 @@ const waitPending = (taskId: string) =>
   waitFor(() => taskManager.listApprovals(taskId).find((a) => a.status === "pending") ?? null, { timeoutMs: 15_000, description: "a pending approval" });
 const messages = (taskId: string) => taskManager.listMessages(taskId).filter((m) => m.role === "agent").map((m) => m.content).join("\n");
 
+test("verification gate with a normal end_turn is failed instead of successful", async () => {
+  const task = newTask("verification", "模拟账号验证", "full");
+  await waitDone(task.id, "failed");
+  assert.match(messages(task.id), /要求完成账号验证/);
+  assert.equal(listTaskRuns(task.id).at(-1)?.status, "failed");
+});
+
 test("permission requests read like the other agents' approvals; decisions pick agy's own option ids", () => {
   // 按当前系统拼路径：Linux / macOS 上 path.relative 认不得 C:\ 开头的路径
   const ws = path.resolve(path.sep, "work", "site");

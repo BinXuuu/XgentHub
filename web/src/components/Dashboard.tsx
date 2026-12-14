@@ -73,7 +73,7 @@ function TaskTriageCard({
 }
 
 export function Dashboard({
-  tasks,
+  tasks: allTasks,
   workspaces,
   agents,
   onSelectTask,
@@ -81,6 +81,8 @@ export function Dashboard({
   onNewTask,
   onOpenSettings,
 }: Props) {
+  // 归档的任务不算进首页的统计和最近列表
+  const tasks = allTasks.filter((t) => !t.archivedAt);
   const running = tasks.filter((t) => t.status === "running");
   const needsApproval = tasks.filter((t) => t.status === "needs_approval");
   const review = tasks.filter((t) => t.status === "review");

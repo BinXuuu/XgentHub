@@ -1,3 +1,7 @@
+import { refreshDoubaoLogin, ensureDoubaoLoginChecked } from "../adapters/doubaoCli.ts";
+import { ensureGrokLoginsChecked, refreshGrokLogin } from "../adapters/grokCli.ts";
+import { setDashboardQuotaVisible } from "../services/agentDashboardService.ts";
+import { recordAntigravityAccessProbe } from "../services/antigravityAccessService.ts";
 import type { FastifyInstance } from "fastify";
 import { requireAuth } from "../auth.ts";
 import { createCustomAdapter } from "../adapters/custom.ts";
@@ -21,7 +25,26 @@ import {
 } from "../services/agentAccountService.ts";
 
 export function registerAgentRoutes(app: FastifyInstance) {
+  app.post<{ Params: { id: string } }>("/api/agents/:id/check-connection", { preHandler: requireAuth }, async (req, reply) => {
+    const adapter = getAdapter(req.params.id);
+    if (!adapter || adapter.kind !== "antigravity" || adapter.roleInfo || !adapter.ask) return reply.code(400).send({ error: "此连接检查用于 Antigravity 主账号" });
+    const email = adapter.account?.().email ?? null;
+    let error: string | null = null;
+    try {
+      const answer = await adapter.ask("连接检查：只回复 XGENT_CONNECTION_OK。不要使用工具，不读取或修改任何文件，不执行命令。");
+      if (answer?.trim() !== "XGENT_CONNECTION_OK") error = "连接检查没有收到预期确认，未标记为验证通过。请检查 Antigravity 当前账号和平台提示。";
+    } catch (err) { error = (err as Error).message; }
+    recordAntigravityAccessProbe(email, error);
+    return { ok: !error, message: error || "连接检查通过，当前账号可以调用默认模型。", account: adapter.account?.() };
+  });
+  app.put<{ Params: { id: string }; Body: { visible?: unknown } }>("/api/agents/:id/dashboard-quota", { preHandler: requireAuth }, async (req, reply) => {
+    if (!getAdapter(req.params.id)) return reply.code(404).send({ error: "这个 Agent 不存在" });
+    if (typeof req.body?.visible !== "boolean") return reply.code(400).send({ error: "额度显示开关必须为布尔值" });
+    setDashboardQuotaVisible(req.params.id, req.body.visible);
+    return { agentId: req.params.id, showQuotaOnDashboard: req.body.visible };
+  });
   app.get("/api/agents", { preHandler: requireAuth }, async () => {
+    await Promise.all([ensureDoubaoLoginChecked(), ensureGrokLoginsChecked()]);
     return taskManager.listAgents();
   });
 
@@ -103,15 +126,21 @@ export function registerAgentRoutes(app: FastifyInstance) {
     async (req) => taskManager.listModels(req.params.id, req.query.refresh === "1")
   );
 
-  app.get<{ Params: { id: string } }>("/api/agents/:id/usage", { preHandler: requireAuth }, async (req) => {
-    const text = await taskManager.getUsageSummary(req.params.id);
-    return { text };
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>("/api/agents/:id/usage", { preHandler: requireAuth }, async (req) => {
+    // Custom adapters are rebuilt on lookup: use the same instance for the query and auth result.
+    const adapter = getAdapter(req.params.id);
+    try {
+      const text = await adapter?.getUsageSummary?.({ refresh: req.query.refresh === "1" }) ?? null;
+      return { text, authenticated: adapter?.usageAuthenticated?.() ?? null };
+    } catch { return { text: null, authenticated: null }; }
   });
 
   // 「网址 + 浏览器」式登录的进度、交验证码、取消（见 browserLogin.ts）。
   app.get<{ Params: { loginId: string } }>("/api/agent-login/:loginId", { preHandler: requireAuth }, async (req, reply) => {
     const session = getBrowserLogin(req.params.loginId);
     if (!session) return reply.code(404).send({ error: "这次登录的记录不在了（Xgent 重启过？），请重新点「登录」" });
+    if (session.status === "succeeded" && session.agentId === "doubao-cli") await refreshDoubaoLogin();
+    if (session.status === "succeeded" && session.agentId === "grok-build") await refreshGrokLogin("grok-build", true);
     // 登录好了，模型列表等跟着账号走的缓存要重新取。
     if (session.status === "succeeded" && getAdapter(session.agentId)) taskManager.invalidateOptions(session.agentId);
     return session;

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { copyText } from "../utils/clipboard";
 import type { Task, TaskStatus, Workspace } from "../api/types";
@@ -26,12 +26,14 @@ function matchesFilter(status: TaskStatus, filter: Filter): boolean {
   return status === filter;
 }
 
-type DateSection = "today" | "yesterday" | "earlier";
+type DateSection = "pinned" | "today" | "yesterday" | "earlier" | "archived";
 
 const DATE_SECTION_LABELS: Record<DateSection, string> = {
+  pinned: "置顶",
   today: "今天",
   yesterday: "昨天",
   earlier: "更早",
+  archived: "已归档",
 };
 
 const AGENT_LABELS: Partial<Record<Task["agentKind"], string>> = {
@@ -44,7 +46,9 @@ const AGENT_LABELS: Partial<Record<Task["agentKind"], string>> = {
   "ark-cli": "Ark CLI",
   hermes: "Hermes",
   ollama: "Ollama",
+  strata: "Strata",
   tokenezgo: "Tokenezgo",
+  "doubao-cli": "豆包 CLI",
   doubao: "Doubao",
   mock: "Mock",
   "custom-api": "Custom API",
@@ -71,6 +75,13 @@ function getDateSection(iso: string): DateSection {
   if (isSameDay(date, today)) return "today";
   if (isSameDay(date, yesterday)) return "yesterday";
   return "earlier";
+}
+
+/** 任务在列表里归到哪一段：置顶的在最上面，归档的在最下面（默认收起），其余按最近活动的日子分。 */
+function taskSection(task: Task): DateSection {
+  if (task.archivedAt) return "archived";
+  if (task.pinnedAt) return "pinned";
+  return getDateSection(task.updatedAt);
 }
 
 function formatTaskTime(iso: string): string {
@@ -110,6 +121,14 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
   const titleInputRef = useRef<HTMLInputElement>(null);
   const skipBlurSaveRef = useRef(false);
   const busyTaskRef = useRef<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  // 归档、取消置顶后底部弹 5 秒「撤销」
+  const [undo, setUndo] = useState<{ taskId: string; text: string; revert: { pinned?: boolean; archived?: boolean } } | null>(null);
+  useEffect(() => {
+    if (!undo) return;
+    const timer = window.setTimeout(() => setUndo(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [undo]);
   const workspaceName = (id: string) => workspaces.find((w) => w.id === id)?.name ?? "未知工作区";
   const normalizedKeyword = keyword.trim().toLocaleLowerCase();
   const searchRevision = `${tasks.length}:${tasks[0]?.updatedAt ?? ""}`;
@@ -125,27 +144,57 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
       return matchesWorkspace && (!normalizedKeyword || searchText.includes(normalizedKeyword) || contentHits.has(task.id));
     });
   }, [contentHits, normalizedKeyword, tasks, workspaceFilter, workspaces]);
+  const archivedCount = baseFiltered.filter((task) => task.archivedAt).length;
+  // 归档的平时不算进各个筛选的数字；在找东西时照样能搜出来（显示在「已归档」那一段）
+  const activeTasks = baseFiltered.filter((task) => !task.archivedAt);
   const counts: Record<Filter, number> = {
-    all: baseFiltered.length,
+    all: activeTasks.length,
     running: 0,
     needs_approval: 0,
     review: 0,
     done: 0,
     failed: 0,
   };
-  for (const t of baseFiltered) {
+  for (const t of activeTasks) {
     if (t.status === "failed" || t.status === "stopped") counts.failed++;
     else if (t.status in counts) (counts as any)[t.status]++;
   }
 
-  const filtered = baseFiltered.filter((t) => matchesFilter(t.status, filter));
+  const filtered = baseFiltered.filter((t) => matchesFilter(t.status, filter) && (!t.archivedAt || showArchived || Boolean(normalizedKeyword)));
   const sections = (Object.keys(DATE_SECTION_LABELS) as DateSection[])
     .map((section) => ({
       section,
       label: DATE_SECTION_LABELS[section],
-      tasks: filtered.filter((task) => getDateSection(task.updatedAt) === section),
+      tasks: filtered
+        .filter((task) => taskSection(task) === section)
+        .sort((a, b) => (section === "pinned" ? (b.pinnedAt ?? "").localeCompare(a.pinnedAt ?? "") : 0)),
     }))
     .filter((section) => section.tasks.length > 0);
+
+  async function setFlags(task: Task, flags: { pinned?: boolean; archived?: boolean }, undoText?: string) {
+    closeMenu();
+    setRowMessage(null);
+    try {
+      await api.setTaskFlags(task.id, flags);
+      onTaskChanged();
+      // 撤销：恢复成改之前的样子（归档会顺带取消置顶，撤销时置顶也要回来）
+      if (undoText) setUndo({ taskId: task.id, text: undoText, revert: { archived: Boolean(task.archivedAt), pinned: Boolean(task.pinnedAt) } });
+    } catch (err) {
+      setRowMessage({ id: task.id, text: err instanceof ApiError ? err.message : "没有改成功" });
+    }
+  }
+
+  async function undoLast() {
+    if (!undo) return;
+    const current = undo;
+    setUndo(null);
+    try {
+      await api.setTaskFlags(current.taskId, current.revert);
+      onTaskChanged();
+    } catch (err) {
+      setRowMessage({ id: current.taskId, text: err instanceof ApiError ? err.message : "撤销失败" });
+    }
+  }
 
   function beginRename(task: Task) {
     setEditingTaskId(task.id);
@@ -233,7 +282,7 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
       <div className="task-list-head">
         <div>
           <strong>任务</strong>
-          <span>{tasks.length} 个</span>
+          <span>{tasks.filter((task) => !task.archivedAt).length} 个</span>
         </div>
         <button className="btn btn-primary btn-sm" type="button" onClick={onNewTask}>
           + 新建任务
@@ -271,7 +320,13 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
       <div className="task-list">
         {filtered.length === 0 && (
           <div className="empty-state">
-            {tasks.length === 0 ? '这里还没有任务，点击上方"新建任务"开始' : searching ? "正在查找对话内容…" : "没有匹配的任务"}
+            {tasks.length === 0
+              ? '这里还没有任务，点击上方"新建任务"开始'
+              : searching
+                ? "正在查找对话内容…"
+                : tasks.every((task) => task.archivedAt)
+                  ? "任务都归档了，点下面「已归档」查看"
+                  : "没有匹配的任务"}
           </div>
         )}
         {sections.map((group) => (
@@ -358,6 +413,19 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
                       <button type="button" onClick={() => beginRename(t)}>
                         重命名
                       </button>
+                      {!t.archivedAt && (
+                        <button type="button" onClick={() => void setFlags(t, { pinned: !t.pinnedAt }, t.pinnedAt ? `已取消置顶「${t.title}」` : undefined)}>
+                          {t.pinnedAt ? "取消置顶" : "置顶"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!t.archivedAt && (t.status === "running" || t.status === "needs_approval")}
+                        title={!t.archivedAt && (t.status === "running" || t.status === "needs_approval") ? "任务还在跑，先停下或等它做完再归档" : undefined}
+                        onClick={() => void setFlags(t, { archived: !t.archivedAt }, t.archivedAt ? undefined : `已归档「${t.title}」`)}
+                      >
+                        {t.archivedAt ? "取消归档" : "归档"}
+                      </button>
                       <button type="button" onClick={() => void copyTaskId(t)}>
                         复制 ID
                       </button>
@@ -377,7 +445,20 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
             ))}
           </div>
         ))}
+        {archivedCount > 0 && !normalizedKeyword && (
+          <button className="task-archived-toggle" type="button" aria-expanded={showArchived} onClick={() => setShowArchived((value) => !value)}>
+            {showArchived ? "收起已归档" : `已归档 (${archivedCount})`}
+          </button>
+        )}
       </div>
+      {undo && (
+        <div className="task-undo-toast" role="status">
+          <span>{undo.text}</span>
+          <button type="button" onClick={() => void undoLast()}>
+            撤销
+          </button>
+        </div>
+      )}
     </div>
   );
 }

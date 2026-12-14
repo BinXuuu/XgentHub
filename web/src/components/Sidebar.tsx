@@ -5,8 +5,12 @@ import { api } from "../api/client";
 import { confirmDialog, errorDialog } from "../utils/dialog";
 import { accountLabel, agentDisplayName } from "../utils/agentAccount";
 import { loadAgentUsage } from "../utils/agentUsage";
+import { orderAgents, orderItems } from "../utils/agentOrder";
+import { useAgentOrder } from "../hooks/useAgentOrder";
 
 const AGENT_COLORS: Record<AgentKind, string> = {
+  "grok-build": "#475569",
+  "grok-bot": "#64748b",
   mock: "#6b7280",
   openclaw: "#f59e0b",
   codex: "#4f8cff",
@@ -17,29 +21,15 @@ const AGENT_COLORS: Record<AgentKind, string> = {
   "ark-cli": "#0ea5e9",
   hermes: "#22c55e",
   ollama: "#14b8a6",
+  strata: "#8b5cf6",
   tokenezgo: "#f97316",
+  "doubao-cli": "#f43f5e",
   doubao: "#ef4444",
   "custom-api": "#38bdf8",
   "custom-cli": "#eab308",
 };
 
-const AGENT_ORDER_KEY = "xgent.sidebar.agentOrder";
 const WORKSPACE_ORDER_KEY = "xgent.sidebar.workspaceOrder";
-const DEFAULT_AGENT_ORDER = [
-  "tokenezgo",
-  "codex",
-  "claude-code",
-  "codebuddy",
-  "deepseek-harness",
-  "antigravity",
-  "ark-cli",
-  "openclaw",
-  "doubao",
-  "hermes",
-  "ollama",
-  "mock",
-];
-
 interface Props {
   hosts: Host[];
   workspaces: Workspace[];
@@ -75,16 +65,6 @@ function readStoredOrder(key: string, fallback: string[] = []): string[] {
 function writeStoredOrder(key: string, value: string[]) {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(key, JSON.stringify(value));
-}
-
-function orderItems<T extends { id: string }>(items: T[], order: string[], fallbackOrder: string[] = []): T[] {
-  const orderIndex = new Map([...fallbackOrder, ...order].map((id, index) => [id, index]));
-  return [...items].sort((a, b) => {
-    const ai = orderIndex.has(a.id) ? orderIndex.get(a.id)! : Number.MAX_SAFE_INTEGER;
-    const bi = orderIndex.has(b.id) ? orderIndex.get(b.id)! : Number.MAX_SAFE_INTEGER;
-    if (ai !== bi) return ai - bi;
-    return items.indexOf(a) - items.indexOf(b);
-  });
 }
 
 function reorderVisibleIds(previous: string[], visibleIds: string[], fromId: string, toId: string): string[] {
@@ -293,26 +273,12 @@ export function Sidebar({
   const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [agentOrder, setAgentOrder] = useState(() => readStoredOrder(AGENT_ORDER_KEY, DEFAULT_AGENT_ORDER));
+  const [agentOrder, setAgentOrder] = useAgentOrder();
   const [workspaceOrder, setWorkspaceOrder] = useState(() => readStoredOrder(WORKSPACE_ORDER_KEY));
   const [draggingAgentId, setDraggingAgentId] = useState<string | null>(null);
   const [draggingWorkspaceId, setDraggingWorkspaceId] = useState<string | null>(null);
 
-  const orderedAgents = useMemo(() => {
-    const ordered = orderItems(agents.filter((agent) => !agent.role), agentOrder, DEFAULT_AGENT_ORDER);
-    // 新加的账号还没被拖过排序时，放在同类 Agent（比如已有的 Codex）后面，而不是跑到列表最上面。
-    const fresh = ordered.filter((agent) => agent.account && !agent.account.isDefault && !agentOrder.includes(agent.id));
-    if (fresh.length === 0) return ordered;
-    const rest = ordered.filter((agent) => !fresh.includes(agent));
-    for (const account of fresh) {
-      let anchor = rest.length - 1;
-      rest.forEach((agent, index) => {
-        if (agent.kind === account.kind) anchor = index;
-      });
-      rest.splice(anchor + 1, 0, account);
-    }
-    return rest;
-  }, [agents, agentOrder]);
+  const orderedAgents = useMemo(() => orderAgents(agents, agentOrder), [agents, agentOrder]);
   const baseNames = useMemo(() => new Map(agents.map((agent) => [agent.id, agent.name])), [agents]);
   const orderedWorkspaces = useMemo(() => orderItems(workspaces, workspaceOrder), [workspaces, workspaceOrder]);
 
@@ -321,7 +287,6 @@ export function Sidebar({
     const visibleIds = orderedAgents.map((agent) => agent.id);
     const next = reorderVisibleIds(agentOrder, visibleIds, draggingAgentId, toId);
     setAgentOrder(next);
-    writeStoredOrder(AGENT_ORDER_KEY, next);
   }
 
   function moveWorkspace(toId: string) {

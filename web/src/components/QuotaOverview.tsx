@@ -1,7 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentDescriptor } from "../api/types";
 import { agentDisplayName } from "../utils/agentAccount";
+import { isQuotaAccountEligible } from "../utils/quotaAccounts";
+import { orderAgents } from "../utils/agentOrder";
+import { useAgentOrder } from "../hooks/useAgentOrder";
+import { parseQuotaBalance } from "../utils/quotaBalance";
 
 // 工作台上「账号额度」这一行：每个能查用量的 Agent 账号一张卡片，每项额度画一个圆环，显示还剩多少。
 // 数据就是左边栏「剩余用量」那段文字（服务端拼好的「xxx：剩余 N%，… 重置」），这里只解析出百分比来画。
@@ -15,18 +19,19 @@ interface Gauge {
 interface Parsed {
   gauges: Gauge[];
   balance: string | null;
+  notes: string[];
 }
 
-/** Ark CLI 的用量是原样输出的 JSON，画不了圆环，不放进来。 */
-const SKIPPED_KINDS = new Set(["ark-cli"]);
 const CACHE_MS = 2 * 60 * 1000;
-const cache = new Map<string, { text: string | null; at: number }>();
+const cache = new Map<string, { text: string | null; at: number; authenticated?: boolean | null }>();
 
 export function parseUsageGauges(text: string | null): Parsed {
   const gauges: Gauge[] = [];
   let balance: string | null = null;
+  const notes: string[] = [];
   for (const raw of (text ?? "").split(/\r?\n/)) {
     const line = raw.trim();
+    if (/^(快照时间|额度状态|额度说明|账号|关联入口)：|：待更新/.test(line)) notes.push(line);
     // 「5 小时额度：剩余 55%，2026/11/4 15:36 重置」「Gemini 模型：本周额度剩余 99%，… 重置」
     const m = line.match(/^(.+?)：(.*?)剩余\s*(\d+(?:\.\d+)?)%(?:，(.+?)\s*重置)?/);
     if (m) {
@@ -36,10 +41,10 @@ export function parseUsageGauges(text: string | null): Parsed {
       gauges.push({ label, remaining: Math.max(0, Math.min(100, Number(m[3]))), reset });
       continue;
     }
-    const money = line.match(/^余额：(.+)$/);
+    const money = line.match(/^(?:余额|点数余额|剩余点数)：(.+)$/);
     if (money) balance = money[1]!.trim();
   }
-  return { gauges, balance };
+  return { gauges, balance, notes };
 }
 
 function Ring({ gauge }: { gauge: Gauge }) {
@@ -72,37 +77,86 @@ function Ring({ gauge }: { gauge: Gauge }) {
   );
 }
 
+function BalanceRings({ balance }: { balance: string }) {
+  const values = parseQuotaBalance(balance);
+  if (!values.length) return <div className="quota-balance"><span>余额</span><strong>{balance}</strong></div>;
+  return <div className="quota-rings">
+    {values.map((item, index) => <div
+      key={`${item.label}-${index}`}
+      className={`quota-ring quota-money-ring${item.unlimited ? " unlimited" : ""}`}
+      title={`余额：${item.original}`}
+      role="img"
+      aria-label={item.unlimited ? "无限额度" : `剩余 ${item.value} ${item.label}`}
+    >
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <circle className="quota-ring-track" cx="32" cy="32" r="26" />
+        {item.positive && <circle className="quota-money-outline" cx="32" cy="32" r="26" />}
+      </svg>
+      <strong style={!item.unlimited && item.value.length > 6 ? { fontSize: 10 } : undefined}>{item.value}</strong>
+      <span>{item.label}</span>
+    </div>)}
+  </div>;
+}
+
 export function QuotaOverview({ agents, colors }: { agents: AgentDescriptor[]; colors: Record<string, string> }) {
-  const targets = agents.filter((agent) => agent.supportsUsage && agent.configured && !agent.role && !SKIPPED_KINDS.has(agent.kind));
-  const ids = targets.map((agent) => agent.id).join(",");
+  const [agentOrder] = useAgentOrder();
+  const targets = orderAgents(agents, agentOrder).filter(isQuotaAccountEligible);
+  // Reordering cards must not start another round of quota queries.
+  const ids = targets.map((agent) => agent.id).sort().join(",");
   const [texts, setTexts] = useState<Record<string, string | null | undefined>>({});
   const [loading, setLoading] = useState(false);
+  const [authStates, setAuthStates] = useState<Record<string, boolean | null | undefined>>({});
+  const pending = useRef(new Map<string, Promise<void>>());
+  const lastLiveCheck = useRef(0);
+  const codexIds = targets.filter((agent) => agent.kind === "codex").map((agent) => agent.id).sort().join(",");
 
-  async function load(force = false) {
-    if (!ids) return;
+  async function load(force = false, onlyCodex = false) {
+    const selected = onlyCodex ? codexIds : ids;
+    if (!selected) return;
+    const key = `${selected}:${force}`;
+    const existing = pending.current.get(key);
+    if (existing) return existing;
+    if (force && onlyCodex) lastLiveCheck.current = Date.now();
     setLoading(true);
-    await Promise.all(ids.split(",").map(async (id) => {
+    const work = Promise.all(selected.split(",").map(async (id) => {
       const hit = cache.get(id);
-      if (!force && hit && Date.now() - hit.at < CACHE_MS) {
+      if (!force && hit && hit.authenticated !== false && Date.now() - hit.at < CACHE_MS) {
         setTexts((current) => ({ ...current, [id]: hit.text }));
+        setAuthStates((current) => ({ ...current, [id]: hit.authenticated }));
         return;
       }
       try {
-        const { text } = await api.getAgentUsage(id);
-        cache.set(id, { text, at: Date.now() });
+        const { text, authenticated } = await api.getAgentUsage(id, force);
+        cache.set(id, { text, at: Date.now(), authenticated });
+        setAuthStates((current) => ({ ...current, [id]: authenticated }));
         setTexts((current) => ({ ...current, [id]: text }));
       } catch {
-        setTexts((current) => ({ ...current, [id]: null }));
+        setTexts((current) => ({ ...current, [id]: current[id] ?? null }));
       }
-    }));
-    setLoading(false);
+    })).then(() => {}).finally(() => {
+      pending.current.delete(key);
+      setLoading(pending.current.size > 0);
+    });
+    pending.current.set(key, work);
+    return work;
   }
-  useEffect(() => { void load(); }, [ids]);
+  useEffect(() => {
+    let active = true;
+    void load().then(() => { if (active && !document.hidden) void load(true, true); });
+    const check = () => {
+      if (!document.hidden && Date.now() - lastLiveCheck.current >= CACHE_MS) {
+        lastLiveCheck.current = Date.now();
+        void load(true);
+      }
+    };
+    const timer = window.setInterval(check, CACHE_MS);
+    document.addEventListener("visibilitychange", check);
+    return () => { active = false; clearInterval(timer); document.removeEventListener("visibilitychange", check); };
+  }, [ids, codexIds]);
 
   const cards = targets
     .map((agent) => ({ agent, text: texts[agent.id], parsed: parseUsageGauges(texts[agent.id] ?? null) }))
-    // 还在读的先占位；读完了既没有百分比也没有余额的（没登录、查不到）就不显示。
-    .filter(({ text, parsed }) => text === undefined || parsed.gauges.length > 0 || parsed.balance);
+    .filter(({ agent, text }) => authStates[agent.id] !== false && (!text || !/未登录|尚未登录|登录已失效|login_required|authentication required/i.test(text)));
   if (!targets.length || !cards.length) return null;
 
   return (
@@ -126,9 +180,17 @@ export function QuotaOverview({ agents, colors }: { agents: AgentDescriptor[]; c
               <div className="quota-rings">
                 {parsed.gauges.map((gauge) => <Ring key={gauge.label} gauge={gauge} />)}
               </div>
-            ) : (
-              <div className="quota-balance"><span>余额</span><strong>{parsed.balance}</strong></div>
-            )}
+            ) : parsed.balance ? (
+              <BalanceRings balance={parsed.balance} />
+            ) : !parsed.notes.length ? (
+              text ? <details className="quota-usage-details">
+                <summary>查看用量详情</summary>
+                <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 180, overflowY: "auto", fontSize: 12 }}>{text}</pre>
+              </details> : <div className="quota-card-empty">暂时无法读取额度，请稍后刷新</div>
+            ) : null}
+            {parsed.notes.length > 0 && <div className="muted" style={{ fontSize: 11, marginTop: 8 }}>
+              {parsed.notes.map((note) => <div key={note}>{note}</div>)}
+            </div>}
           </div>
         ))}
       </div>

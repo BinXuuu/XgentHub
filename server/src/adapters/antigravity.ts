@@ -6,6 +6,7 @@ import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { cliAvailable, killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
 import { spawnOnHiddenDesktop } from "./hiddenDesktop.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
+import { askWorkDir } from "./askWorkDir.ts";
 import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, ModelOption } from "../types.ts";
@@ -13,6 +14,7 @@ import { geminiDir, readAntigravityAccountInfo } from "../services/antigravityAc
 import { watchAgyRunLog } from "./agyRunLog.ts";
 import { ASK_TIMEOUT_MS, ASK_TIMEOUT_SEC, cliAskError } from "./askErrors.ts";
 import { dispatchViaAcp } from "./antigravityAcp.ts";
+import { verificationFailure } from "./verificationFailure.ts";
 
 const runningAntigravityProcesses = new Map<string, { child: ChildProcess; kill: (reason: string) => void }>();
 
@@ -220,13 +222,14 @@ function translateUsageLine(line: string): string {
     .map((part) => part.trim())
     .filter(Boolean);
 
-  if (columns.length >= 4) {
+  // Claude/GPT can return a percentage without a reset timestamp (three columns).
+  if (columns.length >= 3) {
     const [rawFamily, rawMetric, value, resetAt] = columns;
     const family = translateModelFamily(rawFamily);
     // 新模型的指标名会带上模型名，比如 "Gemini 4 Argon Weekly Limit"：去掉重复的模型名再翻译。
     const ownMetric = rawMetric.toLowerCase().startsWith(rawFamily.toLowerCase()) ? rawMetric.slice(rawFamily.length).trim() : rawMetric;
     const metric = translateUsageMetric(ownMetric);
-    const reset = formatResetTime(resetAt);
+    const reset = resetAt ? formatResetTime(resetAt) : null;
     return reset ? `${family}：${metric} ${value}，${reset} 重置` : `${family}：${metric} ${value}`;
   }
 
@@ -447,7 +450,12 @@ export function createStreamHandler(ctx: TaskRuntimeContext) {
       setConversationId(result.conversation_id);
       const status = String(result.status ?? "").toUpperCase();
       const response = String(result.response || streamedResponse || "").trim();
-      if (status === "SUCCESS" && !response && deniedTool) {
+      const verification = verificationFailure(response);
+      if (verification) {
+        ctx.agentMessage(verification);
+        ctx.setStatus("failed");
+        finalStatus = "failed";
+      } else if (status === "SUCCESS" && !response && deniedTool) {
         // 什么都没做成：不能标成"待复核"，否则并行 / 自动执行会当它完成了继续往下走。
         ctx.agentMessage(
           `Antigravity 没有完成这一步：它需要执行「${deniedTool}」这类操作，但无界面模式没法询问权限，被自动拒绝了。\n` +
@@ -492,6 +500,12 @@ export function createStreamHandler(ctx: TaskRuntimeContext) {
     if (stderr.trim()) ctx.terminal(stripAnsi(stderr));
     if (sawResult) return finalStatus;
     if (streamedResponse.trim() && code === 0) {
+      const verification = verificationFailure(streamedResponse);
+      if (verification) {
+        ctx.agentMessage(verification);
+        ctx.setStatus("failed");
+        return "failed";
+      }
       ctx.agentMessage(streamedResponse);
       ctx.setStatus("review");
       return "review";
@@ -753,7 +767,7 @@ export class AntigravityAdapter implements AgentAdapter {
     const model = options?.model || config.antigravity.defaultModel;
     if (model) args.push("--model", model);
     args.push("-p", prompt);
-    const result = await runAgy(args, process.cwd(), ASK_TIMEOUT_MS + 5_000);
+    const result = await runAgy(args, askWorkDir(), ASK_TIMEOUT_MS + 5_000);
     if (result.error) throw new Error(`启动 Antigravity 失败：${result.error.message}`);
     let reply: string | null = null;
     let failure: string | null = null;
@@ -770,7 +784,11 @@ export class AntigravityAdapter implements AgentAdapter {
         // 忽略非 JSON 行
       }
     }
-    if (reply?.trim()) return reply;
+    if (reply?.trim()) {
+      const verification = verificationFailure(reply);
+      if (verification) throw new Error(verification);
+      return reply;
+    }
     if (failure) throw new Error(failure);
     if (result.code !== 0) throw cliAskError("Antigravity", result.code, result.stderr || result.stdout);
     return null;

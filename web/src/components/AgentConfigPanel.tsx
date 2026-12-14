@@ -16,6 +16,7 @@ import { copyText } from "../utils/clipboard";
 import { confirmDialog } from "../utils/dialog";
 import { agentDisplayName } from "../utils/agentAccount";
 import { AccountSection } from "./AccountSection";
+import { AgentQuotaVisibility } from "./AgentQuotaVisibility";
 
 interface Props {
   agent: AgentDescriptor;
@@ -605,6 +606,8 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
             onLoginChanged={refreshDiagnostics}
           />
         )}
+
+        {!agent.role && <AgentQuotaVisibility key={agent.id} agent={agent} onAgentsChanged={onAgentsChanged} />}
 
         <section className="config-section diagnostic-section">
           <div className="config-section-head">

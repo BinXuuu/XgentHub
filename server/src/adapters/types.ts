@@ -80,6 +80,11 @@ export interface TaskRuntimeContext {
    * 同一次运行报多次会累加。流程图按运行 / 子任务显示用量。
    */
   reportUsage?(usage: unknown): void;
+  /**
+   * 这个任务之前的对话（不含这一轮刚发的消息），按时间顺序。纯对话类 Agent 的历史只在内存里，
+   * 服务重启或被挤掉后用它重建，不然接着聊时模型什么都不记得。并行子任务各开各的会话，没有这个。
+   */
+  previousMessages?(): Array<{ role: "user" | "assistant"; content: string }>;
 }
 
 /** 一轮对话的输入：文本 + 可选的图片附件（本机绝对路径）。 */
@@ -130,7 +135,9 @@ export interface AgentAdapter {
   listModels?(): Promise<ModelOption[]>;
 
   /** 该 agent 的账号/订阅剩余用量摘要（人类可读文本），不支持就不实现，返回 null 也可以。 */
-  getUsageSummary?(): Promise<string | null>;
+  getUsageSummary?(options?: { refresh?: boolean }): Promise<string | null>;
+  /** Authentication result of the latest read-only usage query; null means unknown. */
+  usageAuthenticated?(): boolean | null;
 
   /** 该 runtime 下可选的子 agent 列表（比如 OpenClaw 的 main/designer/...）。不支持就不实现。 */
   listSubAgents?(): Promise<ModelOption[]>;
@@ -141,7 +148,8 @@ export interface AgentAdapter {
    * 调用失败（启动不了、连不上、超时、报错）要抛出带原因的 Error：聊天据此把这一轮标成失败并显示原因，
    * 规划会捕获后退回本地启发式兜底。只有 Agent 确实正常结束但没说话时才返回 null。
    */
-  ask?(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null>;
+  /** images：聊天里附带的图片路径。能读文件的 Agent 按提示词里的路径自己打开；只会对话的 Agent 要把图片放进请求里。 */
+  ask?(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[]; images?: string[] }): Promise<string | null>;
 
   /** 开始一次新任务（首轮消息）。 */
   run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void>;
@@ -151,6 +159,12 @@ export interface AgentAdapter {
 
   /** 尽力停止正在运行的任务（可选）。 */
   stop?(ctx: TaskRuntimeContext): Promise<void>;
+
+  /**
+   * 插话：Agent 正在干活时，把一条消息塞进正在跑的这一轮（不打断它）。
+   * 返回 false 表示现在插不进去（这一轮刚好结束、还没开始、底层不支持），调用方会改成排队。目前只有 Codex（app-server）支持。
+   */
+  steer?(ctx: TaskRuntimeContext, input: TurnInput): Promise<boolean>;
 }
 
 /** 适配器内部按"这一次运行"记状态用的 key，见 TaskRuntimeContext.runtimeKey。 */

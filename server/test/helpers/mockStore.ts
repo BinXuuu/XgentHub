@@ -38,6 +38,7 @@ export interface MockStore {
   savedExtensions: Set<string>;
   /** 有没有 GET /library（老商店只有 /purchases）。 */
   libraryApi: boolean;
+  omitPurchaseVersions?: boolean;
   requests: string[];
   close(): Promise<void>;
 }
@@ -141,7 +142,7 @@ export async function startMockStore(options: { port?: number; skills?: MockSkil
     }
     if (isApi && api === "/purchases" && req.method === "GET") {
       if (!authed) return needAuth();
-      return json(200, { items: [...purchases].map((id) => ({ skillId: id, version: skills.get(id)?.version ?? "", purchasedAt: "2026-11-01T00:00:00Z" })) });
+      return json(200, { items: [...purchases].map((id) => ({ skillId: id, ...(store.omitPurchaseVersions ? {} : { version: skills.get(id)?.version ?? "" }), purchasedAt: "2026-11-01T00:00:00Z" })) });
     }
     const download = /^\/skills\/([^/]+)\/download$/.exec(api);
     if (isApi && download && req.method === "POST") {

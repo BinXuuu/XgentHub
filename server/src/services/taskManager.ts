@@ -1,12 +1,15 @@
+import { DEFAULT_FAILOVER_POLICY, parseFailoverPolicy, validateFailoverPolicy, classifyFailoverError, routeKey, readFailoverState, writeFailoverState, clearFailoverState, type FailoverState } from "./taskFailoverService.ts";
+import type { TaskFailoverPolicy, TaskFailoverTarget, TaskRun } from "../types.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "../config.ts";
 import { createTaskWorktree, deleteLeftoverWorktree, listLeftoverWorktrees, removeTaskWorktree, type LeftoverWorktree } from "./gitService.ts";
+import crypto from "node:crypto";
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
 import { bus } from "../eventBus.ts";
 import { getAdapter, isProtectedAgent, listAdapters, toDescriptor } from "../adapters/registry.ts";
-import { runtimeKindFromAgentKind } from "../adapters/runtimeMetadata.ts";
+import { getRuntimeProfile, runtimeKindFromAgentKind } from "../adapters/runtimeMetadata.ts";
 import { recordAudit } from "./auditService.ts";
 import {
   addRunUsage,
@@ -23,6 +26,7 @@ import { normalizeUsage } from "../adapters/tokenUsage.ts";
 import { getWorkspace, getWorkspacePrompt, listWorkspaces as listWorkspaceRecords } from "./workspaceService.ts";
 import * as queueDb from "./queueService.ts";
 import { deleteAttachmentFile } from "./attachmentService.ts";
+import { expandPastedText } from "./pastedText.ts";
 import { isAgentHidden, unhideAgent } from "./agentVisibilityService.ts";
 import { emitTaskEvent, emitTaskStatusChanged, recordDomainEvent } from "./eventService.ts";
 import {
@@ -40,6 +44,7 @@ import { createReviewDecision, listReviewDecisions as listTaskReviewDecisions } 
 import { createPlannedSubtasks, createPlannedSubtasksFromPlan, isPlanSummarySubtask, planSubtasks } from "./subtaskPlannerService.ts";
 import { resolveMcpServers } from "./mcpServerService.ts";
 import { buildLibraryContext } from "./resourceLibraryService.ts";
+import { buildSkillReadAccess } from "./skillAccessService.ts";
 import type { WorkspaceSnapshot as TurnSnapshot } from "./workspaceSnapshotService.ts";
 import {
   createSnapshot,
@@ -64,6 +69,7 @@ import type {
   AlwaysAllowRule,
   EventType,
   FileChange,
+  KnowledgeEntry,
   ModelOption,
   PermissionMode,
   QueuedMessage,
@@ -120,6 +126,7 @@ function rowToTask(row: any): Task {
     subAgentId: row.sub_agent_id ?? null,
     budgetLimitCny: typeof row.budget_limit_cny === "number" ? row.budget_limit_cny : row.budget_limit_cny == null ? null : Number(row.budget_limit_cny),
     autoAdvancePlan: Boolean(row.auto_advance_plan),
+    failoverPolicy: parseFailoverPolicy(row.failover_policy),
     splitAgentPool: parseSplitAgentPool(row.split_agent_pool),
     // plan_mode 存的是开启时刻的毫秒时间戳，0 表示关闭。
     planMode: Number(row.plan_mode) > 0,
@@ -127,6 +134,8 @@ function rowToTask(row: any): Task {
     worktreePath: row.worktree_path ?? null,
     worktreeBranch: row.worktree_branch ?? null,
     worktreeBase: row.worktree_base ?? null,
+    pinnedAt: row.pinned_at ?? null,
+    archivedAt: row.archived_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -221,28 +230,40 @@ const PLAN_MODE_INSTRUCTION = [
   "- 最后输出一份分步骤的执行计划（要改哪些文件、怎么改、怎么验证），然后停下，等用户批准后再动手。",
 ].join("\n");
 
+/**
+ * 会续接自己会话的 Agent（CLI 自己记得前文）：接着聊时，工作区长期上下文 / Skill / 工具说明没变就不再整段重发，
+ * 知识条目只补发这个会话里没发过的。每隔 CONTEXT_FULL_RESEND_EVERY 轮完整重发一次，防止 CLI 自动压缩历史后忘了约束。
+ * 设 AGENTHUB_CONTEXT_RESEND=always 可以退回每轮都整段发。DeepSeek 只有会话号是 session- 开头时才真的续接。
+ */
+const SESSION_CONTEXT_KINDS = new Set<string>(["claude-code", "codebuddy", "codex", "antigravity", "openclaw", "deepseek-harness", "mock"]);
+const CONTEXT_FULL_RESEND_EVERY = 5;
+const SAME_CONTEXT_NOTE = "（和本对话前面发过的一样：工作区长期上下文、Skill / 工具说明都没有变化，这里不再重复，请继续照它们执行。）";
+const MAX_SENT_CONTEXT_RECORDS = 500;
+
+interface SentContextRecord {
+  fingerprint: string;
+  knowledge: Set<string>;
+  turnsSinceFull: number;
+}
+
 export const PLAN_APPROVED_MESSAGE = "计划已批准，请按上面的计划开始执行。";
 
 /**
- * AI 智能拆分建任务时，总管家（任务本身的 Agent）第一轮收到的指令：只做统筹，不自己把活干了——
- * 真正的活由后面按计划派发的各个子任务去做，不然同一件事会被做两遍。
+ * AI 智能拆分建任务时，第一轮不再调用总管家 Agent（原来让它「只统筹、说几句对齐要点」，
+ * 那几句子任务收不到，白花一整轮额度，子任务还得等它跑完才开始）。现在直接在对话里记一条计划说明，
+ * 然后按计划派发子任务；拆分思路来自规划那一次调用。
  */
-function buildPlanCoordinatorBrief(userPrompt: string, plan: MultiAgentPlan, allSubtasks: Subtask[]): string {
+function buildPlanStartNote(plan: MultiAgentPlan, allSubtasks: Subtask[], coordinatorName: string): string {
   const subtasks = allSubtasks.filter((subtask) => !isPlanSummarySubtask(subtask));
+  const hasSummary = allSubtasks.some((subtask) => isPlanSummarySubtask(subtask));
   const lines = subtasks.map((subtask, index) => {
     const agentName = subtask.assignedAgentId ? getAdapter(subtask.assignedAgentId)?.name ?? subtask.assignedAgentId : "未指定";
     return `${index + 1}. ${subtask.title}（${agentName}）`;
   });
   return [
-    `这个任务已经拆成下面 ${subtasks.length} 个子任务，依赖满足的会同时派给各自的 Agent 并行去做，全部完成后再交回给你汇总：`,
+    `已拆成 ${subtasks.length} 个子任务，依赖满足的会同时派给各自的 Agent 去做${hasSummary ? `，全部完成后交给 ${coordinatorName} 汇总` : ""}：`,
     ...lines,
-    "",
-    "你是这个任务的总管家。这一轮不要自己动手做这些子任务，也不要修改文件。",
-    "只用几句话说明：你理解的整体目标，以及各子任务之间需要对齐的地方（比如风格、接口、命名、交付格式），给后面的子任务参考。",
     plan.reasoning ? `\n拆分思路：${plan.reasoning}` : null,
-    "",
-    "用户原始需求：",
-    userPrompt,
   ]
     .filter((line) => line !== null)
     .join("\n");
@@ -259,6 +280,24 @@ interface ActiveRun {
 
 function clipText(text: string, length: number): string {
   return text.length > length ? `${text.slice(0, length)}\n…（后面省略）` : text;
+}
+
+/** 建任务没写名称也没写需求时的名称：工作区名字；已经有同名任务就依次试「名字 1」「名字 2」…… */
+function uniqueTaskTitle(base: string): string {
+  const name = base.trim() || "新任务";
+  const taken = new Set((db.prepare("SELECT title FROM tasks WHERE title = ? OR title LIKE ?").all(name, `${name} %`) as { title: string }[]).map((row) => row.title));
+  if (!taken.has(name)) return name;
+  for (let index = 1; ; index += 1) if (!taken.has(`${name} ${index}`)) return `${name} ${index}`;
+}
+
+/** 长粘贴放回去的方式看 Agent 能不能自己读本机文件（能执行命令的 CLI Agent 都能）。 */
+function pasteOptions(adapter: AgentAdapter): { canReadFiles: boolean } {
+  return { canReadFiles: getRuntimeProfile(adapter.kind).canExecuteCommands };
+}
+
+/** Xgent 自己以用户身份记下的提示（派发子任务、交给汇总、重启后接着做），不是用户真的说的话。 */
+function isDispatchNotice(content: string): boolean {
+  return /^(派发子任务给 |所有子任务都完成了，交给 |（Xgent 服务刚才重启了)/.test(content.trim());
 }
 
 function clipTitle(text: string, length = 72): string {
@@ -321,6 +360,11 @@ class TaskManager {
   private subAgentCache = new Map<string, CachedOptions>();
   /** 重试 / 重做拆分任务时要附在子任务指令后面的话（恢复说明、修改要求）：按子任务 id 记着，下次派发时附上，用一次就清掉。 */
   private retryNotes = new Map<string, string>();
+  /** 会话号 → 这个会话里已经发过的背景（见 SESSION_CONTEXT_KINDS）。只在内存里：服务重启后第一轮会完整重发。 */
+  private sentContext = new Map<string, SentContextRecord>();
+  private skillReaders = new Map<string, { taskId: string; close(): void }>();
+  /** 服务重启时还在跑的拆分子任务（任务 id → 子任务 id），给「重启后自动接着做」逐个接上用。 */
+  private interruptedSubtasks = new Map<string, string[]>();
 
   // ---- listAgents / listWorkspaces：与 adapter registry / workspace store 对接 ----
   listAgents(): AgentDescriptor[] {
@@ -391,11 +435,11 @@ class TaskManager {
     this.subAgentCache.delete(agentId);
   }
 
-  async getUsageSummary(agentId: string): Promise<string | null> {
+  async getUsageSummary(agentId: string, refresh = false): Promise<string | null> {
     const adapter = getAdapter(agentId);
     if (!adapter?.getUsageSummary) return null;
     try {
-      return await adapter.getUsageSummary();
+      return await adapter.getUsageSummary({ refresh });
     } catch {
       return null;
     }
@@ -426,6 +470,35 @@ class TaskManager {
     db.prepare("UPDATE tasks SET title = ?, updated_at = ? WHERE id = ?").run(nextTitle, updatedAt, taskId);
     recordAudit({ actor, agentId: task.agentId, taskId, action: "rename_task", detail: { from: task.title, to: nextTitle } });
     bus.emit("dashboard", { kind: "task_updated", taskId, title: nextTitle, updatedAt });
+    return this.getTask(taskId)!;
+  }
+
+  /**
+   * 置顶 / 取消置顶、归档 / 取消归档。归档会顺带取消置顶；正在跑或等审批的任务不能归档。
+   * 不改 updated_at：列表按最近活动排序，点一下置顶不该让它跳到最上面以外的位置。
+   */
+  setTaskFlags(taskId: string, flags: { pinned?: boolean; archived?: boolean }, actor: string): Task {
+    const task = this.getTask(taskId);
+    if (!task) throw new Error(`未知任务: ${taskId}`);
+    let pinnedAt = task.pinnedAt;
+    let archivedAt = task.archivedAt;
+    if (flags.archived === true && !archivedAt) {
+      if (task.status === "running" || task.status === "needs_approval") throw new Error("任务还在跑，先停下或等它做完再归档");
+      archivedAt = now();
+      pinnedAt = null;
+    } else if (flags.archived === false) {
+      archivedAt = null;
+    }
+    if (flags.pinned === true && !pinnedAt) {
+      pinnedAt = now();
+      archivedAt = null;
+    } else if (flags.pinned === false) {
+      pinnedAt = null;
+    }
+    if (pinnedAt === task.pinnedAt && archivedAt === task.archivedAt) return task;
+    db.prepare("UPDATE tasks SET pinned_at = ?, archived_at = ? WHERE id = ?").run(pinnedAt, archivedAt, taskId);
+    recordAudit({ actor, agentId: task.agentId, taskId, action: "set_task_flags", detail: { pinned: Boolean(pinnedAt), archived: Boolean(archivedAt) } });
+    bus.emit("dashboard", { kind: "task_updated", taskId, pinnedAt, archivedAt });
     return this.getTask(taskId)!;
   }
 
@@ -516,7 +589,13 @@ class TaskManager {
       .join("\n");
   }
 
-  private createCtx(task: Task, runId?: string, turnText?: string, opts: { subtask?: Subtask; agentName?: string } = {}): TaskRuntimeContext {
+  private createCtx(
+    task: Task,
+    runId?: string,
+    turnText?: string,
+    /** continuing：这一轮是接着任务原来的会话聊（continueTask），背景没变时可以不重发。 */
+    opts: { subtask?: Subtask; agentName?: string; continuing?: boolean } = {}
+  ): TaskRuntimeContext {
     // 并行子任务各用各的运行标识和会话，不能共用、也不能改写主任务的会话（汇总那一轮还要接着主任务的会话聊）。
     const subtaskRun = opts.subtask ?? null;
     const taskStillExists = () => Boolean(db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task.id));
@@ -533,10 +612,24 @@ class TaskManager {
     // 所有走 buildWorkspacePrompt 的 adapter 都能自动带上。
     const turnQuery = turnText?.trim() || task.prompt;
     const resources = resolveEffectiveResources(task);
+    const skillAccess = runId && getAdapter(task.agentId)?.supportsMcp ? buildSkillReadAccess(resources.skillIds) : null;
+    if (runId && skillAccess) {
+      this.skillReaders.get(runId)?.close();
+      this.skillReaders.set(runId, { taskId: task.id, close: skillAccess.close });
+    }
     const libraryContext = buildLibraryContext(resources, turnQuery);
     if (libraryContext) workspacePrompt = [workspacePrompt, libraryContext].filter(Boolean).join("\n\n");
+    let workspaceKnowledge = selectTurnKnowledge(resources.knowledgeGroupIds, turnQuery, 5);
+    const sentContext = subtaskRun ? null : this.dedupeSessionContext(task, opts.continuing === true, workspacePrompt, workspaceKnowledge);
+    if (sentContext) {
+      workspacePrompt = sentContext.workspacePrompt;
+      workspaceKnowledge = sentContext.knowledge;
+      if (opts.continuing && task.sessionKey) this.rememberSentContext(task.sessionKey, sentContext.record);
+    }
+    // Per-turn capabilities must always be fresh without defeating background-context deduplication.
+    if (skillAccess?.prompt) workspacePrompt = [workspacePrompt, skillAccess.prompt].filter(Boolean).join("\n\n");
+    // 计划模式的要求每轮都发（不参与上面的去重）：只靠提示词约束的 Agent 每轮都得看到。
     if (task.planMode) workspacePrompt = [workspacePrompt, PLAN_MODE_INSTRUCTION].filter(Boolean).join("\n\n");
-    const workspaceKnowledge = selectTurnKnowledge(resources.knowledgeGroupIds, turnQuery, 5);
 
     const insertEvent = (type: EventType, payload: unknown) => {
       if (!taskStillExists()) return;
@@ -569,6 +662,11 @@ class TaskManager {
       insertEvent("message", { id, role, content, images, ...(questions?.length ? { questions } : {}) });
     };
 
+    if (runId && skillAccess) {
+      for (const message of skillAccess.warnings) insertEvent("log", { message });
+      if (skillAccess.server) insertEvent("log", { message: "已为工作区和角色勾选的 Skill 开启专用只读文件工具；未增加可写目录" });
+    }
+
     if (task.planMode && runId && !getAdapter(task.agentId)?.enforcesPlanMode) {
       insertEvent("log", { message: "计划模式：这个 Agent 没有原生只读机制，只能靠指令约束它这一轮不改文件，不能完全保证" });
     }
@@ -591,7 +689,7 @@ class TaskManager {
       planMode: task.planMode,
       subAgentId: task.subAgentId,
       budgetLimitCny: task.budgetLimitCny,
-      mcpServers: resolveMcpServers(resources.mcpServerIds),
+      mcpServers: [...resolveMcpServers(resources.mcpServerIds, { workspacePath: workDir }), ...(skillAccess?.server ? [skillAccess.server] : [])],
 
       log: (message: string) => insertEvent("log", { message }),
       terminal: (chunk: string) => insertEvent("terminal", { chunk }),
@@ -759,6 +857,7 @@ class TaskManager {
       },
       setStatus: (status) => this.setStatus(task.id, status, runId),
       setSessionKey: (sessionKey: string) => {
+        if (sentContext) this.rememberSentContext(sessionKey, sentContext.record);
         if (!subtaskRun) db.prepare("UPDATE tasks SET session_key = ? WHERE id = ?").run(sessionKey, task.id);
         syncRunSessionKey(task.id, sessionKey, runId);
       },
@@ -771,10 +870,75 @@ class TaskManager {
         if (!runId || !usage || !taskStillExists()) return;
         addRunUsage(runId, usage);
       },
+      // 并行子任务各开各的会话，不拿主任务的对话去重建。
+      previousMessages: subtaskRun ? undefined : () => this.previousConversation(task.id),
     };
   }
 
+  /**
+   * 会续接会话的 Agent：算出这一轮真正要发的背景。接着同一个会话、背景指纹没变、离上次完整发不到 CONTEXT_FULL_RESEND_EVERY 轮时，
+   * 长期上下文换成一句「同前」，知识条目只留这个会话里没发过的；否则整段发。不适用的 Agent 返回 null（照原样发）。
+   */
+  private dedupeSessionContext(
+    task: Task,
+    continuing: boolean,
+    workspacePrompt: string | null,
+    knowledge: KnowledgeEntry[]
+  ): { workspacePrompt: string | null; knowledge: KnowledgeEntry[]; record: SentContextRecord } | null {
+    if (process.env.AGENTHUB_CONTEXT_RESEND === "always") return null;
+    const kind = getAdapter(task.agentId)?.kind;
+    if (!kind || !SESSION_CONTEXT_KINDS.has(kind)) return null;
+    const fingerprint = crypto.createHash("sha1").update(workspacePrompt ?? "").digest("hex");
+    const keys = knowledge.map((entry) => `${entry.id}:${entry.updatedAt}`);
+    const resumes = Boolean(task.sessionKey) && (kind !== "deepseek-harness" || task.sessionKey!.startsWith("session-"));
+    const previous = continuing && resumes ? this.sentContext.get(task.sessionKey!) : undefined;
+    if (previous && previous.fingerprint === fingerprint && previous.turnsSinceFull < CONTEXT_FULL_RESEND_EVERY) {
+      return {
+        workspacePrompt: workspacePrompt ? SAME_CONTEXT_NOTE : null,
+        knowledge: knowledge.filter((_entry, index) => !previous.knowledge.has(keys[index]!)),
+        record: { fingerprint, knowledge: new Set([...previous.knowledge, ...keys]), turnsSinceFull: previous.turnsSinceFull + 1 },
+      };
+    }
+    return { workspacePrompt, knowledge, record: { fingerprint, knowledge: new Set(keys), turnsSinceFull: 0 } };
+  }
+
+  private rememberSentContext(sessionKey: string, record: SentContextRecord): void {
+    this.sentContext.delete(sessionKey);
+    this.sentContext.set(sessionKey, record);
+    while (this.sentContext.size > MAX_SENT_CONTEXT_RECORDS) {
+      const oldest = this.sentContext.keys().next().value;
+      if (oldest === undefined) break;
+      this.sentContext.delete(oldest);
+    }
+  }
+
+  /**
+   * 纯对话类 Agent 重建历史用：用户说的话和 Agent 的回复（不含 Xgent 自己代用户记的派发提示），
+   * 去掉末尾还没有回复的用户消息（就是这一轮刚发的那条）。条数、字数由 Agent 那边再截。
+   */
+  private previousConversation(taskId: string): Array<{ role: "user" | "assistant"; content: string }> {
+    const items = this.listMessages(taskId)
+      .filter((message) => (message.role === "user" && !isDispatchNotice(message.content)) || message.role === "agent")
+      .map((message) => ({ role: message.role === "user" ? ("user" as const) : ("assistant" as const), content: message.content }));
+    while (items.length && items[items.length - 1]!.role === "user") items.pop();
+    return items.slice(-60);
+  }
+
   private setStatus(taskId: string, status: TaskStatus, runId?: string, error?: string | null) {
+    if (["review", "done", "failed", "stopped"].includes(status)) {
+      for (const [id, access] of this.skillReaders) {
+        if (access.taskId === taskId && (!runId || id === runId)) { access.close(); this.skillReaders.delete(id); }
+      }
+    }
+    if (runId && (status === "review" || status === "done")) {
+      const reply = this.lastAgentReply(runId).replace(/^【[^】]+】\s*/, "").trim();
+      // Some CLIs return an end_turn/exit 0 with only a quota error. Do not
+      // accept that short provider rejection as a completed subtask.
+      if (reply.length < 1200 && /^(?:⚠️?\s*)?(?:you[’']?ve hit your|you have hit your|you exceeded your current quota|insufficient_quota|quota (?:exceeded|exhausted)|resource_exhausted|Verification Required|FAILED_PRECONDITION|PERMISSION_DENIED)/i.test(reply)) {
+        const rejection = classifyFailoverError(reply);
+        if (rejection) { status = "failed"; error = rejection.reason; }
+      }
+    }
     orchestrator.updateRunStatus({ taskId, status, runId, error });
 
     // 还有别的子任务在跑：任务整体仍是"运行中"（有在等审批的就是"待审批"），不能因为其中一个跑完就进复核；
@@ -804,6 +968,145 @@ class TaskManager {
     if (aggregate.nextRunnableSubtask) this.recordSubtaskReady(taskId, aggregate.nextRunnableSubtask, runId);
     this.recordStatusSideEffects(taskId, aggregate.status, error, aggregate.nextRunnableSubtask);
     if (aggregate.nextRunnableSubtask) this.maybeAutoAdvancePlan(taskId);
+  }
+
+  setFailoverPolicy(taskId: string, value: unknown, actor: string): Task {
+    const task = this.getTask(taskId);
+    if (!task) throw new Error("任务不存在");
+    const workspace = getWorkspace(task.workspaceId);
+    if (!workspace) throw new Error("工作区不存在");
+    const policy = validateFailoverPolicy(value, workspace);
+    db.prepare("UPDATE tasks SET failover_policy = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(policy), now(), taskId);
+    // 拆分任务只有一份名单：能分给的 Agent 就是名单里的这些（第一条需求还没拆时，改了马上按新的分）
+    const poolAgents = [...new Set(policy.targets.map((target) => target.agentId))];
+    if (task.splitAgentPool && poolAgents.length) db.prepare("UPDATE tasks SET split_agent_pool = ? WHERE id = ?").run(JSON.stringify(poolAgents), taskId);
+    recordAudit({ actor, agentId: task.agentId, taskId, action: "set_task_failover_policy", detail: policy });
+    emitTaskEvent({ taskId, type: "log", payload: { message: policy.mode === "auto" ? `已启用授权范围内自动接续：${policy.targets.length} 个组合，每步最多 ${policy.maxSwitches} 次` : "已改为失败后手动选择其他 Agent / 模型" } });
+    return this.getTask(taskId)!;
+  }
+
+  private recoverQuotaFailure(taskId: string, runId: string): void {
+    const task = this.getTask(taskId);
+    const run = listTaskRuns(taskId).find(item => item.id === runId);
+    if (!task || !run) return;
+    const subtask = run.subtaskId ? listSubtasks(taskId).find(item => item.id === run.subtaskId) : undefined;
+    // 总管家（任务主 Agent）这一轮：不是拆出来的子任务
+    if (!subtask?.parentSubtaskId) {
+      this.recoverCoordinatorFailure(task, run);
+      return;
+    }
+    if (run.status !== "failed" || subtask.status !== "failed") return;
+    const failure = classifyFailoverError(`${run.error || ""}\n${this.lastAgentReply(runId)}`);
+    if (!failure) return;
+    const state = readFailoverState(subtask.id);
+    if (state.handledRunId === runId) return;
+    this.markFailoverAttempt(state, run, subtask.model ?? null, failure);
+    writeFailoverState(subtask.id, state);
+    if (!run.error) db.prepare("UPDATE task_runs SET error = ? WHERE id = ?").run(failure.reason, runId);
+    const policy = task.failoverPolicy ?? DEFAULT_FAILOVER_POLICY;
+    const hint = `子任务「${subtask.title}」因${failure.reason}失败。可在流程中选中这一步，选择其他 Agent / 模型后重做；已完成的其他步骤会保留。`;
+    // 拆分任务的子任务用子 Agent 名单（要开自动换）；没拆分的任务里「转交」出来的那一步算总管家的，用总管家名单
+    const candidates = task.autoAdvancePlan ? (policy.mode === "auto" ? policy.targets : []) : policy.coordinatorTargets ?? [];
+    if (!candidates.length) { this.recordSystemMessage(taskId, hint); return; }
+    if (state.switches >= policy.maxSwitches) {
+      this.recordSystemMessage(taskId, `${hint} 已达到每步 ${policy.maxSwitches} 次自动切换上限，停止自动尝试。`);
+      return;
+    }
+    const { target, skipped } = this.pickFailoverTarget(task, candidates, state, run);
+    if (!target) { this.recordSystemMessage(taskId, `${hint} 授权名单中没有尚未尝试且当前可用的组合，不会调用名单之外的 Agent。${skipped.length ? `跳过原因：${skipped.slice(0, 5).join("；")}` : ""}`); return; }
+    state.switches += 1;
+    state.attempted.push(routeKey(target));
+    state.sourceRunId = runId;
+    writeFailoverState(subtask.id, state);
+    db.prepare("UPDATE subtasks SET status = 'queued', assigned_agent_id = ?, model = ?, updated_at = ? WHERE id = ?").run(target.agentId, target.model || "", now(), subtask.id);
+    const action = createRecoveryAction({ taskId, runId, kind: "retry", status: "dispatched", note: `自动接续：${failure.reason} → ${target.agentId} / ${target.model || "默认"}` });
+    recordDomainEvent({ name: "recovery.action.created", taskId, runId, payload: { actionId: action.id, kind: "retry", automatic: true, subtaskId: subtask.id, fromAgentId: run.agentId, targetAgentId: target.agentId, model: target.model, reason: failure.reason, attempt: state.switches } });
+    this.recordSystemMessage(taskId, `子任务「${subtask.title}」因${failure.reason}，已自动切换至 ${getAdapter(target.agentId)?.name ?? target.agentId} / ${target.model || "Agent 默认模型"} 接续（${state.switches}/${policy.maxSwitches}）。其它已完成步骤保留，接续成功后继续依赖步骤并汇总。`);
+    recordAudit({ actor: "system:failover", taskId, agentId: target.agentId, action: "subtask_failover", detail: { subtaskId: subtask.id, fromRunId: runId, reason: failure.reason, model: target.model } });
+    this.dispatchRunnableSubtasks(taskId, "system:failover");
+  }
+
+  /** 记下这次失败用过的 Agent / 模型 / 账号，换人时不再选它们。 */
+  private markFailoverAttempt(state: FailoverState, run: TaskRun, plannedModel: string | null, failure: { kind: string; reason: string }): void {
+    state.handledRunId = run.id;
+    state.attempted = [...new Set([...state.attempted, routeKey({ agentId: run.agentId, model: run.model }), routeKey({ agentId: run.agentId, model: plannedModel })])];
+    const sourceAdapter = getAdapter(run.agentId);
+    const sourceAccount = sourceAdapter?.account?.().id ?? sourceAdapter?.roleInfo?.baseAgentId ?? run.agentId;
+    const sourceModel = run.model ?? sourceAdapter?.roleInfo?.model ?? sourceAdapter?.defaultModel?.() ?? null;
+    state.attempted.push(JSON.stringify(["account", sourceAccount, sourceModel]));
+    if (failure.kind === "authentication" || failure.kind === "eligibility") state.attempted.push(JSON.stringify(["authentication", sourceAccount]));
+    state.reason = failure.reason;
+  }
+
+  /**
+   * 总管家这一轮因额度、限流、登录等失败：总管家自己的名单不空，就按顺序换下一个能用的，
+   * 走和手动「切换 Agent」一样的转交（会带上之前的对话），连续换的次数受「每步最多换几次」限制；成功跑完一轮就清零。
+   */
+  private recoverCoordinatorFailure(task: Task, run: TaskRun): void {
+    const primary = ensurePrimarySubtask(task);
+    if (run.status !== "failed") {
+      if (["done", "review"].includes(run.status) && readFailoverState(primary.id).switches > 0) clearFailoverState(primary.id);
+      return;
+    }
+    const failure = classifyFailoverError(`${run.error || ""}\n${this.lastAgentReply(run.id)}`);
+    if (!failure) return;
+    const policy = task.failoverPolicy ?? DEFAULT_FAILOVER_POLICY;
+    const candidates = policy.coordinatorTargets ?? [];
+    if (!candidates.length) return;
+    if (this.activeRunCount(task.id) > 0) return;
+    const state = readFailoverState(primary.id);
+    if (state.handledRunId === run.id) return;
+    this.markFailoverAttempt(state, run, task.model ?? null, failure);
+    writeFailoverState(primary.id, state);
+    const name = getAdapter(run.agentId)?.name ?? run.agentId;
+    const hint = `总管家 ${name} 因${failure.reason}没跑完这一轮。`;
+    if (state.switches >= policy.maxSwitches) {
+      this.recordSystemMessage(task.id, `${hint} 已连续自动换了 ${policy.maxSwitches} 次，停止自动尝试，可以在上方「Agent」里手动换。`);
+      return;
+    }
+    const { target, skipped } = this.pickFailoverTarget(task, candidates, state, run);
+    if (!target) {
+      this.recordSystemMessage(task.id, `${hint} 名单里没有还没试过、现在能用的 Agent / 模型，不会调用名单之外的。${skipped.length ? `跳过原因：${skipped.slice(0, 5).join("；")}` : ""}`);
+      return;
+    }
+    state.switches += 1;
+    state.attempted.push(routeKey(target));
+    state.sourceRunId = run.id;
+    writeFailoverState(primary.id, state);
+    const targetName = getAdapter(target.agentId)?.name ?? target.agentId;
+    this.recordSystemMessage(task.id, `${hint} 已自动换成 ${targetName} / ${target.model || "默认模型"} 接着做（${state.switches}/${policy.maxSwitches}）。`);
+    recordAudit({ actor: "system:failover", taskId: task.id, agentId: target.agentId, action: "coordinator_failover", detail: { fromRunId: run.id, fromAgentId: run.agentId, reason: failure.reason, model: target.model } });
+    try {
+      this.dispatchAgentHandoff(
+        task.id,
+        { agentId: target.agentId, model: target.model, prompt: `上一位 ${name} 因${failure.reason}没能做完。请接着把用户最近要求的事做完：先看工作区现状，已经做完的不要重做；不要重复执行已经成功的发送、发布、支付、提交或部署，拿不准是否执行过就先问用户。` },
+        "system:failover"
+      );
+    } catch (err) {
+      this.recordSystemMessage(task.id, `自动换成 ${targetName} 失败：${(err as Error).message}`);
+    }
+  }
+
+  /** 按名单顺序找下一个还没试过、现在能用的 Agent / 模型；同时记下每个被跳过的原因。 */
+  private pickFailoverTarget(task: Task, candidates: TaskFailoverTarget[], state: FailoverState, run: TaskRun): { target: TaskFailoverTarget | undefined; skipped: string[] } {
+    const workspace = getWorkspace(task.workspaceId);
+    const skipped: string[] = [];
+    const target = candidates.find(candidate => {
+      const skip = (reason: string) => { skipped.push(`${candidate.agentId} / ${candidate.model || "默认"}：${reason}`); return false; };
+      if (state.attempted.includes(routeKey(candidate))) return skip("本轮接续已尝试");
+      if (candidate.agentId === run.agentId && (!candidate.model || candidate.model === run.model)) return skip("与刚失败的模型相同或默认模型不确定");
+      const adapter = getAdapter(candidate.agentId);
+      if (!adapter?.isConfigured()) return skip("Agent 不存在或未配置");
+      if (workspace?.allowedAgentKinds.length && !workspace.allowedAgentKinds.includes(adapter.kind)) return skip("工作区未授权");
+      const account = adapter.account?.();
+      if (account && !account.loggedIn) return skip("账号未登录");
+      if (account?.accessIssue) return skip(account.accessIssue.code === "VALIDATION_REQUIRED" ? "账号尚未通过平台验证，请在 Agent 页面检查连接" : "账号最近连接异常，请先检查连接");
+      const accountId = account?.id ?? adapter.roleInfo?.baseAgentId ?? candidate.agentId;
+      const candidateModel = candidate.model ?? adapter.roleInfo?.model ?? adapter.defaultModel?.() ?? null;
+      if (state.attempted.includes(JSON.stringify(["account", accountId, candidateModel])) || state.attempted.includes(JSON.stringify(["authentication", accountId]))) return skip("同一账号的该模型已失败或账号验证未通过");
+      return true;
+    });
+    return { target, skipped };
   }
 
   private trackRun(taskId: string, runId: string, adapter: AgentAdapter, ctx: TaskRuntimeContext): void {
@@ -859,6 +1162,7 @@ class TaskManager {
         this.untrackRun(taskId, runId);
         // 一轮结束得晚（比如停止后 Agent 还在收尾）时任务可能已被删、服务可能正在关闭：这里出错只记日志，不能变成没人接的异常。
         try {
+          this.recoverQuotaFailure(taskId, runId);
           this.tryAdvanceQueue(taskId);
         } catch (err) {
           console.warn(`[task ${taskId}] 处理排队消息失败：${(err as Error).message}`);
@@ -889,6 +1193,21 @@ class TaskManager {
       if (MAX_PARALLEL_SUBTASKS > 0 && this.activeRunCount(taskId) >= MAX_PARALLEL_SUBTASKS) break;
       const task = this.getTask(taskId);
       if (!task) break;
+      const handover = readFailoverState(subtask.id);
+      if (handover.sourceRunId) {
+        const policy = task.failoverPolicy ?? DEFAULT_FAILOVER_POLICY;
+        const stillAuthorized = policy.mode === "auto" && handover.switches <= policy.maxSwitches
+          && policy.targets.some(target => target.agentId === subtask.assignedAgentId && (target.model || "") === (subtask.model || ""));
+        if (!stillAuthorized) {
+          db.prepare("UPDATE subtasks SET status = 'failed', updated_at = ? WHERE id = ?").run(now(), subtask.id);
+          this.recordSystemMessage(taskId, `「${subtask.title}」的自动接续授权已变更，已取消排队中的自动尝试。可手动选择 Agent / 模型重做。`);
+          if (this.activeRunCount(taskId) === 0) {
+            db.prepare("UPDATE tasks SET status = 'failed', updated_at = ? WHERE id = ?").run(now(), taskId);
+            emitTaskStatusChanged({ taskId, status: "failed", payload: { status: "failed" } });
+          }
+          continue;
+        }
+      }
       try {
         this.startSubtask(task, subtask, {}, actor);
         started += 1;
@@ -1027,6 +1346,10 @@ class TaskManager {
   private recordStatusSideEffects(taskId: string, status: TaskStatus, error?: string | null, nextRunnableSubtask?: Subtask | null): void {
     const task = this.getTask(taskId);
     if (!task) return;
+    // 通知按「任务 + 状态 + 第几轮」去重：同一轮里状态重复写不会重复通知，追问后的新一轮做完会再通知一次
+    // （第一轮保持原来的写法，旧数据和旧记录照样对得上）。
+    const rounds = listTaskRuns(taskId).length;
+    const statusKey = (value: string) => `task:${taskId}:status:${value}${rounds > 1 ? `:round${rounds}` : ""}`;
     if (status === "done" || status === "review") {
       createTaskSummaryMemory(taskId);
       createNotification({
@@ -1035,7 +1358,7 @@ class TaskManager {
         detail: nextRunnableSubtask ? `${task.title}：${nextRunnableSubtask.title}` : task.title,
         taskId,
         source: nextRunnableSubtask ? "subtask_ready_status" : "task_status",
-        sourceKey: nextRunnableSubtask ? `task:${taskId}:subtask-ready:${nextRunnableSubtask.id}` : `task:${taskId}:status:${status}`,
+        sourceKey: nextRunnableSubtask ? `task:${taskId}:subtask-ready:${nextRunnableSubtask.id}` : statusKey(status),
       });
       return;
     }
@@ -1046,7 +1369,7 @@ class TaskManager {
         detail: error ? `${task.title}：${error}` : task.title,
         taskId,
         source: "task_status",
-        sourceKey: `task:${taskId}:status:failed`,
+        sourceKey: statusKey("failed"),
       });
       return;
     }
@@ -1057,7 +1380,7 @@ class TaskManager {
         detail: task.title,
         taskId,
         source: "task_status",
-        sourceKey: `task:${taskId}:status:stopped`,
+        sourceKey: statusKey("stopped"),
       });
     }
   }
@@ -1079,6 +1402,7 @@ class TaskManager {
     autoAdvancePlan?: boolean;
     /** 先建任务、后说需求的 AI 智能拆分：第一条需求到了再拆，只分给这些 Agent / 角色。 */
     splitAgentPool?: string[];
+    failoverPolicy?: TaskFailoverPolicy;
     planMode?: boolean;
     /** 在单独的分支目录（git worktree）里干活，不碰工作区文件夹本身。 */
     useWorktree?: boolean;
@@ -1092,13 +1416,14 @@ class TaskManager {
     if (workspace.allowedAgentKinds.length > 0 && !workspace.allowedAgentKinds.includes(adapter.kind)) {
       throw new Error(`workspace "${workspace.name}" 未授权 agent "${adapter.kind}"`);
     }
+    const failoverPolicy = validateFailoverPolicy(input.failoverPolicy ?? DEFAULT_FAILOVER_POLICY, workspace);
     const missing = missingWorkspaceMessage(adapter.kind, workspace.path);
     if (missing) throw new Error(missing);
 
     const images = input.images ?? [];
     const prompt = input.prompt?.trim() ?? "";
-    const title = (input.title?.trim() || (prompt.length > 60 ? prompt.slice(0, 57) + "..." : prompt)).trim();
-    if (!title) throw new Error("任务名称为必填项");
+    // 名称空着：有需求就取需求开头；需求也没写就用工作区的名字，重名的往后加 1、2、3
+    const title = (input.title?.trim() || (prompt.length > 60 ? prompt.slice(0, 57) + "..." : prompt)).trim() || uniqueTaskTitle(workspace.name);
     // 角色：没单独指定模型就用角色的默认模型，并记下当时的底座（角色的 MCP / 工具 / Skill 在运行时叠加）。
     const role = adapter.roleInfo ?? null;
     const model = input.model?.trim() || role?.model || null;
@@ -1142,6 +1467,7 @@ class TaskManager {
       createdAt
     );
 
+    db.prepare("UPDATE tasks SET failover_policy = ? WHERE id = ?").run(JSON.stringify(failoverPolicy), id);
     const task = this.getTask(id)!;
     recordDomainEvent({
       name: "task.created",
@@ -1240,11 +1566,18 @@ class TaskManager {
     }
     const ctx = this.createCtx(task, run.id, prompt);
     const messageId = recordedMessageId ?? this.recordUserMessage(id, prompt, images);
-    // 有 AI 拆分计划时，总管家第一轮只统筹，活交给后面的子任务；对话里记的仍是用户的原话。
-    const firstTurnText =
-      input.multiAgentPlan && plannedSubtasks.length > 0 ? buildPlanCoordinatorBrief(prompt, input.multiAgentPlan, plannedSubtasks) : prompt;
+    // 有 AI 拆分计划时，第一轮不调用总管家：只拍工作区快照（撤回还能回到这条需求之前）、记一条计划说明，
+    // 这一轮直接结束，子任务随即按计划派发。活都交给子任务，最后的汇总再由总管家来做。
+    if (input.multiAgentPlan && plannedSubtasks.length > 0) {
+      const note = buildPlanStartNote(input.multiAgentPlan, plannedSubtasks, adapter.name);
+      this.launch(id, run.id, adapter, ctx, () => this.runTurn(task, ctx, run.id, messageId, async () => {
+        this.recordSystemMessage(id, note);
+        ctx.setStatus("review");
+      }), "任务执行异常");
+      return;
+    }
 
-    this.launch(id, run.id, adapter, ctx, () => this.runTurn(task, ctx, run.id, messageId, () => adapter.run(ctx, { text: firstTurnText, images })), "任务执行异常");
+    this.launch(id, run.id, adapter, ctx, () => this.runTurn(task, ctx, run.id, messageId, () => adapter.run(ctx, { text: expandPastedText(prompt, pasteOptions(adapter)), images })), "任务执行异常");
   }
 
   /** 正在为第一条需求做 AI 拆分的任务：拆分要调一次总管家 Agent，期间再来的消息先挡住。 */
@@ -1277,6 +1610,13 @@ class TaskManager {
     }
     const current = this.getTask(taskId);
     if (!current) return;
+    // 只规划出一条、而且就是交给总管家自己做的：等于不用拆，直接按用户原话做，省掉「子任务 + 汇总」两轮。
+    const single = plan?.subtasks.length === 1 ? plan.subtasks[0] : null;
+    if (single && (!single.targetAgentId || single.targetAgentId === current.agentId)) {
+      emitTaskEvent({ taskId, type: "log", payload: { message: `这条需求不用拆分，由 ${adapter.name} 直接处理` } });
+      this.beginFirstTurn(current, adapter, prompt, images, actor, undefined, false, messageId);
+      return;
+    }
     if (plan && plan.subtasks.length > 0) {
       db.prepare("UPDATE tasks SET auto_advance_plan = 1, updated_at = ? WHERE id = ?").run(now(), taskId);
       for (const warning of plan.warnings) emitTaskEvent({ taskId, type: "log", payload: { message: warning } });
@@ -1582,8 +1922,8 @@ class TaskManager {
     });
     this.setStatus(taskId, "running", run.id);
 
-    const ctx = this.createCtx(task, run.id, text);
-    this.launch(taskId, run.id, adapter, ctx, () => this.runTurn(task, ctx, run.id, messageId, () => adapter.continueTask(ctx, { text, images })), "任务执行异常");
+    const ctx = this.createCtx(task, run.id, text, { continuing: true });
+    this.launch(taskId, run.id, adapter, ctx, () => this.runTurn(task, ctx, run.id, messageId, () => adapter.continueTask(ctx, { text: expandPastedText(text, pasteOptions(adapter)), images })), "任务执行异常");
   }
 
   private resolveContinueSubtaskId(taskId: string, sourceRunId?: string | null, source?: AgentRequestSource): string | null {
@@ -1675,7 +2015,8 @@ class TaskManager {
             `请执行计划子任务：「${subtask.title}」。`,
             note ? `调度说明：${note}` : "",
             "请结合当前任务上下文，只处理这个子任务范围；完成后说明结果、产物和需要复核的点。",
-            `原始任务：${task.prompt}`,
+            `原始任务：${this.originalRequest(task)}`,
+            this.conversationContext(taskId),
           ].filter(Boolean).join("\n\n");
     // 重试时用户写的恢复说明附在原指令后面（不替换掉规划好的指令）。
     const retryNote = this.retryNotes.get(subtask.id);
@@ -1684,9 +2025,19 @@ class TaskManager {
 
 ${retryNote}` : basePrompt;
     // 依赖前面子任务的，把它们的最后回复附上：前一步的成果如果只写在回复里（没落成文件），后一步也能接着用。
-    const prompt = summary ? withRetryNote : this.withUpstreamResults(task, subtask, withRetryNote);
+    let prompt = summary ? withRetryNote : this.withUpstreamResults(task, subtask, withRetryNote);
+    const handover = readFailoverState(subtask.id);
+    if (handover.sourceRunId) {
+      const previous = listTaskRuns(taskId).find(item => item.id === handover.sourceRunId);
+      const paths = [...new Set((db.prepare("SELECT payload FROM domain_events WHERE task_id = ? AND run_id = ? AND legacy_type = 'file' LIMIT 30").all(taskId, handover.sourceRunId) as { payload: string }[]).flatMap(item => {
+        try { const file = JSON.parse(item.payload); return typeof file.path === "string" ? [file.path] : []; } catch { return []; }
+      }))];
+      prompt += `\n\n接续交接（不是从头重做整个任务）：上一执行者 ${previous?.agentId ?? "未知"} / ${previous?.model ?? "默认模型"} 因${handover.reason ?? "平台访问限制"}中断。\n先检查工作区现状，保留已经完成的工作，只完成本子任务尚未完成的部分。不要重复执行已经成功的发送、发布、支付、提交或部署；无法确认是否执行过时先询问用户。无法继承其他 Agent 的内部会话。\n上一轮已记录的文件：${paths.join("、") || "无（不代表未发生改动，请检查现场）"}\n上一轮最后回复（仅供参考）：\n${this.lastAgentReply(handover.sourceRunId).slice(-4000)}`;
+    }
     const images = input.images ?? [];
-    const model = input.model?.trim() || (agentId === task.agentId ? task.model : null);
+    const model = input.model !== undefined
+      ? input.model?.trim() || null
+      : subtask.model != null ? subtask.model.trim() || null : (agentId === task.agentId ? task.model : null);
 
     syncAgentDescriptor(toDescriptor(adapter));
     const { run, request } = orchestrator.startRun({
@@ -1750,10 +2101,13 @@ ${retryNote}` : basePrompt;
     });
     this.setStatus(taskId, "running", run.id);
 
-    // 汇总这一轮接着主任务 Agent 的会话聊（它记得自己第一轮的统筹说明）；普通子任务各开各的会话。
-    const continueMain = summary && agentId === task.agentId && Boolean(task.sessionKey);
-    const runtimeTask: Task = summary ? task : { ...task, agentId, agentKind: adapter.kind, model, subAgentId: null };
-    const ctx = this.createCtx(runtimeTask, run.id, prompt, summary ? {} : { subtask: dispatchedSubtask, agentName: adapter.name });
+    // 汇总这一轮用主任务的会话（AI 拆分的任务第一轮不调 Agent，这时还没有会话，汇总就新开一个，之后追问接着它聊）；
+    // 普通子任务各开各的会话。
+    const reuseMain = summary && agentId === task.agentId && model === task.model;
+    const continueMain = reuseMain && Boolean(task.sessionKey);
+    const runtimeTask: Task = { ...task, agentId, agentKind: adapter.kind, model,
+      subAgentId: reuseMain ? task.subAgentId : null, sessionKey: reuseMain ? task.sessionKey : null };
+    const ctx = this.createCtx(runtimeTask, run.id, prompt, reuseMain ? { continuing: continueMain } : { subtask: dispatchedSubtask, agentName: adapter.name });
     this.launch(
       taskId,
       run.id,
@@ -1806,6 +2160,43 @@ ${retryNote}` : basePrompt;
     ].join("\n\n");
   }
 
+  /** 用户最初要做的事：建任务时写的需求；建任务时没写（先建空任务再在对话里说）就用用户的第一条消息。 */
+  private originalRequest(task: Task): string {
+    if (task.prompt.trim()) return task.prompt.trim();
+    const first = this.listMessages(task.id).find((message) => message.role === "user" && !isDispatchNotice(message.content));
+    return first?.content.trim() || "（建任务时没有写需求，见下面之前的对话）";
+  }
+
+  /**
+   * 换了个 Agent 接手（转交、重做时换人、额度用完自动接续）时附上的「之前的对话」：
+   * 新 Agent 读不到别的 Agent 的内部会话，只给它一句「重试」它不知道要重试什么。
+   * 按时间顺序带上用户说过的话和 Agent 的回复（每条截短），总长有上限，超出时保留第一条需求和最近的部分。
+   */
+  private conversationContext(taskId: string, maxChars = 6000): string {
+    const lines = this.listMessages(taskId)
+      .filter((message) => (message.role === "user" && !isDispatchNotice(message.content)) || message.role === "agent")
+      .map((message) => {
+        const text = message.content.trim().replace(/\n{3,}/g, "\n\n");
+        return message.role === "user" ? `【用户】${clipText(text, 1500)}` : `【Agent 回复】${clipText(text, 800)}`;
+      });
+    if (!lines.length) return "";
+    const kept: string[] = [];
+    let used = lines[0]!.length;
+    for (let index = lines.length - 1; index > 0; index -= 1) {
+      if (used + lines[index]!.length > maxChars) {
+        kept.unshift("……（中间较早的对话省略）");
+        break;
+      }
+      used += lines[index]!.length;
+      kept.unshift(lines[index]!);
+    }
+    return [
+      "之前的对话（你是新接手的，读不到之前 Agent 的内部会话；下面按时间顺序附上用户说过的话和 Agent 的回复）：",
+      lines[0]!,
+      ...kept,
+    ].join("\n");
+  }
+
   private lastAgentReply(runId: string): string {
     const rows = db
       .prepare("SELECT payload FROM domain_events WHERE run_id = ? AND legacy_type = 'message' ORDER BY created_at DESC, rowid DESC")
@@ -1832,8 +2223,8 @@ ${retryNote}` : basePrompt;
       throw new Error("任务正在运行或等待审批，请先停止或处理审批后再转交 Agent");
     }
 
-    const prompt = input.prompt.trim();
-    if (!prompt) throw new Error("转交说明不能为空");
+    // 说明可以不写：会带上之前的对话，接手的 Agent 知道要接着做什么
+    const prompt = input.prompt?.trim() || "接着把刚才的工作做完。";
 
     const adapter = getAdapter(input.agentId);
     if (!adapter) throw new Error(`未知 agent: ${input.agentId}`);
@@ -1856,9 +2247,12 @@ ${retryNote}` : basePrompt;
     const latestRun = listTaskRuns(taskId).at(-1);
     const images = input.images ?? [];
     const model = input.model?.trim() || adapter.roleInfo?.model || null;
+    // 接手的 Agent 读不到之前的会话：转交说明前面附上之前的对话，不然只说「重试」它不知道重试什么
+    const context = this.conversationContext(taskId);
+    const agentPrompt = context ? `${context}\n\n转交说明（现在请你接着做的）：${prompt}` : prompt;
     const { run, request } = orchestrator.startRun({
       task,
-      prompt,
+      prompt: agentPrompt,
       images,
       source: "agent_handoff",
       sourceRunId: latestRun?.id ?? null,
@@ -1911,8 +2305,8 @@ ${retryNote}` : basePrompt;
     this.setStatus(taskId, "running", run.id);
 
     const runtimeTask: Task = { ...(this.getTask(taskId) ?? task), agentId, agentKind: adapter.kind, model, subAgentId: null };
-    const ctx = this.createCtx(runtimeTask, run.id, prompt);
-    this.launch(taskId, run.id, adapter, ctx, () => adapter.run(ctx, { text: prompt, images }), "Agent 转交执行异常");
+    const ctx = this.createCtx(runtimeTask, run.id, agentPrompt);
+    this.launch(taskId, run.id, adapter, ctx, () => adapter.run(ctx, { text: expandPastedText(agentPrompt, pasteOptions(adapter)), images }), "Agent 转交执行异常");
   }
 
   /** prompt：发给 Agent 的话（不传就用「请重试当前任务……」的默认说法）；note 照样记进恢复记录和通知。 */
@@ -1929,6 +2323,15 @@ ${retryNote}` : basePrompt;
       (subtask) => subtask.parentSubtaskId && ["failed", "stopped", "timed_out", "cancelled"].includes(subtask.status)
     );
     if (retryableSubtasks.length > 0) return this.retryPlannedSubtasks(task, retryableSubtasks, note, actor);
+
+    // A reviewed summary may have been reassigned. Retrying must retain that
+    // subtask's Agent/model, rather than resume the original coordinator.
+    const children = listSubtasks(taskId).filter(subtask => subtask.parentSubtaskId);
+    const latestChildRun = listTaskRuns(taskId).findLast(run => children.some(subtask => subtask.id === run.subtaskId));
+    const latestChild = children.find(subtask => subtask.id === latestChildRun?.subtaskId);
+    if (latestChild && isPlanSummarySubtask(latestChild) && ["done", "review"].includes(latestChild.status)) {
+      return this.retryPlannedSubtasks(task, [latestChild], note, actor);
+    }
 
     const plan = orchestrator.planRetry(taskId, {
       maxAttempts: 50,
@@ -1985,7 +2388,7 @@ ${retryNote}` : basePrompt;
    * 重做拆分任务里的某一步：这一步重新排队（可以换 Agent、附修改要求），依赖它的后续步骤和最后的汇总也跟着重新排队，
    * 跟它无关的步骤保留原来的结果。打开自动执行后按依赖顺序派发。
    */
-  redoSubtask(taskId: string, subtaskId: string, input: { note?: string | null; agentId?: string | null }, actor: string): TaskRecoveryAction {
+  redoSubtask(taskId: string, subtaskId: string, input: { note?: string | null; agentId?: string | null; model?: string | null }, actor: string): TaskRecoveryAction {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`未知任务: ${taskId}`);
     const planned = listSubtasks(taskId).filter((subtask) => subtask.parentSubtaskId);
@@ -2014,6 +2417,8 @@ ${retryNote}` : basePrompt;
       if (!adapter.isConfigured()) throw new Error(`${adapter.name} 还没有配置好，不能用来重做`);
     }
 
+    if (input.model != null && typeof input.model !== "string") throw new Error("模型必须为字符串");
+    const selectedModel = input.model?.trim() || "";
     const cleanNote = input.note?.trim() || null;
     const latestRun = listTaskRuns(taskId).filter((run) => run.subtaskId === target.id).at(-1) ?? null;
     const action = createRecoveryAction({ taskId, runId: latestRun?.id ?? null, kind: "retry", status: "dispatched", note: cleanNote });
@@ -2021,7 +2426,7 @@ ${retryNote}` : basePrompt;
       name: "recovery.action.created",
       taskId,
       runId: latestRun?.id ?? null,
-      payload: { actionId: action.id, kind: action.kind, status: action.status, note: action.note, redoSubtaskId: target.id, subtaskIds: [...affected] },
+      payload: { actionId: action.id, kind: action.kind, status: action.status, note: action.note, redoSubtaskId: target.id, model: input.model, subtaskIds: [...affected] },
     });
 
     const stamp = now();
@@ -2029,6 +2434,7 @@ ${retryNote}` : basePrompt;
     for (const subtask of planned) {
       if (!affected.has(subtask.id)) continue;
       reset.run(stamp, subtask.id, taskId);
+      clearFailoverState(subtask.id);
       if (subtask.id === target.id) {
         if (cleanNote) this.retryNotes.set(subtask.id, `重做这一步，修改要求：${cleanNote}`);
         else this.retryNotes.set(subtask.id, "重做这一步，请在上一轮的基础上重新完成，并说明这次改了什么。");
@@ -2039,6 +2445,11 @@ ${retryNote}` : basePrompt;
     if (agentId && agentId !== target.assignedAgentId) {
       db.prepare("UPDATE subtasks SET assigned_agent_id = ?, updated_at = ? WHERE id = ? AND task_id = ?").run(agentId, stamp, target.id, taskId);
     }
+    if (input.model !== undefined) {
+      db.prepare("UPDATE subtasks SET model = ?, updated_at = ? WHERE id = ? AND task_id = ?").run(selectedModel, stamp, target.id, taskId);
+    } else if (agentId && agentId !== target.assignedAgentId) {
+      db.prepare("UPDATE subtasks SET model = NULL WHERE id = ? AND task_id = ?").run(target.id, taskId);
+    }
     if (!task.autoAdvancePlan) db.prepare("UPDATE tasks SET auto_advance_plan = 1, updated_at = ? WHERE id = ?").run(stamp, taskId);
 
     const followers = planned.filter((subtask) => affected.has(subtask.id) && subtask.id !== target.id).map((subtask) => `「${subtask.title}」`);
@@ -2048,7 +2459,7 @@ ${retryNote}` : basePrompt;
       `重做「${target.title}」${agentName ? `（交给 ${agentName}）` : ""}${cleanNote ? `，修改要求：${cleanNote}` : ""}。${followers.length ? `依赖它的 ${followers.join("、")} 会在它完成后跟着重跑，` : ""}其它步骤保留原来的结果；已开启自动执行。`
     );
     emitTaskEvent({ taskId, type: "log", payload: { message: `重做子任务「${target.title}」${cleanNote ? `：${cleanNote}` : ""}` }, runId: latestRun?.id ?? null });
-    recordAudit({ actor, agentId: task.agentId, taskId, action: "redo_subtask", detail: { actionId: action.id, subtaskId: target.id, agentId, note: cleanNote, subtaskIds: [...affected] } });
+    recordAudit({ actor, agentId: task.agentId, taskId, action: "redo_subtask", detail: { actionId: action.id, subtaskId: target.id, agentId, model: input.model, note: cleanNote, subtaskIds: [...affected] } });
 
     this.dispatchRunnableSubtasks(taskId, actor);
     return action;
@@ -2070,6 +2481,7 @@ ${retryNote}` : basePrompt;
     const reset = db.prepare("UPDATE subtasks SET status = 'queued', updated_at = ? WHERE id = ? AND task_id = ?");
     for (const subtask of subtasks) {
       reset.run(stamp, subtask.id, taskId);
+      clearFailoverState(subtask.id);
       if (cleanNote) this.retryNotes.set(subtask.id, `这是一次重试，用户的恢复说明：${cleanNote}`);
       else this.retryNotes.delete(subtask.id);
     }
@@ -2245,6 +2657,55 @@ ${retryNote}` : basePrompt;
     return items;
   }
 
+  /** 改排队中一条消息的文字。 */
+  updateQueueItem(taskId: string, itemId: string, content: string, actor: string): QueuedMessage {
+    const item = queueDb.getItem(taskId, itemId);
+    if (!item) throw new Error("这条排队消息已经发出去或删掉了");
+    const text = content.trim();
+    if (!text && item.images.length === 0) throw new Error("消息不能为空");
+    const updated = queueDb.updateItem(taskId, itemId, text)!;
+    recordAudit({ actor, agentId: null, taskId, action: "edit_queued_message", detail: { itemId, content: text } });
+    this.publishQueue(taskId);
+    return updated;
+  }
+
+  /**
+   * 排队中的一条「马上发」：
+   * - Agent 空着：直接发出去，不用等；
+   * - Agent 正在干活：Agent 支持插话（Codex）就塞进正在跑的这一轮，不打断它；不支持就报错，消息留在队列里。
+   */
+  async sendQueuedNow(taskId: string, itemId: string, actor: string): Promise<{ mode: "sent" | "steered" }> {
+    const task = this.getTask(taskId);
+    if (!task) throw new Error(`未知任务: ${taskId}`);
+    const item = queueDb.getItem(taskId, itemId);
+    if (!item) throw new Error("这条排队消息已经发出去或删掉了");
+    const busy = task.status === "running" || task.status === "needs_approval";
+    if (!busy) {
+      queueDb.removeItem(taskId, itemId);
+      this.publishQueue(taskId);
+      this.sendMessage(taskId, item.content, item.images, actor);
+      return { mode: "sent" };
+    }
+    const active = [...(this.activeRuns.get(taskId)?.values() ?? [])];
+    if (active.length !== 1) {
+      throw new Error(active.length > 1 ? "好几个子任务在同时跑，不知道该插给哪一个；等这一轮做完会自动发出" : "Agent 这一轮正在收尾，等它做完会自动发出");
+    }
+    const [{ adapter, ctx }] = active;
+    if (!adapter.steer) throw new Error("这个 Agent 不支持在干活时插话（目前只有 Codex 支持），等这一轮做完会自动发出");
+    let steered = false;
+    try {
+      steered = await adapter.steer(ctx, { text: expandPastedText(item.content, pasteOptions(adapter)), images: item.images });
+    } catch (err) {
+      throw new Error(`没插进去：${(err as Error).message}。消息还在排队，这一轮做完会自动发出`);
+    }
+    if (!steered) throw new Error("Agent 这一轮刚好在开始或结束，没插进去；消息还在排队，做完会自动发出");
+    queueDb.removeItem(taskId, itemId);
+    this.publishQueue(taskId);
+    this.recordUserMessage(taskId, item.content, item.images);
+    recordAudit({ actor, agentId: task.agentId, taskId, action: "steer_message", detail: { content: item.content, images: item.images } });
+    return { mode: "steered" };
+  }
+
   private publishQueue(taskId: string): void {
     const items = queueDb.listQueue(taskId);
     emitTaskEvent({ taskId, type: "queue_updated", payload: items });
@@ -2386,16 +2847,24 @@ ${retryNote}` : basePrompt;
    * 只改状态，不重新执行：中断的那一轮可能已经跑过一半命令，自动重放可能重复产生副作用，交给用户决定继续还是重试。
    * 排队中、还没开始的子任务和排队消息保持原样。
    */
-  recoverInterruptedWork(): { tasks: number; runs: number; approvals: number } {
+  recoverInterruptedWork(): { tasks: number; runs: number; approvals: number; taskIds: string[] } {
     const reason = "Xgent 服务重启时这一轮还没跑完，已中断";
     const runs = db
       .prepare("SELECT id, task_id FROM task_runs WHERE status IN ('running', 'needs_approval', 'waiting') AND finished_at IS NULL")
       .all() as { id: string; task_id: string }[];
+    // 先记下哪些拆分出来的子任务在跑：自动接着做时要逐个接上（几个并行的子任务一起被打断时，只发一句话只能接上其中一个）。
+    const runningChildren = db
+      .prepare("SELECT id, task_id FROM subtasks WHERE status IN ('running', 'needs_approval') AND parent_subtask_id IS NOT NULL")
+      .all() as { id: string; task_id: string }[];
+    this.interruptedSubtasks.clear();
+    for (const child of runningChildren) {
+      this.interruptedSubtasks.set(child.task_id, [...(this.interruptedSubtasks.get(child.task_id) ?? []), child.id]);
+    }
     for (const run of runs) orchestrator.stopRun({ taskId: run.task_id, runId: run.id, reason });
     // 子任务的运行记录可能已经结束、子任务本身却还挂着运行中（比如派发到一半）：一并改掉。
     db.prepare("UPDATE subtasks SET status = 'stopped', updated_at = ? WHERE status IN ('running', 'needs_approval')").run(now());
 
-    const tasks = db.prepare("SELECT id FROM tasks WHERE status IN ('running', 'needs_approval')").all() as { id: string }[];
+    const tasks = db.prepare("SELECT id, updated_at FROM tasks WHERE status IN ('running', 'needs_approval')").all() as { id: string; updated_at: string }[];
     let approvals = 0;
     for (const { id } of tasks) {
       approvals += (db.prepare("SELECT COUNT(*) AS c FROM approvals WHERE task_id = ? AND status = 'pending'").get(id) as { c: number }).c;
@@ -2409,7 +2878,57 @@ ${retryNote}` : basePrompt;
       approvals += (db.prepare("SELECT COUNT(*) AS c FROM approvals WHERE task_id = ? AND status = 'pending'").get(task_id) as { c: number }).c;
       this.cancelPendingApprovals(task_id, "Xgent 服务重启过，这条审批已失效；需要的话请重新发起");
     }
-    return { tasks: tasks.length, runs: runs.length, approvals };
+    // 只把最近 24 小时内还在跑的算进「可以自动接着做」的名单，太久以前的不去动
+    const recentSince = Date.now() - 24 * 60 * 60 * 1000;
+    const taskIds = tasks.filter((task) => Date.parse(task.updated_at) >= recentSince).map((task) => task.id);
+    return { tasks: tasks.length, runs: runs.length, approvals, taskIds };
+  }
+
+  /**
+   * 「服务重启后自动接着跑」打开时：服务起来后给被中断的任务各发一句「接着做」，Agent 会接着原来的会话继续。
+   * 中断的那一轮可能已经跑了一半命令，所以消息里让 Agent 先看看工作区现在的状态再继续，不是原样重放。
+   */
+  resumeInterruptedTasks(taskIds: string[]): string[] {
+    const resumed: string[] = [];
+    for (const id of taskIds) {
+      const task = this.getTask(id);
+      if (!task || task.status === "running" || task.status === "needs_approval") continue;
+      // 拆分成子任务、被打断的是子任务：每个子任务各自接着做（各用各的 Agent），依赖它们的后续步骤照常等它们做完
+      const childIds = new Set(this.interruptedSubtasks.get(id) ?? []);
+      const children = listSubtasks(id).filter((subtask) => childIds.has(subtask.id) && subtask.status === "stopped");
+      if (children.length > 0) {
+        const started: string[] = [];
+        const stamp = now();
+        for (const subtask of children) {
+          try {
+            db.prepare("UPDATE subtasks SET status = 'queued', updated_at = ? WHERE id = ? AND task_id = ?").run(stamp, subtask.id, id);
+            this.retryNotes.set(subtask.id, "（Xgent 服务刚才重启了，这一步上一轮做到一半被中断。）请先看一下工作区现在的状态，确认哪些已经做完，再接着把这一步做完。");
+            this.startSubtask(this.getTask(id)!, { ...subtask, status: "queued" }, {}, "system:resume");
+            started.push(`「${subtask.title}」`);
+          } catch (err) {
+            this.retryNotes.delete(subtask.id);
+            this.recordSystemMessage(id, `服务重启后自动接着做「${subtask.title}」没有成功：${(err as Error).message}。可以在流程里重做这一步。`);
+          }
+        }
+        if (started.length > 0) {
+          this.recordSystemMessage(id, `Xgent 服务重启了，自动接着做被打断的 ${started.length} 个子任务：${started.join("、")}。`);
+          resumed.push(id);
+        }
+        continue;
+      }
+      try {
+        this.sendMessage(
+          id,
+          "（Xgent 服务刚才重启了，上一轮做到一半被中断。）请先看一下工作区现在的状态，确认哪些已经做完，再接着把刚才的工作做完。",
+          [],
+          "system:resume"
+        );
+        resumed.push(id);
+      } catch (err) {
+        this.recordSystemMessage(id, `服务重启后自动接着做没有成功：${(err as Error).message}。可以手动发消息让它继续。`);
+      }
+    }
+    return resumed;
   }
 
   /**

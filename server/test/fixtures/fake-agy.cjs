@@ -27,6 +27,11 @@ if (args[0] === "acp") {
     const { sessionId } = msg.params;
     const text = msg.params.prompt.map((p) => p.text ?? `[${p.type}:${p.mimeType}]`).join("\n");
     let note = "";
+    if (text.includes("模拟账号验证")) {
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Verification Required" } });
+      out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
     if (text.includes("需要审批")) {
       const command = text.includes("删除") ? "rm -rf build" : "npm test";
       const toolCall = { toolCallId: "call-1", name: "run_command", kind: "execute", title: command, status: "pending", rawInput: { CommandLine: command, toolSummary: "跑一下" } };

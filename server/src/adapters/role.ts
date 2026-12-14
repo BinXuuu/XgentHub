@@ -114,6 +114,11 @@ export class RoleAdapter implements AgentAdapter {
     await this.baseFor(ctx.taskId).stop?.(ctx);
   }
 
+  async steer(ctx: TaskRuntimeContext, input: TurnInput): Promise<boolean> {
+    const base = this.baseFor(ctx.taskId);
+    return base.steer ? base.steer(ctx, input) : false;
+  }
+
   async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
     const base = this.baseFor(null);
     if (!base.ask) throw new Error(`「${this.role.name}」的底座 ${base.name} 不支持纯聊天`);

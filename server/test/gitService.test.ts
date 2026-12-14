@@ -363,3 +363,71 @@ test("merging is refused when either folder has uncommitted changes or the works
   const plain = newTask(plainRepo, "普通任务");
   assert.match((await merge(plain.id)).json().error, /只有在单独分支目录里干活的任务才能合并/);
 });
+
+test("Diff 页：没提交的改动（含新文件、中文文件名）；跟主分支比包括已提交和没提交的", async () => {
+  const { repo } = makeRepo("diff-views");
+  write(repo, "src/a.txt", "one\ntwo\n");
+  sh(repo, "add", "-A");
+  sh(repo, "commit", "--quiet", "-m", "base");
+  sh(repo, "checkout", "--quiet", "-b", "feature");
+  write(repo, "src/a.txt", "one\nTWO\n");
+  sh(repo, "commit", "--quiet", "-am", "change a");
+  write(repo, "README.md", "hello\nmore\n"); // 没提交的修改
+  write(repo, "说明.md", "中文内容\n第二行\n"); // 没 add 的新文件
+  fs.rmSync(path.join(repo, "src", "a.txt"));
+  write(repo, "src/a.txt", "one\nTWO\nthree\n");
+  const task = newTask(repo, "diff-views");
+
+  const uncommitted = (await app.inject({ method: "GET", url: `/api/tasks/${task.id}/git/diff?mode=uncommitted`, headers })).json();
+  assert.equal(uncommitted.against, "HEAD");
+  assert.deepEqual(uncommitted.files.map((f: any) => [f.path, f.action]), [["README.md", "modified"], ["src/a.txt", "modified"], ["说明.md", "created"]]);
+  const readme = uncommitted.files.find((f: any) => f.path === "README.md");
+  assert.match(readme.diff, /^\+more$/m);
+  const newFile = uncommitted.files.find((f: any) => f.path === "说明.md");
+  assert.match(newFile.diff, /^\+中文内容$/m);
+  assert.match(newFile.diff, /^@@ -0,0 \+1,2 @@$/m);
+  const a = uncommitted.files.find((f: any) => f.path === "src/a.txt");
+  assert.doesNotMatch(a.diff, /^-two$/m, "the committed change is not in uncommitted");
+
+  const base = (await app.inject({ method: "GET", url: `/api/tasks/${task.id}/git/diff?mode=base`, headers })).json();
+  assert.equal(base.against, "main");
+  const aBase = base.files.find((f: any) => f.path === "src/a.txt");
+  assert.match(aBase.diff, /^-two$/m, "committed change on the branch shows up");
+  assert.match(aBase.diff, /^\+three$/m, "uncommitted change too");
+  assert.ok(base.files.some((f: any) => f.path === "说明.md"));
+
+  // 在主分支上、没有远程：没有可以比的
+  sh(repo, "stash", "--include-untracked", "--quiet");
+  sh(repo, "checkout", "--quiet", "main");
+  const none = await app.inject({ method: "GET", url: `/api/tasks/${task.id}/git/diff?mode=base`, headers });
+  assert.equal(none.statusCode, 400);
+  assert.match(none.json().error, /找不到主分支/);
+});
+
+test("Diff 页：工作区是仓库的子文件夹时只看这个子文件夹，路径相对它；不是仓库说清楚", async () => {
+  const { repo } = makeRepo("diff-sub");
+  write(repo, "pkg/x.txt", "x\n");
+  write(repo, "other/y.txt", "y\n");
+  sh(repo, "add", "-A");
+  sh(repo, "commit", "--quiet", "-m", "two folders");
+  write(repo, "pkg/x.txt", "x2\n");
+  write(repo, "other/y.txt", "y2\n");
+  write(repo, "pkg/new.txt", "n\n");
+  const task = newTask(path.join(repo, "pkg"), "diff-sub");
+  const res = (await app.inject({ method: "GET", url: `/api/tasks/${task.id}/git/diff?mode=uncommitted`, headers })).json();
+  assert.deepEqual(res.files.map((f: any) => f.path), ["new.txt", "x.txt"]);
+
+  const plain = path.join(env.root, "diff-plain");
+  fs.mkdirSync(plain, { recursive: true });
+  const plainTask = newTask(plain, "diff-plain");
+  const notRepo = await app.inject({ method: "GET", url: `/api/tasks/${plainTask.id}/git/diff`, headers });
+  assert.equal(notRepo.statusCode, 400);
+  assert.match(notRepo.json().error, /不是 Git 仓库/);
+});
+
+test("按文件拆 diff：二进制文件、删除的文件", () => {
+  const files = git.splitUnifiedDiff(
+    ["diff --git a/img.png b/img.png", "index 1..2 100644", "Binary files a/img.png and b/img.png differ", "diff --git a/gone.txt b/gone.txt", "deleted file mode 100644", "--- a/gone.txt", "+++ /dev/null", "@@ -1 +0,0 @@", "-bye", ""].join("\n")
+  );
+  assert.deepEqual(files.map((f) => [f.path, f.action]), [["img.png", "modified"], ["gone.txt", "deleted"]]);
+});

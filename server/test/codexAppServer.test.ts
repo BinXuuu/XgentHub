@@ -114,6 +114,33 @@ test("stopping sends turn/interrupt and the task ends as stopped", async () => {
   await waitDone(task.id, "stopped");
 });
 
+test("排队消息：干活时能改文字；点马上发就用 turn/steer 插进正在跑的这一轮，不打断", async () => {
+  const { task } = newTask("steer", "慢一点 先做着");
+  // 等 Codex 回了这一轮的编号、开始说话（之前插话会被告知「这一轮刚好在开始」）
+  await waitFor(() => (/来自 /.test(messages(task.id)) ? true : null), { timeoutMs: 15_000, description: "turn running" });
+  const first = taskManager.enqueueMessage(task.id, "顺便加注释", [], "test");
+  const second = taskManager.enqueueMessage(task.id, "第二条", [], "test");
+  assert.equal(taskManager.listQueue(task.id).length, 2, "still running, so both wait in the queue");
+
+  const edited = taskManager.updateQueueItem(task.id, first.id, "  顺便加中文注释 ", "test");
+  assert.equal(edited.content, "顺便加中文注释");
+  assert.throws(() => taskManager.updateQueueItem(task.id, first.id, "   ", "test"), /不能为空/);
+
+  assert.deepEqual(await taskManager.sendQueuedNow(task.id, first.id, "test"), { mode: "steered" });
+  const steer = rpcCalls().find((c) => c.rpc === "turn/steer");
+  assert.ok(steer, "turn/steer sent");
+  assert.equal(steer.params.expectedTurnId, "fake-turn");
+  assert.equal(steer.params.input[0].text, "顺便加中文注释");
+  assert.deepEqual(taskManager.listQueue(task.id).map((item) => item.id), [second.id], "the steered message left the queue");
+  assert.ok(taskManager.listMessages(task.id).some((m) => m.role === "user" && m.content === "顺便加中文注释"), "shown in the chat as your message");
+
+  // 插话不打断：这一轮照常做完，然后队列里的第二条自动发出
+  await waitFor(() => (rpcCalls().filter((c) => c.rpc === "turn/start").some((c) => /用户任务：\s*第二条$/.test(c.params.input?.[0]?.text ?? "")) ? true : null), { timeoutMs: 15_000, description: "queued message sent after the turn" });
+  assert.match(messages(task.id), /收到插话：顺便加中文注释/);
+  await waitDone(task.id);
+  await assert.rejects(taskManager.sendQueuedNow(task.id, "gone", "test"), /已经发出去或删掉/);
+});
+
 test("计划模式下 Codex 停下来问你：任务页出问答卡片，回答原样交回 Codex；turn/start 明说协作模式", async () => {
   const dir = path.join(env.root, "ws-ask");
   fs.mkdirSync(dir, { recursive: true });

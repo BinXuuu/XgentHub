@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MessageSquarePlus, Pencil, Trash2 } from "lucide-react";
-import type { FileChange, TaskStatus } from "../../api/types";
+import { MessageSquarePlus, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { api } from "../../api/client";
+import type { FileChange, TaskGitDiff, TaskStatus } from "../../api/types";
 import { confirmDialog, errorDialog } from "../../utils/dialog";
 import {
   commentableLine,
@@ -27,6 +28,15 @@ const KIND_CLASS: Record<DiffLineInfo["kind"], string> = {
   hunk: "diff-hunk",
   ctx: "diff-ctx",
   meta: "diff-ctx",
+};
+
+/** 三种看法：每一轮 Agent 改了什么（Xgent 自己记的）、这个文件夹里全部没提交的、跟主分支比 */
+type DiffView = "turns" | "uncommitted" | "base";
+
+const VIEW_LABEL: Record<DiffView, string> = {
+  turns: "每一轮改的",
+  uncommitted: "没提交的",
+  base: "跟主分支比",
 };
 
 function newId(): string {
@@ -173,7 +183,28 @@ export function DiffTab({
   status: TaskStatus;
   onSend: (message: string) => Promise<void>;
 }) {
-  const withDiff = files.filter((f) => f.diff);
+  const [view, setView] = useState<DiffView>("turns");
+  const [gitDiff, setGitDiff] = useState<{ view: DiffView; data: TaskGitDiff | null; error: string | null; loading: boolean }>({ view: "turns", data: null, error: null, loading: false });
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    if (view === "turns") return;
+    let cancelled = false;
+    setGitDiff((current) => ({ view, data: current.view === view ? current.data : null, error: null, loading: true }));
+    api
+      .getTaskGitDiff(taskId, view)
+      .then((data) => !cancelled && setGitDiff({ view, data, error: null, loading: false }))
+      .catch((err) => !cancelled && setGitDiff({ view, data: null, error: (err as Error).message, loading: false }));
+    return () => {
+      cancelled = true;
+    };
+    // Agent 每改一次文件、每跑完一轮都重新读
+  }, [view, taskId, files.length, status, reloadKey]);
+  const withDiff: FileChange[] =
+    view === "turns"
+      ? files.filter((f) => f.diff)
+      : gitDiff.view === view && gitDiff.data
+        ? gitDiff.data.files.map((file) => ({ id: `git:${view}:${file.path}`, taskId, path: file.path, action: file.action, diff: file.diff, createdAt: "" }))
+        : [];
   const [comments, setComments] = useState<DiffComment[]>(() => loadDiffComments(taskId));
   const [editing, setEditing] = useState<{ fileId: string; lineIndex: number; commentId: string | null } | null>(null);
   const [summary, setSummaryState] = useState(() => loadDiffSummary(taskId));
@@ -254,10 +285,44 @@ export function DiffTab({
   return (
     <div className="diff-tab">
       <GitBar taskId={taskId} status={status} refreshKey={files.length} />
-      {withDiff.length === 0 ? (
-        <div className="empty-state">暂无 diff</div>
+      <div className="diff-view-bar">
+        <div className="diff-view-switch" role="tablist" aria-label="看哪些改动">
+          {(Object.keys(VIEW_LABEL) as DiffView[]).map((key) => (
+            <button key={key} type="button" role="tab" aria-selected={view === key} className={view === key ? "on" : ""} onClick={() => setView(key)}>
+              {VIEW_LABEL[key]}
+            </button>
+          ))}
+        </div>
+        {view !== "turns" && (
+          <>
+            <span className="diff-view-meta">
+              {gitDiff.loading
+                ? "正在读…"
+                : gitDiff.data && gitDiff.view === view
+                  ? view === "base"
+                    ? `跟 ${gitDiff.data.against} 比 · ${gitDiff.data.files.length} 个文件`
+                    : `${gitDiff.data.files.length} 个文件`
+                  : ""}
+            </span>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={() => setReloadKey((value) => value + 1)} title="重新读" aria-label="重新读">
+              <RefreshCw size={13} />
+            </button>
+          </>
+        )}
+      </div>
+      {view !== "turns" && gitDiff.view === view && gitDiff.error ? (
+        <div className="empty-state">{gitDiff.error}</div>
+      ) : withDiff.length === 0 ? (
+        <div className="empty-state">
+          {view === "turns" ? "暂无 diff" : gitDiff.loading ? "正在读改动…" : view === "uncommitted" ? "没有没提交的改动" : "跟主分支比没有改动"}
+        </div>
       ) : (
-        <div className="diff-tab-hint">点每行右边的小图标写意见（电脑上把鼠标移到那一行才会出现），写完一起发给 Agent。</div>
+        <div className="diff-tab-hint">
+          {view === "uncommitted" && "这个文件夹里所有还没提交的改动，不管是不是 Agent 改的。"}
+          {view === "base" && "这个分支从主分支分出来以后改的全部内容（包括已经提交的和还没提交的）。"}
+          点每行右边的小图标写意见（电脑上把鼠标移到那一行才会出现），写完一起发给 Agent。
+          {view !== "turns" && gitDiff.data?.truncated && " 改动太多，只显示了一部分。"}
+        </div>
       )}
       {withDiff.map((f) => (
         <DiffBlock

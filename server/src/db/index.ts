@@ -476,6 +476,13 @@ try {
 } catch {
   // 列已存在
 }
+try { db.exec("ALTER TABLE tasks ADD COLUMN failover_policy TEXT"); } catch { /* Column exists. */ }
+try { db.exec("ALTER TABLE subtasks ADD COLUMN failover_state TEXT"); } catch { /* Column exists. */ }
+try {
+  db.exec("ALTER TABLE subtasks ADD COLUMN model TEXT");
+} catch {
+  // 列已存在
+}
 try {
   db.exec("ALTER TABLE subtasks ADD COLUMN planned_prompt TEXT");
 } catch {
@@ -532,6 +539,9 @@ for (const statement of [
   "ALTER TABLE tasks ADD COLUMN worktree_branch TEXT",
   // 拉单独分支时工作区文件夹所在的分支（「合并到主分支」合并回这里）
   "ALTER TABLE tasks ADD COLUMN worktree_base TEXT",
+  // 置顶、归档的时间；NULL 表示没置顶 / 没归档。改这两个不动 updated_at，免得列表顺序乱跳。
+  "ALTER TABLE tasks ADD COLUMN pinned_at TEXT",
+  "ALTER TABLE tasks ADD COLUMN archived_at TEXT",
 ]) {
   try {
     db.exec(statement);

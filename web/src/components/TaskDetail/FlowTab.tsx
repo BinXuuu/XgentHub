@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Background, ControlButton, Controls, ReactFlow, type NodeMouseHandler } from "@xyflow/react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
-import type { AgentDescriptor, Subtask, TaskFlowSnapshot, TaskRun } from "../../api/types";
+import type { AgentDescriptor, ModelOption, Subtask, TaskFlowSnapshot, TaskRun } from "../../api/types";
 import { api } from "../../api/client";
 import { buildFlowGraph, latestRunForSubtask, visibleSubtasks, type AgentInfo, type FlowGraph, TASK_NODE_ID } from "./flowLayout";
 import { flowEdgeTypes, flowNodeTypes } from "./FlowNodes";
@@ -108,19 +108,43 @@ function redoFollowers(snapshot: TaskFlowSnapshot, target: Subtask): Subtask[] {
 function RedoForm({ snapshot, subtask, agents }: { snapshot: TaskFlowSnapshot; subtask: Subtask; agents: AgentDescriptor[] }) {
   const [note, setNote] = useState("");
   const [agentId, setAgentId] = useState(subtask.assignedAgentId ?? "");
+  const previousRun = latestRunForSubtask(snapshot, subtask.id);
+  const initialModel = subtask.model ?? (previousRun?.agentId === subtask.assignedAgentId ? previousRun.model : null)
+    ?? (subtask.assignedAgentId === snapshot.task.agentId ? snapshot.task.model : null) ?? "";
+  const [model, setModel] = useState(initialModel);
+  const [models, setModels] = useState<ModelOption[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const [modelAttempt, setModelAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => { setAgentId(subtask.assignedAgentId ?? ""); setMessage(null); setNote(""); }, [subtask.id, subtask.assignedAgentId]);
+  useEffect(() => { setAgentId(subtask.assignedAgentId ?? ""); setModel(initialModel); setMessage(null); setNote(""); }, [subtask.id, subtask.assignedAgentId, subtask.model]);
   const isSummary = subtask.plannedPrompt === SUMMARY_PROMPT;
   const followers = redoFollowers(snapshot, subtask);
   const running = [subtask, ...followers].some((item) => item.status === "running" || item.status === "needs_approval");
   const usable = agents.filter((agent) => agent.configured);
+  const selectedAgent = agents.find(agent => agent.id === agentId);
+  useEffect(() => {
+    let cancelled = false;
+    setModels([]);
+    setModelError("");
+    setLoadingModels(false);
+    if (!selectedAgent?.supportsModelSelection) return;
+    setLoadingModels(true);
+    api.listModels(agentId, modelAttempt > 0).then(options => {
+      if (!cancelled) setModels(options);
+    }).catch(error => {
+      if (!cancelled) setModelError(`模型加载失败：${(error as Error).message}`);
+    }).finally(() => { if (!cancelled) setLoadingModels(false); });
+    return () => { cancelled = true; };
+  }, [agentId, selectedAgent?.supportsModelSelection, modelAttempt]);
+
 
   async function submit() {
     setBusy(true);
     setMessage(null);
     try {
-      await api.redoSubtask(snapshot.task.id, subtask.id, { note: note.trim() || undefined, agentId: agentId || null });
+      await api.redoSubtask(snapshot.task.id, subtask.id, { note: note.trim() || undefined, agentId: agentId || null, model: model.trim() || null });
       setMessage({ ok: true, text: isSummary ? "已安排重新汇总。" : "已安排重做，进度可以在时间线上看。" });
       setNote("");
     } catch (err) {
@@ -133,18 +157,33 @@ function RedoForm({ snapshot, subtask, agents }: { snapshot: TaskFlowSnapshot; s
   return (
     <div className="flow-detail-section flow-redo">
       <div className="flow-detail-section-title">{isSummary ? "重新汇总" : "重做这一步"}</div>
+      {subtask.status === "failed" && <p className="flow-redo-hint" role="status">这一步未完成。可以选择其他 Agent / 模型接续，成功后会继续依赖步骤并汇总。请先解决平台提示的额度或账号问题。</p>}
       {!isSummary && (
         <>
           <textarea className="field" rows={3} placeholder="修改要求（可选），比如：配色改成深色，按钮再大一点" value={note} onChange={(event) => setNote(event.target.value)} />
-          <label className="flow-redo-agent">
-            <span>交给</span>
-            <select className="field" value={agentId} onChange={(event) => setAgentId(event.target.value)}>
-              {!usable.some((agent) => agent.id === agentId) && agentId && <option value={agentId}>{agentId}</option>}
-              {usable.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-            </select>
-          </label>
         </>
       )}
+      <label className="flow-redo-agent">
+        <span>交给</span>
+        <select className="field" value={agentId} disabled={busy || running} onChange={(event) => { setAgentId(event.target.value); setModel(""); setModelAttempt(0); }}>
+          {!usable.some((agent) => agent.id === agentId) && agentId && <option value={agentId}>{agentId}</option>}
+          {usable.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+        </select>
+      </label>
+      <label className="flow-redo-agent">
+        <span>模型</span>
+        {selectedAgent?.supportsModelSelection && (loadingModels || models.length > 0) ? (
+          <select className="field" value={model} disabled={busy || running || loadingModels} onChange={event => setModel(event.target.value)}>
+            <option value="">{loadingModels ? "加载中…" : `Agent 默认${selectedAgent.defaultModel ? `（${selectedAgent.defaultModel}）` : ""}`}</option>
+            {model && !models.some(option => option.id === model) && <option value={model}>{model}</option>}
+            {models.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+          </select>
+        ) : (
+          <input className="field" value={model} disabled={busy || running} onChange={event => setModel(event.target.value)} placeholder="留空使用 Agent 默认模型" aria-label="重做模型" />
+        )}
+      </label>
+      {selectedAgent?.supportsModelSelection && <button className="btn btn-ghost btn-sm" type="button" disabled={busy || loadingModels || running} onClick={() => setModelAttempt(attempt => attempt + 1)}>刷新模型</button>}
+      {modelError && <p className="flow-error">{modelError}，可刷新或手动输入模型。</p>}
       <p className="flow-redo-hint">
         {followers.length
           ? `完成后会跟着重跑：${followers.map((item) => (item.plannedPrompt === SUMMARY_PROMPT ? "汇总结果" : item.title)).join("、")}。其它步骤保留原来的结果。`
@@ -152,7 +191,7 @@ function RedoForm({ snapshot, subtask, agents }: { snapshot: TaskFlowSnapshot; s
       </p>
       {running && <p className="flow-redo-hint">这一步或它后面的步骤还在运行，等结束（或先停止）后再重做。</p>}
       {message && <p className={message.ok ? "flow-redo-ok" : "flow-error"}>{message.text}</p>}
-      <button className="btn btn-primary btn-sm" type="button" disabled={busy || running} onClick={() => void submit()}>
+      <button className="btn btn-primary btn-sm" type="button" disabled={busy || running || loadingModels} onClick={() => void submit()}>
         {busy ? "安排中..." : isSummary ? "重新汇总" : "重做这一步"}
       </button>
     </div>
@@ -211,8 +250,8 @@ function storedView(): FlowView | null {
   }
 }
 
-export function FlowTab({ snapshot, agents = [] }: { snapshot: TaskFlowSnapshot | null; agents?: AgentDescriptor[] }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+export function FlowTab({ snapshot, agents = [], actions }: { snapshot: TaskFlowSnapshot | null; agents?: AgentDescriptor[]; actions?: React.ReactNode }) {
+  const [selectedId, setSelectedId] = useState<string | null>(() => snapshot?.subtasks.find(item => item.parentSubtaskId && item.status === "failed")?.id ?? null);
   // 默认：记住上次选的；没选过时运行中看时间线，其它时候看结构。
   const [view, setView] = useState<FlowView | null>(storedView);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -278,6 +317,7 @@ export function FlowTab({ snapshot, agents = [] }: { snapshot: TaskFlowSnapshot 
 
   return (
     <div className="flow-tab">
+      {actions && <div className="flow-task-actions">{actions}</div>}
       <div className="flow-summary">
         <div className="flow-metric">
           <span>子任务</span>

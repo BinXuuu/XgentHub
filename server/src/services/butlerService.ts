@@ -158,7 +158,7 @@ function scoreAgent(agent: AgentDescriptor, workspace: Workspace | undefined, si
   }
 
   if (signals.includes("local_model")) {
-    if (agent.kind === "ollama") {
+    if (agent.kind === "ollama" || agent.kind === "strata") {
       score += 35;
       reasons.push("本地模型优先");
     } else if (agent.runtime.kind === "local") {
@@ -176,7 +176,7 @@ function scoreAgent(agent: AgentDescriptor, workspace: Workspace | undefined, si
       score += 20;
       reasons.push("适合普通对话");
     }
-    if (agent.id === "tokenezgo" || agent.kind === "doubao" || agent.kind === "hermes" || agent.kind === "ollama") {
+    if (agent.id === "tokenezgo" || agent.kind === "doubao" || agent.kind === "hermes" || agent.kind === "ollama" || agent.kind === "strata") {
       score += 12;
     }
   }

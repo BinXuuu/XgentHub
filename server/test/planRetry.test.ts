@@ -98,7 +98,7 @@ test("retrying a stopped multi-agent task re-queues the stopped subtasks on thei
     );
     assert.ok(summary);
     assert.ok(planned().every((subtask) => subtask.status === "review" || subtask.status === "done"));
-    await waitFor(() => (taskManager.getTask(task.id)?.status === "review" ? true : null), { timeoutMs: 10_000, description: "task ends in review" });
+    await waitFor(() => (["review", "done"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null), { timeoutMs: 10_000, description: "task ends in review" });
   } finally {
     deleteCustomAgent(slow.id);
   }
@@ -132,13 +132,14 @@ test("redoing one finished step re-runs it (optionally on another agent) plus ev
       return item && (item.status === "review" || item.status === "done") ? item : null;
     };
     await waitFor(summaryDone, { timeoutMs: 40_000, description: "first round finished" });
-    await waitFor(() => (taskManager.getTask(task.id)?.status === "review" ? true : null), { timeoutMs: 10_000, description: "task in review" });
+    await waitFor(() => (["review", "done"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null), { timeoutMs: 10_000, description: "task in review" });
 
     assert.throws(() => taskManager.redoSubtask(task.id, "missing", {}, "test"), /没有这一步/);
     const runsBefore = listTaskRuns(task.id).length;
     const copyStatus = byTitle("文案").status;
-    taskManager.redoSubtask(task.id, byTitle("页面").id, { note: "改成深色配色", agentId: other.id }, "test");
+    taskManager.redoSubtask(task.id, byTitle("页面").id, { note: "改成深色配色", agentId: other.id, model: "redo-test-model" }, "test");
     assert.equal(byTitle("页面").assignedAgentId, other.id);
+    assert.equal(byTitle("页面").model, "redo-test-model", "model choice is persisted while queued");
     assert.equal(byTitle("检查").status, "queued", "downstream step waits for the redo");
     assert.equal(byTitle("文案").status, copyStatus, "unrelated step keeps its result");
 
@@ -147,10 +148,44 @@ test("redoing one finished step re-runs it (optionally on another agent) plus ev
     const titleOf = (subtaskId: string | null) => planned().find((subtask) => subtask.id === subtaskId)?.title ?? (isPlanSummarySubtask(planned().find((s) => s.id === subtaskId) ?? ({} as any)) ? "汇总" : "?");
     assert.deepEqual(newRuns.map((run) => titleOf(run.subtaskId)), ["页面", "检查", "汇总结果"], "redo, then downstream, then the summary — nothing else");
     assert.equal(newRuns[0]!.agentId, other.id, "the redo runs on the newly chosen agent");
+    assert.equal(newRuns[0]!.model, "redo-test-model", "the chosen model reaches the actual run");
+    assert.notEqual(newRuns[1]!.model, "redo-test-model", "the model change is limited to the selected step");
     const requests = listAgentRequests(task.id);
     assert.match(requests.find((entry) => entry.targetRunId === newRuns[0]!.id)!.prompt, /做页面[\s\S]*重做这一步，修改要求：改成深色配色/);
     assert.match(requests.find((entry) => entry.targetRunId === newRuns[1]!.id)!.prompt, /上游步骤「页面」刚重做过/);
     assert.ok(newRuns[1]!.startedAt >= newRuns[0]!.finishedAt!, "downstream starts after the redo finishes");
+
+    await waitFor(() => ["review", "done"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null, { timeoutMs: 10_000 });
+    const summaryStep = planned().find(isPlanSummarySubtask)!;
+    const { getAdapter } = await import("../src/adapters/registry.ts");
+    const mock = getAdapter("mock")!;
+    const originalRun = mock.run;
+    const originalContinue = mock.continueTask;
+    let actualModel: string | null = null;
+    mock.run = async (ctx, input) => { actualModel = ctx.model; await originalRun.call(mock, ctx, input); };
+    mock.continueTask = async (ctx, input) => { actualModel = ctx.model; await originalContinue.call(mock, ctx, input); };
+    try {
+      taskManager.redoSubtask(task.id, summaryStep.id, { agentId: "mock", model: "summary-test-model" }, "test");
+      await waitFor(summaryDone, { timeoutMs: 20_000, description: "summary uses an explicitly selected model" });
+      assert.equal(actualModel, "summary-test-model", "summary execution context receives selected model");
+      await waitFor(() => ["done", "review"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null, { timeoutMs: 10_000 });
+      taskManager.redoSubtask(task.id, summaryStep.id, { agentId: "mock", model: null }, "test");
+      await waitFor(summaryDone, { timeoutMs: 20_000, description: "default model clears earlier override" });
+      assert.equal(listSubtasks(task.id).find(item => item.id === summaryStep.id)?.model, "");
+      assert.equal(actualModel, null, "Agent default does not reuse the previous selected model");
+    } finally { mock.run = originalRun; mock.continueTask = originalContinue; }
+
+    await waitFor(() => ["done", "review"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null, { timeoutMs: 10_000 });
+    taskManager.redoSubtask(task.id, summaryStep.id, { agentId: other.id, model: "other-summary-model" }, "test");
+    await waitFor(summaryDone, { timeoutMs: 20_000 });
+    await waitFor(() => ["done", "review"].includes(taskManager.getTask(task.id)?.status ?? "") ? true : null, { timeoutMs: 10_000 });
+    const beforeRetry = listTaskRuns(task.id).length;
+    taskManager.retryTask(task.id, undefined, "test");
+    await waitFor(summaryDone, { timeoutMs: 20_000 });
+    const retriedSummary = listTaskRuns(task.id).slice(beforeRetry)[0];
+    assert.equal(retriedSummary.agentId, other.id, "task retry keeps the reassigned summary Agent");
+    assert.equal(retriedSummary.model, "other-summary-model", "task retry keeps the reassigned summary model");
+
   } finally {
     deleteCustomAgent(other.id);
   }

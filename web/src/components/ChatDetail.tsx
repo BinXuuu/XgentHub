@@ -13,6 +13,10 @@ import { AttachmentButton, AttachmentChips, type AttachmentButtonHandle } from "
 import { handleImageDrop, handleImagePaste } from "../utils/attachments";
 import { alertDialog, confirmDialog } from "../utils/dialog";
 import { AgentText } from "./AgentText";
+import { QuoteSelection, appendQuote } from "./QuoteSelection";
+import { UserText } from "./UserText";
+import { handleLongTextPaste } from "../utils/pastedText";
+import { speechErrorMessage, speechUnavailableReason } from "../utils/speechInput";
 
 /** "正在回复"旁边显示已经等了多久：复杂问题可能要想好几分钟（超时是 10 分钟），让人知道它没卡住。 */
 function ChatWaitingChip({ since }: { since: string }) {
@@ -77,6 +81,16 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
   const skipTitleBlurSaveRef = useRef(false);
   const renamingTitleRef = useRef(false);
   const attachRef = useRef<AttachmentButtonHandle>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const quoteIntoComposer = (quoted: string) => {
+    setDraft((current) => appendQuote(current, quoted));
+    window.setTimeout(() => {
+      const box = composerRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    }, 0);
+  };
   const speechRef = useRef<any>(null);
   const speechBaseRef = useRef("");
   const speechFinalRef = useRef("");
@@ -162,20 +176,12 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
   }, []);
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (handleLongTextPaste(event, (inserted, start, end) => setDraft((current) => current.slice(0, start) + inserted + current.slice(end)))) return;
     handleImagePaste(event, (files) => attachRef.current?.handleFiles(files));
   }
 
   function getSpeechRecognition() {
     return (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
-  }
-
-  function speechErrorMessage(error: string | undefined): string {
-    if (error === "not-allowed") return "麦克风权限被拒绝，请允许浏览器使用麦克风";
-    if (error === "network") return "浏览器在线语音服务不可用，请检查网络/VPN；不影响手动输入";
-    if (error === "no-speech") return "没有检测到语音，请靠近麦克风后重试";
-    if (error === "audio-capture") return "没有检测到可用麦克风";
-    if (error === "aborted") return "语音输入已取消";
-    return `语音输入失败：${error ?? "未知错误"}`;
   }
 
   function stopSpeechInput() {
@@ -185,6 +191,14 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
   }
 
   function startSpeechInput() {
+    // 桌面版（Electron）里浏览器自带的语音识别出不来字：别空转 2 秒，直接告诉用户用系统自带的语音输入
+    const unavailable = speechUnavailableReason();
+    if (unavailable) {
+      setSpeechError(null);
+      composerRef.current?.focus();
+      void alertDialog(unavailable, { title: "用系统自带的语音输入" }).then(() => composerRef.current?.focus());
+      return;
+    }
     const SpeechRecognition = getSpeechRecognition();
     if (!SpeechRecognition) {
       setSpeechError("当前浏览器不支持语音输入");
@@ -577,6 +591,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
       <div className="tab-content chat-tab-content chat-simple-tab-content" hidden={tab !== "chat"}>
         <div className="chat-tab-shell">
           <FindBar containerRef={scrollRef} version={messages} enabled={tab === "chat"} />
+          <QuoteSelection containerRef={scrollRef} selector=".chat-message.agent" onQuote={quoteIntoComposer} />
           <div className="chat-message-stream" ref={scrollRef}>
             {messages.length === 0 && (
               <div className="main-area-empty chat-empty">
@@ -598,7 +613,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
                   <span>{formatTime(message.createdAt)}</span>
                 </div>
                 <div className="chat-message-bubble">
-                  {message.content && (message.role === "agent" ? <AgentText text={message.content} /> : <div>{message.content}</div>)}
+                  {message.content && (message.role === "agent" ? <AgentText text={message.content} /> : <UserText text={message.content} />)}
                   {message.images.length > 0 && (
                     <div className="chat-attachments">
                       {message.images.map((image, index) => (
@@ -621,6 +636,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
             {error && <div className="form-error">{error}</div>}
             <div className="chat-input-row chat-composer-frame chat-direct-composer-frame">
               <textarea
+                ref={composerRef}
                 className="field chat-composer-textarea"
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}

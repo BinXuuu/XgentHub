@@ -28,3 +28,8 @@ server/data/*
 # docker compose 的数据和工作区挂载目录
 /xgent-data/
 /workspaces/
+
+# Local source-index copies and Python bytecode
+/server/.idx/
+**/__pycache__/
+*.py[cod]

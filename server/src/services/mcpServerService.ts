@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { nanoid } from "nanoid";
 import { ProxyAgent } from "undici";
@@ -109,7 +110,16 @@ export async function testMcpServerConnection(input: McpServerInput): Promise<Mc
     return probeHttpMcp({ url, headers: input.headers }, HTTP_TEST_TIMEOUT_MS, isLoopbackUrl(url) ? undefined : proxyDispatcher);
   }
   if (!input.command?.trim()) return { ok: false, message: "没有填启动命令" };
-  return probeStdioMcp({ command: input.command, args: input.args, env: input.env }, STDIO_TEST_TIMEOUT_MS);
+  // 测试时还没有任务，{workspace} 先换成系统临时文件夹，只为握手和列工具，不读写任何东西
+  const fill = (value: string) => value.split(WORKSPACE_PLACEHOLDER).join(os.tmpdir());
+  return probeStdioMcp(
+    {
+      command: fill(input.command),
+      args: input.args?.map(fill),
+      env: input.env ? Object.fromEntries(Object.entries(input.env).map(([key, value]) => [key, fill(value)])) : undefined,
+    },
+    STDIO_TEST_TIMEOUT_MS
+  );
 }
 
 /** 只想知道某个 HTTP MCP 要不要先登录授权时用（注册进 Codex 之前问一下），超时短一些，不阻塞任务太久。 */
@@ -207,19 +217,32 @@ export function deleteMcpServer(id: string): McpServerDefinition | undefined {
  * 只取 enabled 的；name 统一加 agenthub- 前缀，避免和用户自己在 Codex/OpenClaw 里配的撞名。
  * Task 和 Chat 两边共用这一份解析逻辑。
  */
-export function resolveMcpServers(mcpServerIds: string[]): McpServerSpec[] {
+export const WORKSPACE_PLACEHOLDER = "{workspace}";
+
+function usesWorkspace(item: McpServerDefinition): boolean {
+  return [item.command ?? "", ...item.args, ...Object.values(item.env)].some((value) => value.includes(WORKSPACE_PLACEHOLDER));
+}
+
+/**
+ * 启动参数和环境变量里的 {workspace} 换成当前任务的工作区（比如「读写文件」MCP 只开放这个文件夹）。
+ * 没有工作区的场合（聊天）就跳过用到 {workspace} 的 MCP，免得把字面上的 {workspace} 当路径。
+ */
+export function resolveMcpServers(mcpServerIds: string[], options: { workspacePath?: string | null } = {}): McpServerSpec[] {
   if (mcpServerIds.length === 0) return [];
   const byId = new Map(listMcpServers().map((item) => [item.id, item]));
+  const workspace = options.workspacePath?.trim() || null;
+  const fill = (value: string) => (workspace ? value.split(WORKSPACE_PLACEHOLDER).join(workspace) : value);
   return mcpServerIds
     .map((id) => byId.get(id))
     .filter((item): item is NonNullable<typeof item> => Boolean(item) && item!.enabled)
+    .filter((item) => workspace || item.transport !== "stdio" || !usesWorkspace(item))
     .map((item) => {
       const slug = item.id.startsWith("mcp:") ? item.id.slice(4) : item.id;
       const spec: McpServerSpec = { name: `agenthub-${slug}`, transport: item.transport };
       if (item.transport === "stdio") {
-        spec.command = item.command ?? undefined;
-        spec.args = item.args;
-        if (Object.keys(item.env).length) spec.env = item.env;
+        spec.command = item.command ? fill(item.command) : undefined;
+        spec.args = item.args.map(fill);
+        if (Object.keys(item.env).length) spec.env = Object.fromEntries(Object.entries(item.env).map(([key, value]) => [key, fill(value)]));
       } else {
         spec.url = item.url ?? undefined;
         if (Object.keys(item.headers).length) spec.headers = item.headers;

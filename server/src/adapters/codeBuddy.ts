@@ -1,3 +1,4 @@
+import { codeBuddyQuota } from "./providerQuota.ts";
 import { config } from "../config.ts";
 import { cliAvailable, spawnCli } from "./winSpawn.ts";
 import { dispatchStreamJson, runAskCommand, stopStreamJsonRun, type StreamJsonCli } from "./claudeCode.ts";
@@ -129,6 +130,14 @@ export class CodeBuddyAdapter implements AgentAdapter {
 
   configHint() {
     return `使用 CODEBUDDY_BIN="${config.codebuddy.bin}"，需要安装 CodeBuddy Code（npm i -g @tencent-ai/codebuddy-code）并用 WorkBuddy 账号 /login`;
+  }
+
+  private usageAuth: boolean | null = null;
+  usageAuthenticated() { return this.usageAuth; }
+  async getUsageSummary(options?: { refresh?: boolean }) {
+    const result = await codeBuddyQuota(this.account().home, options?.refresh);
+    this.usageAuth = result.authenticated;
+    return result.text;
   }
 
   async discoverWorkspaces() {

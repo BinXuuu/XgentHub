@@ -7,6 +7,8 @@ const KIND_LABEL: Record<CatalogKind, string> = { skill: "Skill", mcp: "MCP", to
 const KIND_PAGE: Record<CatalogKind, string> = { skill: "Skill", mcp: "MCP", tool: "工具" };
 /** 搜索时服务端最多给这么多条商店结果（和服务端 STORE_SEARCH_LIMIT 一致）。 */
 const STORE_SEARCH_LIMIT = 120;
+type LibraryStatus = "all" | CatalogItemView["status"];
+const LIBRARY_STATUS_LABEL: Record<LibraryStatus, string> = { all: "全部", not_installed: "待安装", installed: "已安装", update: "有更新" };
 
 /** 数量太大时显示 9999+。 */
 function countLabel(value: number) {
@@ -23,7 +25,7 @@ function needsForm(item: CatalogItemView) {
 
 /** 商店里还没买的不能直接装；普通目录的条目 owned 是 undefined。 */
 function canInstall(item: CatalogItemView) {
-  return item.owned !== false;
+  return item.owned !== false && item.installable !== false;
 }
 
 function detail(item: CatalogItemView) {
@@ -43,9 +45,9 @@ function openExternal(url: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** 官网「我的库」里有、这台电脑还没装（或有新版本）的商店 Skill。 */
+/** 官网入库或收藏的全部 Skill、MCP 和工具，与本机安装状态无关。 */
 function inMyLibrary(item: CatalogItemView) {
-  return item.owned === true && item.status !== "installed";
+  return item.owned === true;
 }
 
 /** 推荐目录：浏览订阅源里整理好的 Skill / MCP / 工具，一键安装或更新。
@@ -56,7 +58,8 @@ export function CatalogPanel() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [kind, setKind] = useState<CatalogKind | "">("");
+  const [kind, setKind] = useState<CatalogKind | "" | "library">("");
+  const [libraryStatus, setLibraryStatus] = useState<LibraryStatus>("all");
   const [query, setQuery] = useState("");
   const [formFor, setFormFor] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
@@ -122,7 +125,7 @@ export function CatalogPanel() {
     const installed = status.watch?.installed ?? [];
     const seen = seenInstalled.current[sourceId] ?? 0;
     if (installed.length > seen) {
-      setNotice(`已从官网自动安装：${installed.slice(seen).map((item) => `「${item.name}」`).join("、")}，可以在「Skill」页查看。`);
+      setNotice(`已从官网自动安装：${installed.slice(seen).map((item) => `「${item.name}」`).join("、")}，可以在对应的 Skill、MCP 或工具页查看。`);
       void load();
     }
     seenInstalled.current[sourceId] = installed.length;
@@ -154,13 +157,22 @@ export function CatalogPanel() {
 
   const visible = useMemo(() => {
     const text = query.trim().toLowerCase();
-    return (view?.items ?? []).filter((item) => (!kind || item.kind === kind)
+    return (view?.items ?? []).filter((item) => (kind === "library" ? inMyLibrary(item) && (libraryStatus === "all" || item.status === libraryStatus) : (!kind || item.kind === kind) && !(inMyLibrary(item) && item.status === "installed"))
       && (!text || [item.name, item.summary, ...(item.tags ?? [])].join(" ").toLowerCase().includes(text)));
-  }, [view, kind, query]);
+  }, [view, kind, query, libraryStatus]);
 
-  const myLibrary = useMemo(() => visible.filter(inMyLibrary), [visible]);
+  const libraryMatches = useMemo(() => {
+    const text = query.trim().toLowerCase();
+    return (view?.items ?? []).filter((item) => inMyLibrary(item) && (!text || [item.name, item.summary, ...(item.tags ?? [])].join(" ").toLowerCase().includes(text)));
+  }, [view, query]);
+  const libraryCounts = Object.fromEntries((["all", "not_installed", "installed", "update"] as const).map((status) => [status, libraryMatches.filter((item) => status === "all" || item.status === status).length])) as Record<LibraryStatus, number>;
+  const myLibrary = useMemo(() => visible.filter(inMyLibrary).sort((a, b) =>
+    Number(b.status === "not_installed") - Number(a.status === "not_installed")
+  ), [visible]);
+  const batchLibraryCount = myLibrary.filter((item) => item.status !== "installed" && canInstall(item) && !needsForm(item)).length;
 
   const sections = useMemo(() => {
+    if (kind === "library") return [];
     const result: { key: string; sourceId: string; name: string; description: string; url: string | null; items: CatalogItemView[] }[] = [];
     for (const item of visible) {
       if (inMyLibrary(item)) continue;
@@ -178,7 +190,7 @@ export function CatalogPanel() {
     // 商店的分组排在最前面，紧挨着上面的商店栏（连接账号、等待付款）。
     const isStoreSection = (sourceId: string) => view?.sources.find((entry) => entry.id === sourceId)?.type === "store";
     return [...result.filter((section) => isStoreSection(section.sourceId)), ...result.filter((section) => !isStoreSection(section.sourceId))];
-  }, [visible, view]);
+  }, [visible, view, kind]);
 
   async function install(item: CatalogItemView, inputs?: Record<string, string>, force = false, groupId?: string | null): Promise<boolean> {
     setBusyKey(itemKey(item)); setError(""); setNotice("");
@@ -333,7 +345,7 @@ export function CatalogPanel() {
 
   const counts = view?.totals?.kinds ?? (view?.items ?? []).reduce((acc, item) => { acc[item.kind]++; return acc; }, { skill: 0, mcp: 0, tool: 0 } as Record<CatalogKind, number>);
   const storeMatched = view?.totals?.storeMatched ?? null;
-  const updates = (view?.items ?? []).filter((item) => item.status === "update").length;
+  const updates = (kind === "library" ? libraryMatches : view?.items ?? []).filter((item) => item.status === "update").length;
   const selectedItems = (view?.items ?? []).filter((item) => selected.has(itemKey(item)) && item.owned === false);
 
   function storeOf(item: CatalogItemView) {
@@ -378,7 +390,9 @@ export function CatalogPanel() {
         </div>
       </form> : <div className="resource-card-actions">
         {item.detailUrl && <button className="btn btn-ghost btn-sm" onClick={() => storeOf(item) ? void browseStore(storeOf(item)!, item.detailUrl) : openExternal(item.detailUrl!)}>详情</button>}
-        {forSale && !item.priceCents && item.detailUrl && storeOf(item)
+        {item.installable === false && item.detailUrl
+          ? <button className="btn btn-sm" onClick={() => openExternal(item.detailUrl!)}>查看安装说明</button>
+          : forSale && !item.priceCents && item.detailUrl && storeOf(item)
           ? <button className="btn btn-primary btn-sm" onClick={() => void browseStore(storeOf(item)!, item.detailUrl)}>去官网领取</button>
           : forSale
           ? <label className="catalog-pick"><input type="checkbox" checked={picked} onChange={() => toggleSelect(item)} />{picked ? "已选" : "选择"}</label>
@@ -409,11 +423,21 @@ export function CatalogPanel() {
         {(["", "skill", "mcp", "tool"] as const).map((value) => <button key={value || "all"} className={kind === value ? "active" : ""} onClick={() => setKind(value)}>
           {value ? KIND_LABEL[value] : "全部"} <span>{countLabel(value ? counts[value] : counts.skill + counts.mcp + counts.tool)}</span>
         </button>)}
+        <button className={kind === "library" ? "active" : ""} onClick={() => { setKind("library"); setLibraryStatus("all"); }} title="全部已入库或收藏的 Skill、MCP 和工具">
+          我的库 <span>{countLabel(libraryCounts.all)}</span>
+        </button>
       </nav>
       <input className="field" aria-label="搜索推荐" placeholder="搜索名称、说明、标签" value={query} onChange={(event) => setQuery(event.target.value)} />
       <button className="btn" disabled={loading} onClick={() => void load(true)}>{loading ? "读取中..." : "刷新"}</button>
       <button className={`btn ${showSources ? "btn-primary" : ""}`} onClick={() => setShowSources((value) => !value)}>订阅源{view ? ` (${view.sources.length})` : ""}</button>
     </div>
+    {kind === "library" && <div className="catalog-toolbar">
+      <nav className="catalog-kinds" aria-label="我的库安装状态">
+        {(["all", "not_installed", "installed", "update"] as const).map((status) => <button key={status} className={libraryStatus === status ? "active" : ""} aria-pressed={libraryStatus === status} onClick={() => setLibraryStatus(status)}>
+          {LIBRARY_STATUS_LABEL[status]} <span>{countLabel(libraryCounts[status])}</span>
+        </button>)}
+      </nav>
+    </div>}
 
     {error && <div className="form-error" role="alert">{error}</div>}
     {notice && <div className="resource-tab-note ok" role="status">{notice}</div>}
@@ -453,7 +477,7 @@ export function CatalogPanel() {
         {watch?.active && watch.browse && <div className="store-waiting">
           <span className="store-spinner" aria-hidden="true" />
           <div>
-            <strong>正在等你在官网加入「我的库」的 Skill</strong>
+            <strong>正在等你在官网加入「我的库」的 Skill、MCP 和工具</strong>
             <p>在官网点「加入我的库」或买完后，几秒内自动装到这台电脑（15 分钟内有效）。{watch.installed.length > 0 && `已装好：${watch.installed.map((item) => item.name).join("、")}。`}{waitingNames.length > 0 && `正在安装：${waitingNames.join("、")}。`}</p>
           </div>
           <button className="btn btn-sm" disabled={busy} onClick={() => void checkNow(source.id)}>{busy ? "查询中..." : "立即检查"}</button>
@@ -504,13 +528,13 @@ export function CatalogPanel() {
     </section>}
 
     {loading && !view && <div className="workspace-loading">正在读取推荐目录...</div>}
-    {view && !visible.length && !loading && <div className="workspace-empty">没有符合条件的条目。{stores.some((source) => source.homeUrl) && " 可以去官网搜搜看。"}</div>}
-    {storeMatched !== null && storeMatched > STORE_SEARCH_LIMIT && <div className="resource-tab-note">商店里搜到 {countLabel(storeMatched)} 个，这里只列前 {STORE_SEARCH_LIMIT} 个，换个更具体的词，或者{stores[0]?.homeUrl ? <button className="btn btn-ghost btn-sm" onClick={() => void browseStore(stores[0]!)}>去官网查看</button> : "去官网查看"}。</div>}
+    {view && !visible.length && !loading && <div className="workspace-empty">{kind === "library" ? query.trim() ? "我的库中没有符合当前搜索和安装状态的资源。" : libraryCounts.all ? `暂无「${LIBRARY_STATUS_LABEL[libraryStatus]}」的资源。` : "我的库暂无资源。在官网入库或收藏后，刷新这里即可查看。" : <>没有符合条件的条目。{stores.some((source) => source.homeUrl) && " 可以去官网搜搜看。"}</>}</div>}
+    {kind !== "library" && storeMatched !== null && storeMatched > STORE_SEARCH_LIMIT && <div className="resource-tab-note">商店里搜到 {countLabel(storeMatched)} 个，这里只列前 {STORE_SEARCH_LIMIT} 个，换个更具体的词，或者{stores[0]?.homeUrl ? <button className="btn btn-ghost btn-sm" onClick={() => void browseStore(stores[0]!)}>去官网查看</button> : "去官网查看"}。</div>}
 
     {myLibrary.length > 0 && <section className="catalog-section catalog-my-library">
       <div className="workspace-section-head">
-        <div><h3>我的库 · 官网已入库，这台电脑还没装</h3><span>在官网加入「我的库」或买过的 Skill、MCP 和工具，点「安装」装到这台电脑（要填参数的 MCP 会先让你填）；有新版本的点「更新」。</span></div>
-        {myLibrary.length > 1 && <button className="btn btn-sm btn-primary" disabled={busyKey !== null} onClick={() => void installGroup(myLibrary)}>全部安装 / 更新 {myLibrary.length} 项</button>}
+        <div><h3>我的库 · {kind === "library" ? LIBRARY_STATUS_LABEL[libraryStatus] : "待安装与更新"}</h3><span>官网已入库或收藏的 Skill、MCP 和工具。已安装的资源会标明状态；待安装的可选择分类安装，需要参数的 MCP 会先让你填写。</span></div>
+        {batchLibraryCount > 1 && <button className="btn btn-sm btn-primary" disabled={busyKey !== null} onClick={() => void installGroup(myLibrary)}>批量安装 / 更新 {batchLibraryCount} 项</button>}
       </div>
       <div className="catalog-grid">{myLibrary.map(renderCard)}</div>
     </section>}
@@ -538,7 +562,7 @@ export function CatalogPanel() {
 
     {stores.map((source) => {
       const items = selectedItems.filter((item) => item.sourceId === source.id);
-      if (!items.length) return null;
+      if (kind === "library" || !items.length) return null;
       const total = items.reduce((sum, item) => sum + (item.priceCents ?? 0), 0);
       const busy = storeBusy === source.id;
       return <div className="store-checkout-bar" key={source.id} role="region" aria-label="已选的 Skill">

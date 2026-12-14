@@ -1,6 +1,8 @@
+import { deepSeekQuota } from "./providerQuota.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
+import { ApiConversationStore, apiSystemPrompt, openAiCodec } from "./apiConversation.ts";
 import { cleanupTempMcpConfigFile, writeTempMcpConfigFile } from "./mcpConfigFile.ts";
 import type { ChildProcess } from "node:child_process";
 import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
@@ -8,14 +10,15 @@ import { runtimeKeyOf } from "./types.ts";
 import type { CustomAgentDefinition } from "../services/customAgentService.ts";
 import type { ModelOption } from "../types.ts";
 import { ASK_TIMEOUT_SEC, cliAskError, httpAskError, networkAskError } from "./askErrors.ts";
-import { countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
+import { askWithImages, countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
 import type { OpenAiChatMessage } from "./chatImages.ts";
+import { askOpenAiWithTools, openToolSet, runOpenAiTurn, streamOpenAiChat, toolsPrompt, usedToolsNote, type OpenAiLoopMessage, type OpenAiStreamOptions, type OpenAiToolDef } from "./toolLoop.ts";
 
 const runningCustomCliProcesses = new Map<string, { kill: (reason: string) => void }>();
 
 type ChatMessage = OpenAiChatMessage;
 
-const apiConversations = new Map<string, ChatMessage[]>();
+const apiConversations = new ApiConversationStore<ChatMessage>(openAiCodec);
 const runningCustomApiRequests = new Map<string, AbortController>();
 
 function baseUrl(agent: CustomAgentDefinition): string {
@@ -246,12 +249,31 @@ export class CustomApiAdapter implements AgentAdapter {
     this.description = agent.description || "自定义 OpenAI 兼容 API Agent";
   }
 
+  /** 模型自己不会连 MCP，Xgent 替它连、替它调用（见 toolLoop.ts）。 */
+  readonly supportsMcp = true;
+
   isConfigured() {
     return Boolean(this.agent.api?.baseUrl && this.agent.api?.apiKey);
   }
 
   configHint() {
     return `${this.agent.api?.baseUrl || "未设置 Base URL"}${this.agent.api?.defaultModel ? `，默认模型=${this.agent.api.defaultModel}` : ""}`;
+  }
+
+  private usageAuth: boolean | null = null;
+  usageAuthenticated() { return this.usageAuth; }
+  async getUsageSummary(options?: { refresh?: boolean }) {
+    const spec = this.agent.api;
+    if (!spec?.apiKey) { this.usageAuth = false; return "额度状态：未登录，请先配置 API Key"; }
+    let host = "";
+    try { host = new URL(spec.baseUrl).hostname; } catch { return "额度状态：服务地址无效"; }
+    if (host === "api.deepseek.com") {
+      const result = await deepSeekQuota(this.id, spec.apiKey, options?.refresh);
+      this.usageAuth = result.authenticated;
+      return result.text;
+    }
+    this.usageAuth = null;
+    return `账号：已配置 API Key\n额度状态：${host === "tokenhub.tencentmaas.com" || host.endsWith(".tencentcloudapi.com") || host.endsWith(".cloud.tencent.com") ? "腾讯云账户余额需要云账单查询权限，模型 API Key 不能直接读取" : "此 OpenAI 兼容服务未提供标准余额接口"}\n额度说明：请在服务商控制台查看；不会把模型调用统计当成账户余额`;
   }
 
   async discoverWorkspaces() {
@@ -273,7 +295,7 @@ export class CustomApiAdapter implements AgentAdapter {
     }
   }
 
-  private async dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
+  private async dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolean): Promise<void> {
     if (!(await ensureRiskAllowed(ctx, input, this.name))) return;
     const model = ctx.model || this.agent.api?.defaultModel;
     if (!model) {
@@ -284,110 +306,93 @@ export class CustomApiAdapter implements AgentAdapter {
     const images = readChatImages(input.images, ctx.log, this.name);
 
     const key = `${this.id}:${runtimeKeyOf(ctx)}`;
-    const history = apiConversations.get(key) ?? [
-      {
-        role: "system",
-        content: `${this.agent.api?.systemPrompt || "你是通过 Xgent Hub 调用的自定义 API Agent。"}\n当前工作区：${ctx.workspacePath}`,
-      },
-    ];
-    history.push({ role: "user", content: openAiUserContent(input.text, images) });
-
-    const url = `${baseUrl(this.agent)}/chat/completions`;
     const controller = new AbortController();
     runningCustomApiRequests.set(key, controller);
     ctx.setStatus("running");
+    // 任务勾了 MCP：Xgent 替模型连上、替它调用（见 toolLoop.ts）
+    const toolSet = await openToolSet(ctx, ctx.mcpServers);
     try {
-      const { result: full, dropped } = await withImageFallback(
-        { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: this.name },
-        () => this.streamOnce(ctx, url, model, history, controller.signal)
+      const tools = toolsPrompt(toolSet, ctx.workspacePath);
+      const { messages: history, commit } = apiConversations.prepare(
+        ctx,
+        [apiSystemPrompt(`${this.agent.api?.systemPrompt || "你是通过 Xgent Hub 调用的自定义 API Agent。"}\n当前工作区：${ctx.workspacePath}`, ctx), tools].filter(Boolean).join("\n\n"),
+        { role: "user", content: openAiUserContent(input.text, images) },
+        { fresh, keyPrefix: `${this.id}:` }
       );
-      history.push({ role: "assistant", content: full });
-      apiConversations.set(key, history);
-      ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${full || "(空响应)"}`);
+      const { result, dropped } = await withImageFallback(
+        { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: this.name },
+        () =>
+          runOpenAiTurn({
+            host: ctx,
+            toolSet,
+            messages: history,
+            signal: controller.signal,
+            stream: (messages, defs) => this.stream(ctx, model, messages, defs, controller.signal),
+          })
+      );
+      const full = result.turn.content;
+      commit(full);
+      ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${full || "(空响应)"}${usedToolsNote(result.used)}`);
       ctx.setStatus("review");
     } catch (err) {
       if (controller.signal.aborted) return;
       ctx.agentMessage(`自定义 API Agent 调用失败：${(err as Error).message}`);
       ctx.setStatus("failed");
     } finally {
+      toolSet.close();
       if (runningCustomApiRequests.get(key) === controller) runningCustomApiRequests.delete(key);
     }
   }
 
-  /** 发一次流式请求，返回完整回复文本。 */
-  private async streamOnce(ctx: TaskRuntimeContext, url: string, model: string, history: ChatMessage[], signal: AbortSignal): Promise<string> {
-    ctx.terminal(`$ POST ${url} (model=${model}, stream=true)\n`);
-    {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders(this.agent) },
-        body: JSON.stringify({ model, messages: history, stream: true }),
-        signal,
-      });
-      if (!res.ok || !res.body) {
-        const body = await res.text().catch(() => "");
-        throw new Error(`API 返回 ${res.status}: ${body.slice(0, 500)}`);
-      }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let full = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx: number;
-        while ((idx = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, idx).trim();
-          buffer = buffer.slice(idx + 1);
-          if (!line.startsWith("data:")) continue;
-          const data = line.slice(5).trim();
-          if (!data || data === "[DONE]") continue;
-          try {
-            const json = JSON.parse(data);
-            // 不主动加 stream_options（有的接口不认会报错），接口自己带了 usage 就记下。
-            if (json?.usage) ctx.reportUsage?.(json.usage);
-            const delta = json?.choices?.[0]?.delta?.content ?? json?.choices?.[0]?.message?.content;
-            if (delta) {
-              full += delta;
-              ctx.terminal(delta);
-            }
-          } catch {
-            // ignore broken chunks
-          }
-        }
-      }
-      return full;
-    }
+  /** 流式请求一次（带不带工具都走这里）。 */
+  private stream(host: OpenAiStreamOptions["host"], model: string, messages: OpenAiLoopMessage[], tools: OpenAiToolDef[] | undefined, signal: AbortSignal) {
+    return streamOpenAiChat({
+      host,
+      url: `${baseUrl(this.agent)}/chat/completions`,
+      headers: authHeaders(this.agent),
+      model,
+      messages,
+      tools,
+      signal,
+      httpError: (status, body) => new Error(`API 返回 ${status}: ${body.slice(0, 500)}`),
+    });
   }
 
   async run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
     ctx.setSessionKey(`${this.id}:${runtimeKeyOf(ctx)}`);
-    await this.dispatch(ctx, input);
+    await this.dispatch(ctx, input, true);
   }
 
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
-    await this.dispatch(ctx, input);
+    await this.dispatch(ctx, input, false);
   }
 
   /** 一次性问答用：不写 ctx.terminal，直接拿完整回复文本。失败时抛出带原因的错误。 */
-  async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {
+  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[]; images?: string[] }): Promise<string | null> {
     const model = options?.model || this.agent.api?.defaultModel;
     if (!model) throw new Error(`${this.agent.name} 没有指定模型：请在这个自定义 Agent 的配置里填默认模型`);
-    let res: Response;
-    try {
-      res = await fetch(`${baseUrl(this.agent)}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders(this.agent) },
-        body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], stream: false }),
-      });
-    } catch (err) {
-      throw networkAskError(this.agent.name, err);
-    }
-    if (!res.ok) throw await httpAskError(this.agent.name, res);
-    const json = (await res.json()) as any;
-    const text = json?.choices?.[0]?.message?.content;
-    return typeof text === "string" && text.trim() ? text : null;
+    return askWithImages(options?.images, this.agent.name, async (images) => {
+      const content = openAiUserContent(prompt, images);
+      if (options?.mcpServers?.length) {
+        return askOpenAiWithTools(options.mcpServers, content, (messages, tools, host) =>
+          this.stream(host, model, messages, tools, AbortSignal.timeout(ASK_TIMEOUT_SEC * 1000))
+        );
+      }
+      let res: Response;
+      try {
+        res = await fetch(`${baseUrl(this.agent)}/chat/completions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...authHeaders(this.agent) },
+          body: JSON.stringify({ model, messages: [{ role: "user", content }], stream: false }),
+        });
+      } catch (err) {
+        throw networkAskError(this.agent.name, err);
+      }
+      if (!res.ok) throw await httpAskError(this.agent.name, res);
+      const json = (await res.json()) as any;
+      const text = json?.choices?.[0]?.message?.content;
+      return typeof text === "string" && text.trim() ? text : null;
+    });
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {
@@ -538,8 +543,8 @@ export class CustomCliAdapter implements AgentAdapter {
         return;
       }
       if (stderr.trim()) ctx.terminal(stderr);
-      if (code !== 0 && !stdout.trim()) {
-        ctx.agentMessage(`自定义 CLI Agent 调用失败（exit code ${code ?? "unknown"}）：\n${stderr.trim() || "没有输出"}`);
+      if (code !== 0) {
+        ctx.agentMessage(`自定义 CLI Agent 调用失败（exit code ${code ?? "unknown"}）：\n${[stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || "没有输出"}`);
         ctx.setStatus("failed");
         return;
       }

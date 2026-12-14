@@ -1,5 +1,7 @@
+import { RotateCcw, UserRound } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ModelPicker } from "../ModelPicker";
+import { CoordinatorAgentPanel, CoordinatorModelPanel, coordinatorSummary, Dropdown, TaskPoolChips } from "../AgentPool";
+import { DEFAULT_FAILOVER_POLICY } from "../FailoverPolicyEditor";
 import type {
   AgentDescriptor,
   Approval,
@@ -9,6 +11,7 @@ import type {
   QueuedMessage,
   Task,
   TaskEvent,
+  TaskFailoverPolicy,
   TaskFlowSnapshot,
   TaskMessage,
   TaskRecoveryAction,
@@ -96,10 +99,6 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   const [taskActionNote, setTaskActionNote] = useState("");
   const [togglingAutoAdvance, setTogglingAutoAdvance] = useState(false);
   const [showModelSwitch, setShowModelSwitch] = useState(false);
-  const [modelDraft, setModelDraft] = useState("");
-  const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
-  const [loadingModelOptions, setLoadingModelOptions] = useState(false);
-  const [savingModel, setSavingModel] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [renamingTitle, setRenamingTitle] = useState(false);
@@ -342,6 +341,8 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
     return agent.configured && allowed;
   });
   const canAgentHandoff = !isBusy && handoffCandidates.length > 0;
+  // AI 拆分的任务：主 Agent 叫「管家」，多出「子 Agent」「子模型」；手动转交出来的那一步不算拆分
+  const isSplitTask = Boolean(task.splitAgentPool) || (flow?.subtasks ?? []).some((subtask) => subtask.parentSubtaskId && !subtask.title.startsWith("转交："));
   const handoffSubtasks = flow?.subtasks ?? [];
   const successfulSubtaskStatuses = new Set(["done", "review"]);
   const subtaskById = new Map(handoffSubtasks.map((subtask) => [subtask.id, subtask]));
@@ -356,6 +357,17 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   const pendingPlanStatuses = new Set(["queued", "waiting", "running", "needs_approval"]);
   const hasPendingPlannedSubtasks = plannedSubtasks.some((subtask) => pendingPlanStatuses.has(subtask.status));
   const agentDescriptor = agents.find((agent) => agent.id === task.agentId) ?? null;
+  const failoverPolicy = task.failoverPolicy ?? DEFAULT_FAILOVER_POLICY;
+  const coordinator = coordinatorSummary(task.failoverPolicy);
+  const canPickCurrentModel = Boolean(agentDescriptor && agentDescriptor.kind !== "mock");
+  async function saveFailoverPolicy(policy: TaskFailoverPolicy) {
+    const updated = await api.setTaskFailoverPolicy(taskId, policy);
+    setTask(updated);
+    onTaskChanged();
+  }
+  const agentChipName = agentDescriptor?.role
+    ? `${agentDescriptor.role.icon ? `${agentDescriptor.role.icon} ` : ""}${agentDescriptor.name}（${agentDescriptor.role.baseAgentName}）`
+    : agentDescriptor?.name ?? task.agentKind;
   const supportsMcp = Boolean(agentDescriptor?.supportsMcp);
   const handoffTarget = agents.find((agent) => agent.id === agentHandoffAgentId) ?? null;
 
@@ -382,48 +394,6 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
       void errorDialog(err);
     } finally {
       setTogglingAutoAdvance(false);
-    }
-  }
-
-  async function openModelSwitch() {
-    if (!task) return;
-    setModelDraft(task.model ?? "");
-    setShowModelSwitch(true);
-    if (!agentDescriptor?.supportsModelSelection) return;
-    setLoadingModelOptions(true);
-    try {
-      setModelOptions(await api.listModels(agentDescriptor.id));
-    } catch (err) {
-      void errorDialog(err);
-    } finally {
-      setLoadingModelOptions(false);
-    }
-  }
-
-  async function refreshModelOptions() {
-    if (!agentDescriptor?.supportsModelSelection) return;
-    setLoadingModelOptions(true);
-    try {
-      setModelOptions(await api.listModels(agentDescriptor.id, true));
-    } catch (err) {
-      void errorDialog(err);
-    } finally {
-      setLoadingModelOptions(false);
-    }
-  }
-
-  async function saveModel() {
-    if (!task) return;
-    setSavingModel(true);
-    try {
-      const updated = await api.setTaskModel(task.id, modelDraft.trim() || null);
-      setTask(updated);
-      onTaskChanged();
-      setShowModelSwitch(false);
-    } catch (err) {
-      void errorDialog(err);
-    } finally {
-      setSavingModel(false);
     }
   }
 
@@ -685,17 +655,6 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
     }
   }
 
-  async function remove() {
-    const worktreeNote = task!.worktreeBranch ? `单独分支目录会删掉，分支 ${task!.worktreeBranch} 保留；目录里还有没提交的改动时，目录也会留着。` : "";
-    if (!(await confirmDialog(`会清空对话、日志、审批等记录，但不会撤销 Agent 已经改动的文件。${worktreeNote}`, { title: `删除任务「${task!.title}」？`, danger: true }))) return;
-    try {
-      await api.deleteTask(taskId);
-      onDeleted();
-    } catch (err) {
-      void errorDialog(err);
-    }
-  }
-
   function openWorkspaceSwitch() {
     setTargetWorkspaceId(task?.workspaceId ?? "");
     setShowWorkspaceSwitch(true);
@@ -742,6 +701,31 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
       setChangingWorkspace(false);
     }
   }
+
+  const taskActionPanel = activeActionMeta && (
+        <form className="task-action-panel" onSubmit={submitTaskAction}>
+          <div className="task-action-copy">
+            <strong>{activeActionMeta.title}</strong>
+            <span>{activeActionMeta.hint}</span>
+          </div>
+          <textarea
+            className="field"
+            rows={1}
+            value={taskActionNote}
+            onChange={(event) => setTaskActionNote(event.target.value)}
+            placeholder={activeActionMeta.placeholder}
+            autoFocus
+          />
+          <div className="task-action-buttons">
+            <button className="btn btn-primary btn-sm" type="submit" disabled={actionSubmitting || (activeActionMeta.required && !taskActionNote.trim())}>
+              {actionSubmitting ? "提交中..." : "确认"}
+            </button>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={closeTaskAction} disabled={actionSubmitting}>
+              取消
+            </button>
+          </div>
+        </form>
+  );
 
   return (
     <div className="detail-pane">
@@ -791,35 +775,156 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         </div>
         <div className="meta-row">
           <StatusBadge status={task.status} />
-          <span className="agent-meta-chip">
-            Agent：
-            {agentDescriptor?.role
-              ? `${agentDescriptor.role.icon ? `${agentDescriptor.role.icon} ` : ""}${agentDescriptor.name}（${agentDescriptor.role.baseAgentName}）`
-              : task.agentKind}
-            {canAgentHandoff && (
-              <button className="meta-inline-button" type="button" onClick={openAgentHandoff} disabled={dispatchingAgentHandoff}>
-                切换
-              </button>
-            )}
-          </span>
-          {task.subAgentId && <span>子 Agent：{task.subAgentId}</span>}
-          {agentDescriptor && agentDescriptor.kind !== "mock" && (
-            <span className="agent-meta-chip">
-              模型：{task.model || (agentDescriptor.defaultModel ? `默认（${agentDescriptor.defaultModel}）` : "默认")}
-              <button className="meta-inline-button" type="button" onClick={openModelSwitch}>
-                切换
-              </button>
-            </span>
+          {/* 点一下在下面展开下拉，不弹新窗口 */}
+          {handoffCandidates.length > 0 ? (
+            <Dropdown
+              className="agent-meta-chip"
+              open={showAgentHandoff}
+              onOpenChange={(open) => (open ? (canAgentHandoff ? openAgentHandoff() : setShowAgentHandoff(true)) : setShowAgentHandoff(false))}
+              label={<>{isSplitTask ? "管家" : "Agent"}：{agentChipName}{coordinator.agents > 0 ? " · 失败自动换" : ""}</>}
+              title="总管家失败时能换的 Agent；也可以现在手动换一个"
+            >
+              <CoordinatorAgentPanel policy={failoverPolicy} agents={handoffCandidates} currentAgentId={task.agentId} onSave={saveFailoverPolicy} />
+              {canAgentHandoff && (
+                <details className="manual-switch">
+                  <summary>现在就手动换一个 Agent 接着做</summary>
+                <form className="agent-handoff-panel" onSubmit={dispatchAgentHandoff}>
+                  <div className="agent-handoff-head">
+                    <strong>切换 Agent</strong>
+                    <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowAgentHandoff(false)}>
+                      关闭
+                    </button>
+                  </div>
+                  <div className="agent-handoff-grid">
+                    <label>
+                      <span>目标 Agent</span>
+                      <select className="field" value={agentHandoffAgentId} onChange={(event) => selectHandoffAgent(event.target.value)}>
+                        {handoffCandidates.map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agent.name} ({agent.kind})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span>模型</span>
+                      {handoffTarget?.supportsModelSelection ? (
+                        <select className="field" value={agentHandoffModel} onChange={(event) => setAgentHandoffModel(event.target.value)} disabled={loadingHandoffModels}>
+                          <option value="">{loadingHandoffModels ? "加载中…" : `默认（${handoffTarget.name} 自己决定）`}</option>
+                          {agentHandoffModel && !agentHandoffModelOptions.some((option) => option.id === agentHandoffModel) && (
+                            <option value={agentHandoffModel}>{agentHandoffModel}</option>
+                          )}
+                          {agentHandoffModelOptions.map((option) => (
+                            <option key={option.id} value={option.id}>
+                              {option.label}
+                              {option.id === handoffTarget.defaultModel ? "（默认）" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="field"
+                          value={agentHandoffModel}
+                          onChange={(event) => setAgentHandoffModel(event.target.value)}
+                          placeholder={handoffTarget ? `留空用 ${handoffTarget.name} 的默认模型` : "留空用默认模型"}
+                        />
+                      )}
+                    </label>
+                    <label>
+                      <span>子任务</span>
+                      <select className="field" value={agentHandoffSubtaskId} onChange={(event) => setAgentHandoffSubtaskId(event.target.value)}>
+                        <option value="">自动创建</option>
+                        {handoffSubtasks.map((subtask) => (
+                          <option key={subtask.id} value={subtask.id}>
+                            {subtask.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <label className="agent-handoff-prompt">
+                    <span>说明</span>
+                    <textarea
+                      className="field"
+                      rows={3}
+                      value={agentHandoffPrompt}
+                      onChange={(event) => setAgentHandoffPrompt(event.target.value)}
+                      placeholder="可以不写：会带上之前的对话，接手的 Agent 接着做"
+                    />
+                  </label>
+                  <div className="agent-handoff-actions">
+                    <button className="btn btn-primary btn-sm" type="submit" disabled={!agentHandoffAgentId || dispatchingAgentHandoff}>
+                      {dispatchingAgentHandoff ? "切换中..." : "切换并接着做"}
+                    </button>
+                  </div>
+                </form>
+                </details>
+              )}
+            </Dropdown>
+          ) : (
+            <span className="agent-meta-chip">{isSplitTask ? "管家" : "Agent"}：{agentChipName}</span>
           )}
+          {task.subAgentId && <span>子 Agent：{task.subAgentId}</span>}
+          {(canPickCurrentModel || handoffCandidates.length > 0) && (
+            <Dropdown
+              className="agent-meta-chip"
+              open={showModelSwitch}
+              onOpenChange={setShowModelSwitch}
+              label={
+                <>
+                  {isSplitTask ? "管家模型" : "模型"}：{canPickCurrentModel ? task.model || (agentDescriptor?.defaultModel ? `默认（${agentDescriptor.defaultModel}）` : "默认") : "默认"}
+                  {coordinator.models > 0 ? ` · 候补 ${coordinator.models} 个` : ""}
+                </>
+              }
+              title="这一轮用的模型；失败时能换的模型（可多选）"
+            >
+              <CoordinatorModelPanel
+                policy={failoverPolicy}
+                agents={handoffCandidates}
+                currentAgent={agentDescriptor}
+                currentModel={task.model ?? null}
+                onUseNow={async (model) => {
+                  const updated = await api.setTaskModel(task.id, model);
+                  setTask(updated);
+                  onTaskChanged();
+                }}
+                onSave={saveFailoverPolicy}
+              />
+            </Dropdown>
+          )}
+          {isSplitTask && handoffCandidates.length > 0 && <TaskPoolChips policy={failoverPolicy} agents={handoffCandidates} onSave={saveFailoverPolicy} />}
           {task.budgetLimitCny && <span>预算：¥{task.budgetLimitCny}</span>}
-          <span className="workspace-meta-chip">
-            工作区：{workspace?.name ?? "未知工作区"}
-            {workspaceCandidates.length > 1 && !isBusy && (
-              <button className="meta-inline-button" type="button" onClick={openWorkspaceSwitch}>
-                切换
-              </button>
-            )}
-          </span>
+          {workspaceCandidates.length > 1 && !isBusy ? (
+            <Dropdown
+              className="workspace-meta-chip"
+              open={showWorkspaceSwitch}
+              onOpenChange={(open) => (open ? openWorkspaceSwitch() : setShowWorkspaceSwitch(false))}
+              label={<>工作区：{workspace?.name ?? "未知工作区"}</>}
+              title="换工作区（只影响之后的执行）"
+            >
+                <form className="workspace-switch-panel" onSubmit={changeWorkspace}>
+                  <div className="workspace-switch-copy">
+                    <strong>切换工作区</strong>
+                    <span>只影响后续 Agent 执行位置，历史记录不会迁移。</span>
+                  </div>
+                  <select className="field" value={targetWorkspaceId} onChange={(event) => setTargetWorkspaceId(event.target.value)}>
+                    {workspaceCandidates.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} - {w.path}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="btn btn-primary btn-sm" type="submit" disabled={changingWorkspace || !targetWorkspaceId || targetWorkspaceId === task.workspaceId}>
+                    {changingWorkspace ? "切换中..." : "确认切换"}
+                  </button>
+                  <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowWorkspaceSwitch(false)}>
+                    取消
+                  </button>
+                </form>
+            </Dropdown>
+          ) : (
+            <span className="workspace-meta-chip">工作区：{workspace?.name ?? "未知工作区"}</span>
+          )}
           {task.permissionMode !== "supervised" && (
             <span style={{ color: task.permissionMode === "full" ? "var(--danger)" : "var(--warning)" }}>
               {task.permissionMode === "full" ? "完全访问权限" : "帮我批准"}
@@ -839,53 +944,8 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         </div>
       </div>
 
-      {showWorkspaceSwitch && (
-        <form className="workspace-switch-panel" onSubmit={changeWorkspace}>
-          <div className="workspace-switch-copy">
-            <strong>切换工作区</strong>
-            <span>只影响后续 Agent 执行位置，历史记录不会迁移。</span>
-          </div>
-          <select className="field" value={targetWorkspaceId} onChange={(event) => setTargetWorkspaceId(event.target.value)}>
-            {workspaceCandidates.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name} - {w.path}
-              </option>
-            ))}
-          </select>
-          <button className="btn btn-primary btn-sm" type="submit" disabled={changingWorkspace || !targetWorkspaceId || targetWorkspaceId === task.workspaceId}>
-            {changingWorkspace ? "切换中..." : "确认切换"}
-          </button>
-          <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowWorkspaceSwitch(false)}>
-            取消
-          </button>
-        </form>
-      )}
 
 
-      {showModelSwitch && (
-        <form className="workspace-switch-panel" onSubmit={(event) => { event.preventDefault(); void saveModel(); }}>
-          <div className="workspace-switch-copy">
-            <strong>切换模型</strong>
-            <span>只影响下一轮对话，不影响正在跑的这次。留空用 agent 默认模型。</span>
-          </div>
-          {agentDescriptor?.supportsModelSelection ? (
-            <div className="field-label-row">
-              <ModelPicker value={modelDraft} onChange={setModelDraft} options={modelOptions} loading={loadingModelOptions} />
-              <button className="btn btn-ghost btn-sm" type="button" onClick={refreshModelOptions} disabled={loadingModelOptions}>
-                刷新
-              </button>
-            </div>
-          ) : (
-            <ModelPicker value={modelDraft} onChange={setModelDraft} options={[]} />
-          )}
-          <button className="btn btn-primary btn-sm" type="submit" disabled={savingModel}>
-            {savingModel ? "保存中..." : "保存"}
-          </button>
-          <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowModelSwitch(false)}>
-            取消
-          </button>
-        </form>
-      )}
 
       {showSubtaskDispatch && nextRunnableSubtask && (
         <form className="agent-handoff-panel subtask-dispatch-panel" onSubmit={dispatchNextSubtask}>
@@ -933,78 +993,6 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         </form>
       )}
 
-      {showAgentHandoff && (
-        <form className="agent-handoff-panel" onSubmit={dispatchAgentHandoff}>
-          <div className="agent-handoff-head">
-            <strong>切换 Agent</strong>
-            <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowAgentHandoff(false)}>
-              关闭
-            </button>
-          </div>
-          <div className="agent-handoff-grid">
-            <label>
-              <span>目标 Agent</span>
-              <select className="field" value={agentHandoffAgentId} onChange={(event) => selectHandoffAgent(event.target.value)}>
-                {handoffCandidates.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name} ({agent.kind})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>模型</span>
-              {handoffTarget?.supportsModelSelection ? (
-                <select className="field" value={agentHandoffModel} onChange={(event) => setAgentHandoffModel(event.target.value)} disabled={loadingHandoffModels}>
-                  <option value="">{loadingHandoffModels ? "加载中…" : `默认（${handoffTarget.name} 自己决定）`}</option>
-                  {agentHandoffModel && !agentHandoffModelOptions.some((option) => option.id === agentHandoffModel) && (
-                    <option value={agentHandoffModel}>{agentHandoffModel}</option>
-                  )}
-                  {agentHandoffModelOptions.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                      {option.id === handoffTarget.defaultModel ? "（默认）" : ""}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  className="field"
-                  value={agentHandoffModel}
-                  onChange={(event) => setAgentHandoffModel(event.target.value)}
-                  placeholder={handoffTarget ? `留空用 ${handoffTarget.name} 的默认模型` : "留空用默认模型"}
-                />
-              )}
-            </label>
-            <label>
-              <span>子任务</span>
-              <select className="field" value={agentHandoffSubtaskId} onChange={(event) => setAgentHandoffSubtaskId(event.target.value)}>
-                <option value="">自动创建</option>
-                {handoffSubtasks.map((subtask) => (
-                  <option key={subtask.id} value={subtask.id}>
-                    {subtask.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <label className="agent-handoff-prompt">
-            <span>说明</span>
-            <textarea
-              className="field"
-              rows={3}
-              value={agentHandoffPrompt}
-              onChange={(event) => setAgentHandoffPrompt(event.target.value)}
-              placeholder="写给目标 Agent 的任务说明"
-            />
-          </label>
-          <div className="agent-handoff-actions">
-            <button className="btn btn-primary btn-sm" type="submit" disabled={!agentHandoffAgentId || !agentHandoffPrompt.trim() || dispatchingAgentHandoff}>
-              {dispatchingAgentHandoff ? "派发中..." : "派发"}
-            </button>
-          </div>
-        </form>
-      )}
 
       <div className="tabs">
         <div className="tab-strip">
@@ -1034,69 +1022,10 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
             {supportsUsageTab && <option value="usage">用量</option>}
           </select>
         </div>
-        <div className="tab-actions">
-          {canReview && (
-            <button className="btn btn-primary btn-sm" onClick={() => openTaskAction("approve")} disabled={approvingReview}>
-              验收通过
-            </button>
-          )}
-          {canReview && (
-            <button className="btn btn-attention btn-sm" onClick={() => openTaskAction("changes")} disabled={requestingChanges}>
-              要求修改
-            </button>
-          )}
-          {canRetry && (
-            <button className="btn btn-attention btn-sm" onClick={() => openTaskAction("retry")} disabled={retrying}>
-              重试
-            </button>
-          )}
-          {canDispatchNextSubtask && (
-            <button className="btn btn-primary btn-sm" onClick={openSubtaskDispatch} disabled={dispatchingSubtask}>
-              执行下个子任务
-            </button>
-          )}
-          {canHandoff && (
-            <button className="btn btn-ghost btn-sm" onClick={() => openTaskAction("human")} disabled={handoffing}>
-              转人工
-            </button>
-          )}
-          {isBusy && (
-            <button className="btn btn-danger btn-sm" onClick={stop} disabled={stopping}>
-              停止
-            </button>
-          )}
-          {!isBusy && (
-            <button className="btn btn-ghost btn-sm" onClick={remove} title="删除任务">
-              删除
-            </button>
-          )}
-        </div>
+
       </div>
 
-      {activeActionMeta && (
-        <form className="task-action-panel" onSubmit={submitTaskAction}>
-          <div className="task-action-copy">
-            <strong>{activeActionMeta.title}</strong>
-            <span>{activeActionMeta.hint}</span>
-          </div>
-          <textarea
-            className="field"
-            rows={1}
-            value={taskActionNote}
-            onChange={(event) => setTaskActionNote(event.target.value)}
-            placeholder={activeActionMeta.placeholder}
-            autoFocus
-          />
-          <div className="task-action-buttons">
-            <button className="btn btn-primary btn-sm" type="submit" disabled={actionSubmitting || (activeActionMeta.required && !taskActionNote.trim())}>
-              {actionSubmitting ? "提交中..." : "确认"}
-            </button>
-            <button className="btn btn-ghost btn-sm" type="button" onClick={closeTaskAction} disabled={actionSubmitting}>
-              取消
-            </button>
-          </div>
-        </form>
-      )}
+      {activeTaskAction === "changes" && taskActionPanel}
 
       {tab !== "approvals" && pendingApprovalList.length > 0 && (
         <section className="approval-popup" role="alert">
@@ -1122,6 +1051,22 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
             queue={queue}
             status={task.status}
             onMessageSent={refreshLiveState}
+            onPause={stop}
+            pausing={stopping}
+            responseActions={(canRetry || canHandoff) ? <>
+              <div className="chat-response-actions" role="group" aria-label="任务回复操作">
+                {canRetry && <button className="chat-response-action" type="button" onClick={() => openTaskAction("retry")} disabled={actionSubmitting} title="沿用当前任务上下文重试">
+                  <RotateCcw size={15} aria-hidden="true" />{retrying ? "重试中…" : "重试"}
+                </button>}
+                {task.status === "failed" && <button className="chat-response-action" type="button" onClick={() => setTab("flow")}>
+                  <RotateCcw size={15} aria-hidden="true" />改用其他 Agent / 模型
+                </button>}
+                {canHandoff && <button className="chat-response-action" type="button" onClick={() => openTaskAction("human")} disabled={actionSubmitting} title="暂停任务并交给人工处理">
+                  <UserRound size={15} aria-hidden="true" />{handoffing ? "处理中…" : "转人工"}
+                </button>}
+              </div>
+              {(activeTaskAction === "retry" || activeTaskAction === "human") && taskActionPanel}
+            </> : null}
             planMode={task.planMode}
             planModeSince={task.planModeSince}
             role={agentDescriptor?.role ? { roleId: agentDescriptor.role.roleId, name: agentDescriptor.name } : null}
@@ -1152,7 +1097,15 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         )}
         {tab === "flow" && (
           <Suspense fallback={<div className="workspace-loading">正在加载流程图…</div>}>
-            <FlowTab snapshot={flow} agents={agents} />
+            <FlowTab snapshot={flow} agents={agents} actions={(canReview || canDispatchNextSubtask) ? <>
+              {canReview && <button className="btn btn-primary btn-sm" onClick={() => openTaskAction("approve")} disabled={approvingReview}>
+                验收通过
+              </button>}
+              {canDispatchNextSubtask && <button className="btn btn-primary btn-sm" onClick={openSubtaskDispatch} disabled={dispatchingSubtask}>
+                执行下个子任务
+              </button>}
+              {activeTaskAction === "approve" && taskActionPanel}
+            </> : null} />
           </Suspense>
         )}
         {tab === "review" && <ReviewTab decisions={reviewDecisions} runs={flow?.runs ?? []} />}

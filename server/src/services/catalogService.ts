@@ -7,7 +7,8 @@ import { ProxyAgent } from "undici";
 import { config } from "../config.ts";
 import { readJsonFile, writeJsonAtomic } from "./jsonStore.ts";
 import { githubSkillEntryPath, installGithubSkills } from "./githubSkillService.ts";
-import { installStoreSkill, StoreApiError, storeRequest } from "./storeSkillService.ts";
+import { installStoreSkill, installedStoreSkillVersion, StoreApiError, storeRequest } from "./storeSkillService.ts";
+import { isNewerCatalogVersion } from "./catalogVersion.ts";
 import { createMcpServer, getMcpServer, updateMcpServer, type McpServerInput } from "./mcpServerService.ts";
 import {
   createResourceLibraryItem,
@@ -55,6 +56,10 @@ export interface CatalogItem {
   currency?: string;
   owned?: boolean;
   detailUrl?: string;
+  /** Show owned resources without a supported automatic installation recipe. */
+  installable?: boolean;
+  /** False for legacy library entries whose current version was not supplied by the store. */
+  versionKnown?: boolean;
 }
 
 interface CatalogFile {
@@ -259,6 +264,7 @@ export function parseCatalog(text: string, label: string, options: { store?: boo
         if (src?.type !== "github" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(src.repo ?? "") || typeof src.path !== "string") return "skill 需要 source: { type: github, repo, path }";
         if (src.path.split("/").some((part) => part === ".." || part === ".")) return "source.path 不合法";
       } else if (item.kind === "mcp") {
+        if (options.store && item.installable === false && webUrl(item.detailUrl)) return null;
         const mcp = item.mcp;
         if (!mcp || (mcp.transport === "stdio" ? !mcp.command : mcp.transport === "http" ? !mcp.url : true)) return "mcp 需要 transport 和 command / url";
         if ((mcp as { remoteType?: unknown }).remoteType === "sse") return "SSE 协议的远程 MCP 暂不支持";
@@ -342,6 +348,8 @@ export interface StoreLibrary {
   ids: Set<string>;
   /** 商店有 /library 时是完整条目；老商店只有 /purchases，这里是 null。 */
   items: CatalogItem[] | null;
+  warnings?: string[];
+  versions?: Map<string, string>;
 }
 
 /**
@@ -353,12 +361,21 @@ export async function fetchStoreLibrary(base: string, token: string, label = "�
     const res = await storeRequest<{ items?: unknown[] }>(base, "/library", { token });
     const parsed = parseCatalog(JSON.stringify({ version: 1, items: Array.isArray(res?.items) ? res.items : [] }), `${label}「我的库」`, { store: true });
     for (const item of parsed.items) item.owned = true;
-    return { ids: new Set(parsed.items.map((item) => item.id)), items: parsed.items };
+    return { ids: new Set(parsed.items.map((item) => item.id)), items: parsed.items, warnings: parsed.warnings };
   } catch (err) {
     if (!(err instanceof StoreApiError && err.status === 404)) throw err;
   }
-  const res = await storeRequest<{ items?: Array<{ skillId?: unknown }> }>(base, "/purchases", { token });
-  return { ids: new Set((Array.isArray(res?.items) ? res.items : []).map((item) => String(item?.skillId ?? "")).filter((id) => SAFE_ID.test(id))), items: null };
+  const res = await storeRequest<{ items?: Array<{ skillId?: unknown; version?: unknown }> }>(base, "/purchases", { token });
+  const versions = new Map<string, string>();
+  for (const item of res?.items ?? []) {
+    if (typeof item.skillId === "string" && SAFE_ID.test(item.skillId) && typeof item.version === "string" && item.version.trim()) versions.set(item.skillId, item.version.trim());
+  }
+  return {
+    ids: new Set((Array.isArray(res?.items) ? res.items : []).map((item) => String(item?.skillId ?? "")).filter((id) => SAFE_ID.test(id))),
+    items: null,
+    versions,
+    warnings: ["官网尚未提供统一「我的库」接口，当前仅同步 Skill；收藏的 MCP 和工具需官网更新后同步。"],
+  };
 }
 
 /**
@@ -374,14 +391,24 @@ async function mergeStoreLibrary(source: CatalogSource, token: string, items: Ca
     return;
   }
   const listed = new Map(items.map((item) => [item.id, item]));
+  warnings.push(...(library.warnings ?? []));
   const seen = seenStoreItems.get(source.url) ?? new Map<string, CatalogItem>();
   const full = new Map((library.items ?? []).map((item) => [item.id, item]));
   for (const id of library.ids) {
     const known = listed.get(id);
-    if (known) { known.owned = true; continue; }
+    const complete = full.get(id);
+    const version = library.versions?.get(id);
+    if (known) {
+      if (complete) Object.assign(known, complete);
+      else if (version) known.version = version;
+      known.owned = true;
+      continue;
+    }
     // 以前读目录时见过的（比如刚在官网加入库之前），沿用那时的名字和介绍。
-    const item: CatalogItem = full.get(id) ?? (seen.get(id) ? { ...seen.get(id)!, owned: true }
-      : { id, kind: "skill", version: "1", name: id, summary: "已在官网加入「我的库」（商店没有给出详情）。", tags: [], priceCents: 0, currency: "CNY", owned: true });
+    const item: CatalogItem = complete ?? {
+      ...(seen.get(id) ?? { id, kind: "skill", name: id, summary: "已在官网加入「我的库」（商店没有给出详情）。", tags: [], priceCents: 0, currency: "CNY" }),
+      version: version ?? "", versionKnown: Boolean(version), owned: true,
+    };
     items.push(item);
     listed.set(id, item);
   }
@@ -420,10 +447,13 @@ export async function getCatalog(force = false): Promise<CatalogView> {
       for (const item of loaded.items) {
         const record = installs[recordKey(source.id, item.id)];
         const live = record && targetExists(record) ? record : null;
+        const installedVersion = live && isStore(source) && item.kind === "skill"
+          ? installedStoreSkillVersion(source.id, item.id, source.url) ?? live.version
+          : live?.version ?? null;
         view.items.push({
           ...item, sourceId: source.id,
-          status: !live ? "not_installed" : live.version === item.version ? "installed" : "update",
-          installedVersion: live?.version ?? null,
+          status: !live ? "not_installed" : item.versionKnown !== false && isNewerCatalogVersion(item.version, installedVersion) ? "update" : "installed",
+          installedVersion,
           savedInputs: live ? publicInputs(item, live.inputs) : {},
         });
       }
@@ -435,7 +465,7 @@ export async function getCatalog(force = false): Promise<CatalogView> {
 }
 
 /**
- * 给推荐页用的精简目录：商店动辄上万条，页面只拿每组前几个、「我的库」里没装或有更新的，
+ * 给推荐页用的精简目录：商店动辄上万条，页面只拿每组前几个，以及「我的库」里的全部资源，
  * 以及真实的总数；搜索在这里做，商店的搜索结果最多给 STORE_SEARCH_LIMIT 条。普通目录条目少，全给。
  */
 export async function getCatalogPage(force = false, query = ""): Promise<CatalogView & { totals: CatalogTotals }> {
@@ -452,7 +482,7 @@ export async function getCatalogPage(force = false, query = ""): Promise<Catalog
     if (text && ![item.name, item.summary, ...(item.tags ?? [])].join(" ").toLowerCase().includes(text)) continue;
     if (!stores.has(item.sourceId)) { items.push(item); continue; }
     if (text) totals.storeMatched!++;
-    if (item.owned === true && item.status !== "installed") { items.push(item); continue; }
+    if (item.owned === true) { items.push(item); continue; }
     if (text) { if (totals.storeMatched! <= STORE_SEARCH_LIMIT) items.push(item); continue; }
     const shown = (shownPerGroup.get(groupKey) ?? 0) + 1;
     shownPerGroup.set(groupKey, shown);
@@ -509,6 +539,7 @@ export async function installCatalogItem(input: { sourceId: string; itemId: stri
   const loaded = await loadSource(source, false);
   const item = loaded.items.find((entry) => entry.id === input.itemId);
   if (!item) throw new Error("目录里没有这一项（可能已下架），请刷新");
+  if (item.installable === false) throw new Error(`「${item.name}」需要手动安装，请在官网查看安装说明`);
   const installs = readInstalls();
   const key = recordKey(source.id, item.id);
   const previous = installs[key] && targetExists(installs[key]!) ? installs[key]! : null;
@@ -521,6 +552,7 @@ export async function installCatalogItem(input: { sourceId: string; itemId: stri
   const warnings: string[] = [];
   let targetId: string;
   let hash = "";
+  let installedVersion = item.version;
 
   if (isStore(source) && item.kind === "skill") {
     if (!source.key) throw new Error("请先连接官网账号");
@@ -531,6 +563,7 @@ export async function installCatalogItem(input: { sourceId: string; itemId: stri
     }).catch((err) => { forgetStoreTokenOn(err, source.id, source.key); throw err; });
     warnings.push(...result.warnings);
     targetId = result.targetId;
+    installedVersion = result.version;
   } else if (item.kind === "skill") {
     const src = item.source!;
     const url = `https://github.com/${src.repo}/tree/${encodeURIComponent(src.ref || "HEAD")}/${src.path}`.replace(/\/$/, "");
@@ -564,7 +597,7 @@ export async function installCatalogItem(input: { sourceId: string; itemId: stri
 
   if (item.kind === "skill") moveResourcesToGroup("skill", [targetId], groupId);
   const next = readInstalls();
-  next[key] = { kind: item.kind, version: item.version, targetId, hash, inputs: values, installedAt: new Date().toISOString() };
+  next[key] = { kind: item.kind, version: installedVersion, targetId, hash, inputs: values, installedAt: new Date().toISOString() };
   writeJsonAtomic(installsPath(), next);
   return { kind: item.kind, targetId, action: previous ? "updated" : "installed", warnings };
 }

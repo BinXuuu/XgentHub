@@ -29,6 +29,20 @@ interface FieldDefinition {
 const envPath = path.resolve(config.serverRoot, "..", ".env");
 
 const schemas: Record<string, FieldDefinition[]> = {
+  "grok-build": [
+    { key: "GROK_BUILD_BIN", label: "Grok Build CLI", type: "text", placeholder: "grok", help: "官方 CLI。安装后在账号区登录 Grok；不在 PATH 中时填完整路径。", get: () => config.grokBuild.bin, apply: value => { config.grokBuild.bin = value || "grok"; } },
+    { key: "GROK_BUILD_MODEL", label: "默认模型", type: "text", placeholder: "留空使用 CLI 默认模型", get: () => config.grokBuild.defaultModel, apply: value => { config.grokBuild.defaultModel = value; } },
+    { key: "GROK_BUILD_TIMEOUT", label: "任务超时（秒）", type: "number", get: () => String(config.grokBuild.timeoutSec), apply: value => { config.grokBuild.timeoutSec = Math.max(30, Number(value || 3600)); } },
+  ],
+  "grok-bot": [
+    { key: "GROK_BOT_BIN", label: "社区 gbot CLI", type: "text", placeholder: "gbot", help: "安装 grok-bot-cli，并在 Grok Bot 桌面版登录。社区 CLI 的兼容性依赖桌面版版本。", get: () => config.grokBot.bin, apply: value => { config.grokBot.bin = value || "gbot"; } },
+    { key: "GROK_BOT_ID", label: "默认 Bot ID 或名称", type: "text", placeholder: "也可以在创建任务时选择 Bot", help: "任务与云端 Bot 绑定；本机文件、图片和 MCP 不会自动上传。", get: () => config.grokBot.defaultBot, apply: value => { config.grokBot.defaultBot = value; } },
+    { key: "GROK_BOT_TIMEOUT", label: "等待回复超时（秒）", type: "number", get: () => String(config.grokBot.timeoutSec), apply: value => { config.grokBot.timeoutSec = Math.max(30, Number(value || 1800)); } },
+  ],
+  "doubao-cli": [
+    { key: "DOUBAO_CLI_BIN", label: "豆包 CLI", type: "text", placeholder: "doubao", help: "先安装 @bytedance/doubao-cli，再使用账号区扫码登录。", get: () => config.doubaoCli.bin, apply: value => { config.doubaoCli.bin = value || "doubao"; } },
+    { key: "DOUBAO_CLI_TIMEOUT", label: "任务超时（秒）", type: "number", get: () => String(config.doubaoCli.timeoutSec), apply: value => { config.doubaoCli.timeoutSec = Math.max(30, Number(value || 900)); } },
+  ],
   openclaw: [
     {
       key: "OPENCLAW_BIN",
@@ -491,6 +505,39 @@ const schemas: Record<string, FieldDefinition[]> = {
       get: () => config.ollama.keepAlive,
       apply: (value) => {
         config.ollama.keepAlive = value.trim();
+      },
+    },
+  ],
+  strata: [
+    {
+      key: "STRATA_BASE_URL",
+      label: "Base URL",
+      type: "text",
+      placeholder: "留空 = 自动找本机正在运行的 Strata",
+      get: () => config.strata.baseUrl,
+      apply: (value) => {
+        config.strata.baseUrl = value.trim();
+      },
+    },
+    {
+      key: "STRATA_API_KEY",
+      label: "API Key",
+      type: "password",
+      secret: true,
+      placeholder: "留空 = 自动读取 Strata「API 服务」页上的密钥",
+      get: () => config.strata.apiKey,
+      apply: (value) => {
+        config.strata.apiKey = value.trim();
+      },
+    },
+    {
+      key: "STRATA_MODEL",
+      label: "默认模型",
+      type: "text",
+      placeholder: "留空 = 用 Strata 正在加载的模型",
+      get: () => config.strata.defaultModel,
+      apply: (value) => {
+        config.strata.defaultModel = value.trim();
       },
     },
   ],

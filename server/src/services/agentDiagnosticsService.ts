@@ -8,6 +8,8 @@ import { getCustomAgent } from "./customAgentService.ts";
 import { codexEnvForHome, codexHomeForAgent } from "./codexAccountService.ts";
 import { claudeEnvForAgent, claudeHomeForAgent, getClaudeAccount } from "./claudeAccountService.ts";
 import { resolveDshLaunch } from "../adapters/deepseekHarness.ts";
+import { fetchStrataModels } from "../adapters/strata.ts";
+import { refreshGrokLogin, runGrokCli } from "../adapters/grokCli.ts";
 import { canInstallCli, type CliInstallTarget } from "./cliInstallService.ts";
 import type {
   AgentAccountInfo,
@@ -129,6 +131,26 @@ function buildSetupStepsRaw(
   const subAgentCount = subAgents?.count ?? 0;
 
   switch (agentId) {
+    case "grok-build":
+      return [
+        step("安装 Grok Build CLI", statusOf(checks, "Grok Build CLI"), "使用 Grok 官方 CLI，在本机工作区执行任务。", [
+          ...install("grok-build"),
+          command("复制安装命令", process.platform === "win32" ? "irm https://x.ai/cli/unified/install.ps1 | iex" : "curl -fsSL https://x.ai/cli/unified/install.sh | bash"),
+          field("定位 CLI 路径", "GROK_BUILD_BIN"),
+        ]),
+        step("登录 Grok", statusOf(checks, "Grok 账号"), "点击上方账号区的登录按钮，在浏览器完成登录；与终端里的 grok 共用登录。", [command("复制登录命令", "grok login --oauth")]),
+        step("选择模型和等待时间", modelCount ? "ok" : "warn", "登录后刷新模型列表；留空时使用 CLI 默认模型。", [field("默认模型", "GROK_BUILD_MODEL"), field("任务超时", "GROK_BUILD_TIMEOUT")]),
+      ];
+    case "grok-bot":
+      return [
+        step("安装社区 gbot CLI", statusOf(checks, "Grok Bot 社区 CLI"), "通过社区 grok-bot-cli 接入，版本变化可能影响兼容性。", [
+          ...install("grok-bot", "安装社区 CLI", "安装社区 grok-bot-cli 0.12.5，需要 Node.js 22.19 或更高版本。"),
+          command("复制安装命令", `${NPM} install -g grok-bot-cli@0.12.5`),
+          url("社区项目", "https://github.com/ScriptedAlchemy/grok-bot-cli"), field("CLI 路径", "GROK_BOT_BIN"),
+        ]),
+        step("在 Grok Bot 桌面版登录", statusOf(checks, "Grok 账号"), "先安装官方桌面版并登录，再回到 Xgent 刷新。登录凭据由社区 CLI 读取，Xgent 不解密或保存凭据。", [url("下载 Grok Bot", "https://grok.com/product/download")]),
+        step("创建并选择 Bot", subAgentCount ? "ok" : "warn", "在桌面版创建 Bot，任务里可选择使用哪个 Bot。同一个 Bot 同时处理一个平台任务；工作区和附件不会自动同步到云端。", [field("默认 Bot", "GROK_BOT_ID")]),
+      ];
     case "codex":
       return [
         step(
@@ -266,7 +288,7 @@ function buildSetupStepsRaw(
             command("复制模型命令", "agy models"),
           ]
         ),
-        step("登录并选择模型", modelCount > 0 ? "ok" : "warn", `当前检测到 ${modelCount} 个模型。Antigravity 没有子 Agent，只需要模型选择。`, [
+        step("登录并选择模型", statusOf(checks, "账号访问验证", modelCount > 0 ? "ok" : "warn"), `当前检测到 ${modelCount} 个模型。模型列表和登录信息不能证明已通过 Google 账号验证；请在账号区查看访问状态并检查连接。`, [
           command("复制登录/打开命令", "agy"),
           field("定位默认模型", "ANTIGRAVITY_MODEL"),
           field("定位推理强度", "ANTIGRAVITY_EFFORT"),
@@ -304,6 +326,15 @@ function buildSetupStepsRaw(
           command("复制模型列表命令", "ollama list"),
           field("定位默认模型", "OLLAMA_MODEL"),
         ]),
+      ];
+    case "strata":
+      return [
+        step("打开 Strata 并加载模型", statusOf(checks, "Strata 服务"), "Strata 在本机跑开源大模型。打开 Strata 桌面版选一个模型加载好（或在终端运行 strata launch），Xgent Hub 会自动找到它的地址和 Key，不用手填。", [
+          url("Strata 主页", "https://github.com/Niko1221/Strata"),
+          command("复制终端启动命令", "strata launch"),
+          field("手动指定地址（一般不用）", "STRATA_BASE_URL"),
+        ]),
+        step("选择模型", modelCount > 0 ? "ok" : "warn", `当前读到 ${modelCount} 个模型；留空就用 Strata 正在加载的那个。`, [field("定位默认模型", "STRATA_MODEL")]),
       ];
     case "tokenezgo":
       return [
@@ -564,6 +595,28 @@ async function diagnoseBuiltin(
   claudeEnv: NodeJS.ProcessEnv | undefined = undefined
 ): Promise<boolean> {
   switch (agentId) {
+    case "grok-build":
+    case "grok-bot": {
+      const build = agentId === "grok-build";
+      if (!checkCli(checks, build ? "Grok Build CLI" : "Grok Bot 社区 CLI", build ? config.grokBuild.bin : config.grokBot.bin, { preferCmdShim: true })) {
+        nextSteps.push(build ? "安装官方 Grok Build CLI，再在账号区登录。" : "安装社区 grok-bot-cli，并在官方 Grok Bot 桌面版登录。");
+        return true;
+      }
+      const version = await runGrokCli(agentId, ["--version"]).catch(() => "无法读取版本");
+      addCheck(checks, "CLI 版本", version === "无法读取版本" ? "warn" : "ok", version);
+      addCheck(checks, "Grok 账号", account?.loggedIn ? "ok" : "warn", account?.loggedIn ? "已核验登录" : account?.statusMessage || (build ? "请在账号区登录 Grok" : "请先在 Grok Bot 桌面版登录，然后回来刷新"));
+      if (!account?.loggedIn) nextSteps.push(account?.statusMessage || (build ? "在上方账号区点击「登录 Grok 账号」。" : "在 Grok Bot 桌面版登录并创建 Bot，然后刷新本页。"));
+      if (!build) addCheck(checks, "执行位置", "ok", "云端 Bot；本机工作区不会自动同步。停止按钮只结束本地等待，云端任务请在 Grok Bot 中停止。");
+      break;
+    }
+    case "doubao-cli": {
+      if (!checkCli(checks, "豆包 CLI", config.doubaoCli.bin)) {
+        nextSteps.push("安装 @bytedance/doubao-cli 后，在账号区扫码登录。");
+        return true;
+      }
+      if (!account?.loggedIn) { addCheck(checks, "豆包账号", "warn", "请在账号区扫码登录"); nextSteps.push("使用豆包手机 App 扫码确认登录，然后刷新模型列表。"); }
+      break;
+    }
     case "codex": {
       if (!checkCli(checks, "Codex CLI", config.codex.bin, { preferCmdShim: true })) {
         nextSteps.push("安装：npm install -g @openai/codex，然后运行 codex login。");
@@ -695,6 +748,10 @@ async function diagnoseBuiltin(
         return true;
       }
       if (account?.email) addCheck(checks, "当前账号", "ok", `${account.email}（Antigravity 一台电脑只能登录一个账号）`);
+      if (account?.accessIssue) {
+        addCheck(checks, "账号访问验证", "warn", account.accessIssue.message);
+        nextSteps.push("在上方账号区打开 Google 验证页面，完成后点击检查连接；已登录不代表验证已通过。");
+      }
       if (config.antigravity.defaultModel) addCheck(checks, "默认模型", "ok", config.antigravity.defaultModel);
       break;
     }
@@ -722,6 +779,21 @@ async function diagnoseBuiltin(
       else {
         addCheck(checks, "Ollama API", "error", tags.text || `HTTP ${tags.status}`);
         nextSteps.push("启动 Ollama：ollama serve，或在 Windows 上用 xgent.bat start 让 Xgent Hub 一起带起 Ollama。");
+      }
+      break;
+    }
+    case "strata": {
+      const result = await fetchStrataModels();
+      if (!result.instance) {
+        addCheck(checks, "Strata 服务", "error", result.error ?? "没找到正在运行的 Strata");
+        nextSteps.push("打开 Strata 桌面版并加载一个模型，或在终端运行 strata launch。");
+      } else {
+        const how = { config: "配置里填的地址", desktop: "自动找到，Strata「API 服务」页上的地址", local: "自动找到，Strata 内部的模型服务", probe: "试端口找到" }[result.instance.source];
+        addCheck(checks, "Strata 服务", result.error ? "error" : "ok", `${result.instance.baseUrl}/v1（${how}）${result.error ? `：${result.error}` : ""}`);
+        const keyFromConfig = Boolean(config.strata.apiKey) && result.instance.apiKey === config.strata.apiKey.trim();
+        if (result.instance.keyRejected) addCheck(checks, "API Key", "error", config.strata.apiKey ? "配置里填的和自动读到的 Key 都不对；本机用的话把配置里的 API Key 清空" : "自动读到的 Key 不对；请在 Strata「API 服务」页确认密钥");
+        else addCheck(checks, "API Key", result.instance.apiKey ? "ok" : "warn", result.instance.apiKey ? (keyFromConfig ? "用配置里填的" : "已自动读取") : "Strata 没开 Key");
+        if (result.models.length) addCheck(checks, "模型", "ok", result.models.map((model) => model.id).join("、"));
       }
       break;
     }
@@ -792,6 +864,7 @@ export async function diagnoseAgent(agentId: string): Promise<AgentDiagnostics> 
   const adapter = getAdapter(agentId);
   if (!adapter) throw new Error(`未知 agent: ${agentId}`);
 
+  if (agentId === "grok-build" || agentId === "grok-bot") await refreshGrokLogin(agentId, true);
   const descriptor = toDescriptor(adapter);
   const checks: AgentDiagnosticCheck[] = [];
   const nextSteps: string[] = [];
@@ -804,7 +877,7 @@ export async function diagnoseAgent(agentId: string): Promise<AgentDiagnostics> 
   const builtinKey = codexHome ? "codex" : isClaude ? "claude-code" : agentId;
   // 默认 Claude 账号一般不用带目录；指定了 CLAUDE_CONFIG_DIR（应用版用自己的登录文件夹）时复制出去的命令要带上。
   const accountHome = codexHome ?? getClaudeAccount(agentId)?.home ?? (isClaude && process.env.CLAUDE_CONFIG_DIR ? process.env.CLAUDE_CONFIG_DIR : null);
-  const cliKinds = new Set(["codex", "claude-code", "codebuddy", "deepseek-harness", "antigravity", "ark-cli", "openclaw"]);
+  const cliKinds = new Set(["codex", "claude-code", "codebuddy", "deepseek-harness", "antigravity", "ark-cli", "doubao-cli", "openclaw", "grok-build", "grok-bot"]);
   addCheck(
     checks,
     "Agent 配置",

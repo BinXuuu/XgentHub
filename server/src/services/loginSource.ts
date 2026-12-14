@@ -21,6 +21,8 @@ export interface LoginSource {
 }
 
 const SHARED_WITH: Partial<Record<AgentKind, string>> = {
+  "grok-build": "终端里的 grok 命令",
+  "grok-bot": "Grok Bot 桌面版和社区 gbot 命令",
   codex: "Codex 桌面版、VS Code 里的 Codex 插件和终端里的 codex 命令",
   "claude-code": "终端里的 claude 命令（Claude Code 命令行）",
   codebuddy: "WorkBuddy 桌面版和终端里的 codebuddy 命令",
@@ -36,6 +38,10 @@ function samePath(a: string, b: string): boolean {
 
 function location(kind: AgentKind, home: string): string | null {
   switch (kind) {
+    case "grok-build":
+      return "grok whoami --format json（登录凭据由官方 CLI 管理）";
+    case "grok-bot":
+      return "gbot doctor / gbot bots list（桌面登录和网关会话由社区 CLI 管理）";
     case "codex":
       return path.join(home, "auth.json");
     case "claude-code":

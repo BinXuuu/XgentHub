@@ -17,6 +17,7 @@ if (args[0] === "app-server") {
   const logRpc = (entry) => process.env.FAKE_CODEX_LOG && fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify(entry) + "\n");
   let nextServerId = 1000;
   const waiting = new Map();
+  let wakeSlowTurn = null;
   const ask = (method, params) =>
     new Promise((resolve) => {
       const id = nextServerId++;
@@ -69,7 +70,11 @@ if (args[0] === "app-server") {
     }
     notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: "m1", text: `来自 ${process.env.CODEX_HOME ?? "默认目录"}${note}` } });
     notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 7 }, total: {} } });
-    if (text.includes("慢一点")) await new Promise((resolve) => setTimeout(resolve, 60_000));
+    // 慢一点：一直等，直到被停止或收到插话（turn/steer）
+    if (text.includes("慢一点")) await new Promise((resolve) => {
+      wakeSlowTurn = resolve;
+      setTimeout(resolve, 60_000);
+    });
     notify("turn/completed", { threadId, turn: { id: turnId, status: "completed", error: null, items: [] } });
   };
   let buffer = "";
@@ -95,6 +100,15 @@ if (args[0] === "app-server") {
         reply({ turn: { id: "fake-turn", status: "inProgress", items: [] } });
         const text = (msg.params.input ?? []).map((part) => part.text ?? "").join("\n");
         void runTurn(msg.params.threadId, text);
+      } else if (msg.method === "turn/steer") {
+        if (msg.params.expectedTurnId !== "fake-turn") {
+          out({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "expectedTurnId does not match the active turn" } });
+          continue;
+        }
+        reply({ turnId: "fake-turn" });
+        const steerText = (msg.params.input ?? []).map((part) => part.text ?? "").join(" ");
+        notify("item/completed", { threadId: msg.params.threadId, turnId: "fake-turn", item: { type: "agentMessage", id: "m-steer", text: `收到插话：${steerText}` } });
+        wakeSlowTurn?.();
       } else if (msg.method === "turn/interrupt") {
         reply({});
         notify("turn/completed", { threadId: msg.params.threadId, turn: { id: "fake-turn", status: "interrupted", error: null, items: [] } });

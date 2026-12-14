@@ -4,7 +4,9 @@ import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
 import { countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
+import { askWithImages, type ChatImage } from "./chatImages.ts";
 import type { OpenAiChatMessage } from "./chatImages.ts";
+import { ApiConversationStore, apiSystemPrompt, openAiCodec } from "./apiConversation.ts";
 
 type ChatMessage = OpenAiChatMessage;
 
@@ -18,7 +20,7 @@ interface OpenAIResponse {
   choices?: OpenAIChoice[];
 }
 
-const conversations = new Map<string, ChatMessage[]>();
+const conversations = new ApiConversationStore<ChatMessage>(openAiCodec);
 const runningDoubaoRequests = new Map<string, AbortController>();
 
 function baseUrl(): string {
@@ -138,7 +140,7 @@ async function streamChatCompletion(ctx: TaskRuntimeContext, model: string, mess
 }
 
 /** 一次性问答用：不写 ctx.terminal，直接拿完整回复文本。查不到/失败返回 null。 */
-async function askOnce(prompt: string, requestedModel?: string | null): Promise<string | null> {
+async function askOnce(prompt: string, images: ChatImage[], requestedModel?: string | null): Promise<string | null> {
   if (!config.doubao.apiKey) throw new Error("Doubao 还没有配置 API Key（DOUBAO_API_KEY）");
   const model = requestedModel || config.doubao.defaultModel;
   if (!model) throw new Error("Doubao 没有指定模型：请选一个模型，或设置 DOUBAO_MODEL");
@@ -147,7 +149,7 @@ async function askOnce(prompt: string, requestedModel?: string | null): Promise<
     res = await fetch(`${baseUrl()}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], stream: false }),
+      body: JSON.stringify({ model, messages: [{ role: "user", content: openAiUserContent(prompt, images) }], stream: false }),
     });
   } catch (err) {
     throw networkAskError("Doubao", err);
@@ -158,7 +160,7 @@ async function askOnce(prompt: string, requestedModel?: string | null): Promise<
   return text.trim() ? text : null;
 }
 
-async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
+async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolean): Promise<void> {
   if (!config.doubao.apiKey) {
     ctx.agentMessage("Doubao 尚未配置 API key：请在左侧点击 Doubao，填入 DOUBAO_API_KEY。");
     ctx.setStatus("failed");
@@ -176,13 +178,12 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
 
   const images = readChatImages(input.images, ctx.log, "Doubao");
 
-  const history = conversations.get(runtimeKeyOf(ctx)) ?? [
-    {
-      role: "system",
-      content: "你是通过 Xgent Hub 调用的豆包/火山方舟模型。请简洁、准确地回答，并在涉及代码时给出可执行建议。",
-    },
-  ];
-  history.push({ role: "user", content: openAiUserContent(input.text, images) });
+  const { messages: history, commit } = conversations.prepare(
+    ctx,
+    apiSystemPrompt("你是通过 Xgent Hub 调用的豆包/火山方舟模型。请简洁、准确地回答，并在涉及代码时给出可执行建议。", ctx),
+    { role: "user", content: openAiUserContent(input.text, images) },
+    { fresh }
+  );
 
   const controller = new AbortController();
   runningDoubaoRequests.set(runtimeKeyOf(ctx), controller);
@@ -192,8 +193,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
       { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: "Doubao" },
       () => streamChatCompletion(ctx, model, history, controller.signal)
     );
-    history.push({ role: "assistant", content: reply });
-    conversations.set(runtimeKeyOf(ctx), history);
+    commit(reply);
     ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
@@ -236,15 +236,15 @@ export class DoubaoAdapter implements AgentAdapter {
 
   async run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
     ctx.setSessionKey(`doubao-${runtimeKeyOf(ctx)}`);
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, true);
   }
 
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, false);
   }
 
-  async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {
-    return askOnce(prompt, options?.model);
+  async ask(prompt: string, options?: { model?: string | null; images?: string[] }): Promise<string | null> {
+    return askWithImages(options?.images, "Doubao", (images) => askOnce(prompt, images, options?.model));
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

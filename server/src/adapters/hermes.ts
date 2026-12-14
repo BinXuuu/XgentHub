@@ -2,13 +2,12 @@ import { config } from "../config.ts";
 import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
+import type { OllamaChatMessage } from "./chatImages.ts";
+import { ApiConversationStore, apiSystemPrompt, ollamaCodec } from "./apiConversation.ts";
 
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
+type ChatMessage = OllamaChatMessage;
 
-const conversations = new Map<string, ChatMessage[]>();
+const conversations = new ApiConversationStore<ChatMessage>(ollamaCodec);
 const runningHermesRequests = new Map<string, AbortController>();
 
 async function streamChatCompletion(
@@ -92,17 +91,15 @@ async function askOnce(prompt: string, requestedModel?: string | null): Promise<
   return typeof text === "string" && text.trim() ? text : null;
 }
 
-async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
+async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolean): Promise<void> {
   const text = input.text;
   if (input.images.length) ctx.log(`Hermes 是纯文本模型服务，暂不支持图片附件，已忽略 ${input.images.length} 张图片`);
-  const history = conversations.get(runtimeKeyOf(ctx)) ?? [
-    {
-      role: "system",
-      content:
-        "你是 Hermes，一个通过 Xgent Hub 调用的本机模型服务。请像一名结对编程助手一样简洁地回答问题、给出代码建议。",
-    },
-  ];
-  history.push({ role: "user", content: text });
+  const { messages: history, commit } = conversations.prepare(
+    ctx,
+    apiSystemPrompt("你是 Hermes，一个通过 Xgent Hub 调用的本机模型服务。请像一名结对编程助手一样简洁地回答问题、给出代码建议。", ctx),
+    { role: "user", content: text },
+    { fresh }
+  );
 
   const model = ctx.model || config.hermes.model;
   const controller = new AbortController();
@@ -110,8 +107,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
   ctx.setStatus("running");
   try {
     const reply = await streamChatCompletion(ctx, model, history, controller.signal);
-    history.push({ role: "assistant", content: reply });
-    conversations.set(runtimeKeyOf(ctx), history);
+    commit(reply);
     ctx.agentMessage(reply || "(空响应)");
     ctx.setStatus("review");
   } catch (err) {
@@ -148,11 +144,11 @@ export class HermesAdapter implements AgentAdapter {
 
   async run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
     ctx.setSessionKey(`hermes-${runtimeKeyOf(ctx)}`);
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, true);
   }
 
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, false);
   }
 
   async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {

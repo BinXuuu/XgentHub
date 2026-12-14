@@ -91,6 +91,15 @@ export function storeSkillEntryPath(sourceId: string, itemId: string): string {
   return path.join(storeSkillsRoot(), safeSegment(sourceId), safeSegment(itemId), "SKILL.md");
 }
 
+/** The downloaded package is authoritative when old catalog install records used a placeholder. */
+export function installedStoreSkillVersion(sourceId: string, itemId: string, base: string): string | null {
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(path.dirname(storeSkillEntryPath(sourceId, itemId)), SOURCE_FILE), "utf8"));
+    if (data.sourceId !== sourceId || data.itemId !== itemId || data.store !== base) return null;
+    return typeof data.version === "string" && data.version.trim() ? data.version.trim() : null;
+  } catch { return null; }
+}
+
 function pathKey(value: string): string {
   return process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
 }

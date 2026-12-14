@@ -25,6 +25,7 @@ function rowToSubtask(row: any): Subtask {
     title: row.title,
     status: row.status,
     assignedAgentId: row.assigned_agent_id,
+    model: row.model ?? null,
     dependencyIds: safeJsonParse(row.dependency_ids, []) as string[],
     plannedPrompt: row.planned_prompt ?? null,
     createdAt: row.created_at,
@@ -209,6 +210,8 @@ export function createPlannedSubtasksFromPlan(task: Task, plan: MultiAgentPlan):
 
   // 最后统一加一个"汇总结果"：等所有分支（没有被别的子任务依赖的那些）都完成，交回给主任务的 Agent 汇总给用户。
   // 它的 prompt 要等派发时才拼（得带上各子任务的结果），这里先放一个标记。
+  // 只有一个子任务时不用汇总：它自己的回复已经在对话里了，再让总管家复述一遍只是多花一轮。
+  if (plan.subtasks.length === 1) return created;
   const dependedOn = new Set(plan.subtasks.flatMap((item) => item.dependsOn));
   const sinkIds = plan.subtasks
     .filter((item) => !dependedOn.has(item.index))

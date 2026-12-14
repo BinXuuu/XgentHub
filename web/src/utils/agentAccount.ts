@@ -10,6 +10,8 @@ export function accountLabel(account: AgentAccountInfo): string {
 
 export function authModeLabel(account: AgentAccountInfo): string {
   switch (account.authMode) {
+    case "grok":
+      return "Grok 账号";
     case "chatgpt":
       return "ChatGPT 账号";
     case "claudeai":
@@ -20,6 +22,8 @@ export function authModeLabel(account: AgentAccountInfo): string {
       return "WorkBuddy 账号";
     case "deepseek":
       return "DeepSeek 账号";
+    case "doubao":
+      return "豆包账号";
     case "volcengine":
       return "火山引擎账号";
     case "apikey":

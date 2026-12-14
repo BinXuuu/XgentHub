@@ -261,10 +261,14 @@ export async function getMachineConfigDiscovery(): Promise<MachineConfigDiscover
   const openclaw = discoverCommand("openclaw");
   const claudeCode = discoverClaudeCode();
   const antigravity = discoverCommand("agy", [process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe") : ""]);
+  const grokBuild = discoverCommand("grok", [path.join(os.homedir(), ".grok", "bin", process.platform === "win32" ? "grok.exe" : "grok")]);
+  const grokBot = discoverCommand("gbot");
   const arkCli = discoverCommand("arkcli");
   const codeBuddy = discoverCommand("codebuddy");
 
   const items: MachineConfigDiscoveryItem[] = [
+    makeItem({ id: "grok-build-bin", agentId: "grok-build", label: "Grok Build CLI", envKey: "GROK_BUILD_BIN", currentValue: envMap.GROK_BUILD_BIN ?? config.grokBuild.bin, discoveredValue: grokBuild?.value, source: grokBuild?.source, defaults: ["grok"] }),
+    makeItem({ id: "grok-bot-bin", agentId: "grok-bot", label: "Grok Bot 社区 CLI", envKey: "GROK_BOT_BIN", currentValue: envMap.GROK_BOT_BIN ?? config.grokBot.bin, discoveredValue: grokBot?.value, source: grokBot?.source, defaults: ["gbot"] }),
     makeItem({
       id: "codex-bin",
       agentId: "codex",

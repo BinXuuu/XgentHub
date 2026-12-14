@@ -6,6 +6,7 @@ import { config, selfNodeEnv } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { cliAvailable, killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
+import { askWorkDir } from "./askWorkDir.ts";
 import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
@@ -498,7 +499,7 @@ export class OpenClawAdapter implements AgentAdapter {
     if (options?.model) args.push("--model", options.model);
     let result: OpenClawRunResult;
     try {
-      result = await runOpenclaw(args, process.cwd(), { timeoutMs: ASK_TIMEOUT_MS + 10_000 });
+      result = await runOpenclaw(args, askWorkDir(), { timeoutMs: ASK_TIMEOUT_MS + 10_000 });
     } catch (err) {
       throw new Error(`启动 OpenClaw 失败：${(err as Error).message}`);
     }

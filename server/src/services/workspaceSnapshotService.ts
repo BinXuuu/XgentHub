@@ -358,8 +358,8 @@ export function restoreSnapshot(
  * 清理撤回快照：超过 SNAPSHOT_KEEP_DAYS 天的、以及每个任务最新 SNAPSHOT_KEEP_PER_TASK 轮以外的都删掉，
  * 再把影子仓库里没人用的 ref 删掉、gc 回收空间。删任务/删工作区留下的孤儿 ref 也一起清。
  */
-export async function pruneSnapshots(now = Date.now()): Promise<{ removed: number; workspaces: number }> {
-  const cutoff = new Date(now - SNAPSHOT_KEEP_DAYS * 24 * 60 * 60 * 1000).toISOString();
+export async function pruneSnapshots(now = Date.now(), keepDays = SNAPSHOT_KEEP_DAYS): Promise<{ removed: number; workspaces: number }> {
+  const cutoff = new Date(now - keepDays * 24 * 60 * 60 * 1000).toISOString();
   const rows = db.prepare("SELECT id, task_id, created_at FROM workspace_snapshots ORDER BY created_at DESC, rowid DESC").all() as {
     id: string;
     task_id: string;

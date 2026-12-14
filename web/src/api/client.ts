@@ -1,6 +1,10 @@
 import type {
+  NotificationChannelKind, NotificationChannelStatus, NotificationChannelLogin,
   MessageSearchHit,
   NotificationPreferences,
+  WecomBotStatus,
+  WecomAppStatus,
+  WecomAppPatch,
   DataBackup,
   DataBackupList,
   DataRestoreResult,
@@ -21,8 +25,11 @@ import type {
   DomainEvent,
   FileChange,
   PreviewLink,
+  TaskGitDiff,
   TaskGitStatus,
   LeftoverWorktree,
+  MaintenanceSettings,
+  StorageReport,
   UsageStats,
   ModelPrice,
   PhoneAccessStatus,
@@ -72,6 +79,7 @@ import type {
   SystemCommandResult,
   SystemPathInput,
   Task,
+  TaskFailoverPolicy,
   TaskEvent,
   TaskFlowSnapshot,
   TaskMessage,
@@ -146,6 +154,9 @@ export const api = {
   cancelAgentLogin: (loginId: string) => request<BrowserLoginSession>(`/agent-login/${encodeURIComponent(loginId)}`, { method: "DELETE" }),
   agentAccountLogout: (agentId: string) => request<{ ok: boolean }>(`/agents/${agentPath(agentId)}/account-logout`, { method: "POST" }),
   clearAgentApiKey: (agentId: string) => request<{ ok: boolean }>(`/agents/${agentPath(agentId)}/account-api-key`, { method: "DELETE" }),
+  setAgentDashboardQuota: (agentId: string, visible: boolean) =>
+    request<{ agentId: string; showQuotaOnDashboard: boolean }>(`/agents/${agentPath(agentId)}/dashboard-quota`, { method: "PUT", body: JSON.stringify({ visible }) }),
+  checkAgentConnection: (agentId: string) => request<{ ok: boolean; message: string }>(`/agents/${agentPath(agentId)}/check-connection`, { method: "POST" }),
   getAgentConfig: (agentId: string) => request<AgentConfigResponse>(`/agents/${agentPath(agentId)}/config`),
   updateAgentConfig: (agentId: string, values: Record<string, string>) =>
     request<AgentConfigResponse>(`/agents/${agentPath(agentId)}/config`, { method: "PUT", body: JSON.stringify({ values }) }),
@@ -154,7 +165,7 @@ export const api = {
   getCliInstallJob: (jobId: string) => request<CliInstallJob>(`/agent-setup/install/${encodeURIComponent(jobId)}`),
   listModels: (agentId: string, refresh = false) =>
     request<ModelOption[]>(`/agents/${agentPath(agentId)}/models${refresh ? "?refresh=1" : ""}`),
-  getAgentUsage: (agentId: string) => request<{ text: string | null }>(`/agents/${agentPath(agentId)}/usage`),
+  getAgentUsage: (agentId: string, refresh = false) => request<{ text: string | null; authenticated?: boolean | null }>(`/agents/${agentPath(agentId)}/usage${refresh ? "?refresh=1" : ""}`),
   listSubAgents: (agentId: string, refresh = false) =>
     request<ModelOption[]>(`/agents/${agentPath(agentId)}/sub-agents${refresh ? "?refresh=1" : ""}`),
   listHosts: () => request<Host[]>("/hosts"),
@@ -334,6 +345,8 @@ export const api = {
   planMultiAgentTask: (input: { prompt: string; workspaceId?: string | null; plannerAgentId: string }) =>
     request<MultiAgentPlan>("/tasks/plan-multi-agent", { method: "POST", body: JSON.stringify(input) }),
   getTask: (id: string) => request<Task>(`/tasks/${id}`),
+  setTaskFlags: (id: string, flags: { pinned?: boolean; archived?: boolean }) =>
+    request<Task>(`/tasks/${id}/flags`, { method: "PUT", body: JSON.stringify(flags) }),
   renameTask: (id: string, title: string) =>
     request<Task>(`/tasks/${id}/title`, { method: "PUT", body: JSON.stringify({ title }) }),
   createTask: (input: {
@@ -351,6 +364,7 @@ export const api = {
     autoAdvancePlan?: boolean;
     /** AI 智能拆分：第一条需求到了再拆，只分给这些 Agent / 角色。 */
     splitAgentPool?: string[];
+    failoverPolicy?: TaskFailoverPolicy;
     planMode?: boolean;
     /** 在单独的分支目录（git worktree）里干活。 */
     useWorktree?: boolean;
@@ -398,7 +412,8 @@ export const api = {
   stopTask: (taskId: string) => request<{ ok: boolean }>(`/tasks/${taskId}/stop`, { method: "POST" }),
   retryTask: (taskId: string, note?: string) =>
     request<TaskRecoveryAction>(`/tasks/${taskId}/retry`, { method: "POST", body: JSON.stringify({ note }) }),
-  redoSubtask: (taskId: string, subtaskId: string, input: { note?: string; agentId?: string | null }) =>
+  setTaskFailoverPolicy: (taskId: string, policy: TaskFailoverPolicy) => request<Task>(`/tasks/${taskId}/failover-policy`, { method: "PUT", body: JSON.stringify(policy) }),
+  redoSubtask: (taskId: string, subtaskId: string, input: { note?: string; agentId?: string | null; model?: string | null }) =>
     request<TaskRecoveryAction>(`/tasks/${taskId}/subtasks/${encodeURIComponent(subtaskId)}/redo`, { method: "POST", body: JSON.stringify(input) }),
   handoffTask: (taskId: string, note?: string) =>
     request<TaskRecoveryAction>(`/tasks/${taskId}/handoff`, { method: "POST", body: JSON.stringify({ note }) }),
@@ -419,9 +434,19 @@ export const api = {
   getUsageStats: (days: number) => request<UsageStats>(`/usage/stats?days=${days}`),
   setModelPrice: (model: string, price: ModelPrice | null) =>
     request<Record<string, ModelPrice>>("/usage/prices", { method: "PUT", body: JSON.stringify({ model, price }) }),
+  getStorageReport: () => request<StorageReport>("/settings/storage"),
+  cleanupStorage: (target: "snapshots" | "attachments" | "database", snapshotKeepDays?: number) =>
+    request<{ message: string; freedBytes: number; report: StorageReport }>("/settings/storage/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ target, snapshotKeepDays }),
+    }),
+  getMaintenanceSettings: () => request<MaintenanceSettings>("/settings/maintenance"),
+  updateMaintenanceSettings: (patch: Partial<Pick<MaintenanceSettings, "keepAwake" | "resumeAfterRestart">>) =>
+    request<MaintenanceSettings>("/settings/maintenance", { method: "PUT", body: JSON.stringify(patch) }),
   listLeftoverWorktrees: () => request<LeftoverWorktree[]>("/worktrees/leftover"),
   deleteLeftoverWorktree: (name: string) => request<{ ok: boolean }>(`/worktrees/leftover/${encodeURIComponent(name)}`, { method: "DELETE" }),
   getTaskGit: (taskId: string) => request<TaskGitStatus>(`/tasks/${taskId}/git`),
+  getTaskGitDiff: (taskId: string, mode: "uncommitted" | "base") => request<TaskGitDiff>(`/tasks/${taskId}/git/diff?mode=${mode}`),
   commitTaskGit: (taskId: string, message: string) =>
     request<{ hash: string; subject: string; fileCount: number; status: TaskGitStatus }>(`/tasks/${taskId}/git/commit`, { method: "POST", body: JSON.stringify({ message }) }),
   mergeTaskGit: (taskId: string) => request<{ hash: string; fastForward: boolean; base: string }>(`/tasks/${taskId}/git/merge`, { method: "POST" }),
@@ -449,6 +474,18 @@ export const api = {
   getNotificationPreferences: () => request<NotificationPreferences>("/notifications/preferences"),
   updateNotificationPreferences: (patch: Partial<NotificationPreferences>) =>
     request<NotificationPreferences>("/notifications/preferences", { method: "PUT", body: JSON.stringify(patch) }),
+  getWecomBot: () => request<WecomBotStatus>("/notifications/wecom"),
+  getNotificationChannels: () => request<NotificationChannelStatus[]>("/notifications/channels"),
+  updateNotificationChannel: (kind: NotificationChannelKind, patch: { enabled?: boolean; values?: Record<string, string>; categories?: Partial<NotificationPreferences>; clear?: boolean }) => request<NotificationChannelStatus>(`/notifications/channels/${kind}`, { method: "PUT", body: JSON.stringify(patch) }),
+  testNotificationChannel: (kind: NotificationChannelKind) => request<NotificationChannelStatus>(`/notifications/channels/${kind}/test`, { method: "POST" }),
+  notificationChannelLogin: (kind: "wechat" | "whatsapp", action: "start" | "status" | "cancel", account?: string) => request<NotificationChannelLogin>(`/notifications/openclaw/${kind}/${action}`, action === "status" ? undefined : { method: "POST", body: JSON.stringify({ account }) }),
+  getOpenclawChannelStatus: () => request<{ kind: "wechat" | "whatsapp"; accounts: { account: string; configured: boolean; linked: boolean | null; connected: boolean | null; running: boolean }[] }[]>("/notifications/openclaw/status"),
+  updateWecomBot: (patch: { webhook?: string; clear?: boolean; enabled?: boolean; categories?: Partial<NotificationPreferences> }) =>
+    request<WecomBotStatus>("/notifications/wecom", { method: "PUT", body: JSON.stringify(patch) }),
+  testWecomBot: () => request<WecomBotStatus>("/notifications/wecom/test", { method: "POST" }),
+  getWecomApp: () => request<WecomAppStatus>("/notifications/wecom-app"),
+  updateWecomApp: (patch: WecomAppPatch) => request<WecomAppStatus>("/notifications/wecom-app", { method: "PUT", body: JSON.stringify(patch) }),
+  testWecomApp: () => request<WecomAppStatus>("/notifications/wecom-app/test", { method: "POST" }),
   listMemory: (input: { workspaceId?: string; taskId?: string; agentId?: string; limit?: number } = {}) => {
     const params = new URLSearchParams();
     if (input.workspaceId) params.set("workspaceId", input.workspaceId);
@@ -465,6 +502,10 @@ export const api = {
     request<QueuedMessage>(`/tasks/${taskId}/queue`, { method: "POST", body: JSON.stringify({ content, images }) }),
   removeQueueItem: (taskId: string, itemId: string) =>
     request<{ ok: boolean }>(`/tasks/${taskId}/queue/${itemId}`, { method: "DELETE" }),
+  updateQueueItem: (taskId: string, itemId: string, content: string) =>
+    request<QueuedMessage>(`/tasks/${taskId}/queue/${itemId}`, { method: "PUT", body: JSON.stringify({ content }) }),
+  sendQueuedNow: (taskId: string, itemId: string) =>
+    request<{ mode: "sent" | "steered" }>(`/tasks/${taskId}/queue/${itemId}/send-now`, { method: "POST" }),
   reorderQueue: (taskId: string, orderedIds: string[]) =>
     request<QueuedMessage[]>(`/tasks/${taskId}/queue/reorder`, { method: "PUT", body: JSON.stringify({ orderedIds }) }),
 

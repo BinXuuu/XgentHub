@@ -226,7 +226,19 @@ export function selectTurnKnowledge(groupIds: string[], query: string, relevantL
       pool.push(...entries);
     }
   }
-  return [...always, ...rankRelevant(pool, query, relevantLimit)];
+  return [...always, ...rankRelevant(pool, query, relevantLimit).map(clipRelevantEntry)];
+}
+
+/** 按相关度挑出来的大组条目，每条最多带多少字（单条最长能存 1.2 万字，5 条全文一轮就是 6 万字）。 */
+export const RELEVANT_ENTRY_MAX_CHARS = 1500;
+
+function clipRelevantEntry(entry: KnowledgeEntry): KnowledgeEntry {
+  const content = entry.content.trim();
+  if (content.length <= RELEVANT_ENTRY_MAX_CHARS) return entry;
+  return {
+    ...entry,
+    content: `${content.slice(0, RELEVANT_ENTRY_MAX_CHARS).trimEnd()}\n……（这条较长，只放了开头 ${RELEVANT_ENTRY_MAX_CHARS} 字；需要后面的内容请告诉用户去知识库「${entry.title}」里看，或请用户贴过来）`,
+  };
 }
 
 export function getKnowledgeEntriesByIds(ids: string[]): KnowledgeEntry[] {

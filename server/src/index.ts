@@ -1,4 +1,8 @@
 import Fastify from "fastify";
+import { keepAwake } from "./services/keepAwakeService.ts";
+import { applyCallbackServer, getWecomAppStatus } from "./services/wecomAppService.ts";
+import { getMaintenanceSettings } from "./services/maintenanceSettings.ts";
+import { registerMaintenanceRoutes } from "./routes/maintenance.ts";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
@@ -67,6 +71,7 @@ registerSystemRoutes(app);
 registerGatewayRoutes(app);
 registerNotificationRoutes(app);
 registerUsageRoutes(app);
+registerMaintenanceRoutes(app);
 registerMemoryRoutes(app);
 registerButlerRoutes(app);
 registerResourceLibraryRoutes(app);
@@ -107,6 +112,19 @@ app
     startDataBackupSchedule((message) => console.log(`[backup] ${message}`));
     startSnapshotPruneSchedule((message) => console.log(`[snapshots] ${message}`));
     startAutomationScheduler((message) => console.log(`[定时任务] ${message}`));
+    // Agent 干活时不让电脑睡眠（设置里可以关）
+    keepAwake.watch();
+    // 企业微信自建应用：开了的话，单独开一个只收企业微信消息的端口
+    void applyCallbackServer().then(() => {
+      const status = getWecomAppStatus();
+      if (status.listening) console.log(`[企业微信] 收消息端口 ${status.callbackPort} 已打开`);
+      else if (status.listenError) console.log(`[企业微信] 收消息端口没打开：${status.listenError}`);
+    });
+    // 服务重启后自动接着跑被中断的任务（设置里打开才做，默认关：会花 token）
+    if (recovered.taskIds.length && getMaintenanceSettings().resumeAfterRestart) {
+      const resumed = taskManager.resumeInterruptedTasks(recovered.taskIds);
+      console.log(`[recovery] 已自动接着做 ${resumed.length} 个被中断的任务`);
+    }
     if (!config.adminToken) {
       app.log.warn("未设置 ADMIN_TOKEN：当前处于本机开发模式，任何能访问该端口的人都可以直接使用，请尽快在 .env 中设置 ADMIN_TOKEN。");
     }

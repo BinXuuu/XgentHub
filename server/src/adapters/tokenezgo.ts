@@ -9,11 +9,13 @@ import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
 import { countOpenAiImages, IMAGE_TOKEN_ESTIMATE, openAiContentText, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
+import { askWithImages, type ChatImage } from "./chatImages.ts";
 import type { OpenAiChatMessage } from "./chatImages.ts";
+import { ApiConversationStore, apiSystemPrompt, openAiCodec } from "./apiConversation.ts";
 
 type ChatMessage = OpenAiChatMessage;
 
-const conversations = new Map<string, ChatMessage[]>();
+const conversations = new ApiConversationStore<ChatMessage>(openAiCodec);
 const runningTokenEzgoRequests = new Map<string, AbortController>();
 
 function baseUrl(): string {
@@ -100,7 +102,7 @@ async function streamChatCompletion(
 }
 
 /** 一次性问答用：不写 ctx.terminal、不走网关预算检查，直接拿完整回复文本。查不到/失败返回 null。 */
-async function askOnce(prompt: string, selectedModel?: string | null): Promise<string | null> {
+async function askOnce(prompt: string, images: ChatImage[], selectedModel?: string | null): Promise<string | null> {
   if (!config.tokenezgo.apiKey) throw new Error("推荐 API 中转站还没有配置 API Key（TOKENEZGO_API_KEY）");
   const model = selectedModel || config.tokenezgo.defaultModel;
   if (!model) throw new Error("推荐 API 中转站没有指定模型：请选一个模型，或设置 TOKENEZGO_MODEL");
@@ -109,7 +111,7 @@ async function askOnce(prompt: string, selectedModel?: string | null): Promise<s
     res = await fetch(`${baseUrl()}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], stream: false }),
+      body: JSON.stringify({ model, messages: [{ role: "user", content: openAiUserContent(prompt, images) }], stream: false }),
     });
   } catch (err) {
     throw networkAskError("推荐 API 中转站", err);
@@ -120,7 +122,7 @@ async function askOnce(prompt: string, selectedModel?: string | null): Promise<s
   return typeof text === "string" && text.trim() ? text : null;
 }
 
-async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
+async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolean): Promise<void> {
   if (!config.tokenezgo.apiKey) {
     ctx.agentMessage("推荐 API 中转站尚未配置 API Key：请打开 TokenEZGO（https://tokenezgo.com）充值后获取 Key，再回到配置页填写 TOKENEZGO_API_KEY。");
     ctx.setStatus("failed");
@@ -136,13 +138,12 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
 
   const images = readChatImages(input.images, ctx.log, "推荐 API 中转站");
 
-  const history = conversations.get(runtimeKeyOf(ctx)) ?? [
-    {
-      role: "system",
-      content: "你是通过 Xgent Hub 推荐 API 中转站调用的模型。请像结对编程助手一样简洁、准确地回答。",
-    },
-  ];
-  history.push({ role: "user", content: openAiUserContent(input.text, images) });
+  const { messages: history, commit } = conversations.prepare(
+    ctx,
+    apiSystemPrompt("你是通过 Xgent Hub 推荐 API 中转站调用的模型。请像结对编程助手一样简洁、准确地回答。", ctx),
+    { role: "user", content: openAiUserContent(input.text, images) },
+    { fresh }
+  );
   const requestText = history.map((message) => `${message.role}: ${openAiContentText(message.content)}`).join("\n\n");
   // 图片按每张约 IMAGE_TOKEN_ESTIMATE 个 token 粗估进本地账本。
   const imageTokens = () => countOpenAiImages(history) * IMAGE_TOKEN_ESTIMATE;
@@ -175,8 +176,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput): Promise<void
       `推荐网关本地账本：${usageRecord.totalTokens} tokens，估算 ¥${usageRecord.estimatedCostCny}` +
         `${usageRecord.budgetExceeded ? "，已超过单任务预算" : ""}`
     );
-    history.push({ role: "assistant", content: reply });
-    conversations.set(runtimeKeyOf(ctx), history);
+    commit(reply);
     ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
@@ -240,15 +240,15 @@ export class TokenEzgoAdapter implements AgentAdapter {
 
   async run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
     ctx.setSessionKey(`tokenezgo-${runtimeKeyOf(ctx)}`);
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, true);
   }
 
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
-    await dispatch(ctx, input);
+    await dispatch(ctx, input, false);
   }
 
-  async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {
-    return askOnce(prompt, options?.model);
+  async ask(prompt: string, options?: { model?: string | null; images?: string[] }): Promise<string | null> {
+    return askWithImages(options?.images, "推荐 API 中转站", (images) => askOnce(prompt, images, options?.model));
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

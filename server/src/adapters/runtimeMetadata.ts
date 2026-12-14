@@ -1,10 +1,11 @@
 import type { AgentKind, AgentRuntimeProfile, RuntimeKind } from "../types.ts";
 
 export function runtimeKindFromAgentKind(kind: AgentKind): RuntimeKind {
+  if (kind === "grok-build" || kind === "grok-bot") return "cli";
   if (kind === "mock") return "mock";
-  if (kind === "ollama") return "local";
+  if (kind === "ollama" || kind === "strata") return "local";
   if (kind === "custom-cli" || kind === "custom-api") return "custom";
-  if (kind === "codex" || kind === "claude-code" || kind === "codebuddy" || kind === "deepseek-harness" || kind === "openclaw" || kind === "antigravity" || kind === "ark-cli") return "cli";
+  if (kind === "codex" || kind === "claude-code" || kind === "codebuddy" || kind === "deepseek-harness" || kind === "openclaw" || kind === "antigravity" || kind === "ark-cli" || kind === "doubao-cli") return "cli";
   if (kind === "tokenezgo" || kind === "doubao" || kind === "hermes") return "api";
   return "unknown";
 }
@@ -25,6 +26,16 @@ const BASE: AgentRuntimeProfile = {
 };
 
 const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
+  "grok-build": {
+    ...BASE, kind: "cli", executionKind: "external-cli", toolBoundary: "preflight-gated",
+    canReadWorkspace: true, canWriteWorkspace: true, canExecuteCommands: true,
+    supportsImages: true, supportsResume: true,
+    notes: ["Official Grok Build ACP; tool permission requests are routed to Xgent approvals."],
+  },
+  "grok-bot": {
+    ...BASE, kind: "cli", executionKind: "external-cli", toolBoundary: "preflight-gated", supportsResume: true,
+    notes: ["Community gbot CLI. Bots run on their cloud computer; local workspace files and MCP servers are not mounted.", "Stop cancels local waiting only; cloud work must be stopped in Grok Bot."],
+  },
   mock: {
     ...BASE,
     kind: "mock",
@@ -133,6 +144,12 @@ const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
     supportsImages: true,
     notes: ["Official OpenAI-compatible API gateway; local cost ledger is estimated. Images are sent as image_url parts (text-only retry if the model refuses)."],
   },
+  "doubao-cli": {
+    ...BASE, kind: "cli", executionKind: "external-cli", toolBoundary: "preflight-gated",
+    canReadWorkspace: true, canWriteWorkspace: true, canExecuteCommands: true,
+    supportsStop: true, supportsResume: true,
+    notes: ["Doubao CLI ACP; tool permission requests are routed to Xgent approvals."],
+  },
   doubao: {
     ...BASE,
     kind: "api",
@@ -155,6 +172,14 @@ const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
     toolBoundary: "chat-only",
     supportsImages: true,
     notes: ["Local Ollama chat API; no workspace tools. Images go to vision models (text-only retry otherwise)."],
+  },
+  strata: {
+    ...BASE,
+    kind: "local",
+    executionKind: "local-service",
+    toolBoundary: "chat-only",
+    supportsImages: true,
+    notes: ["Local Strata OpenAI-compatible API, found automatically; no workspace tools. Reasoning is shown in the terminal, the answer in chat."],
   },
   "custom-api": {
     ...BASE,

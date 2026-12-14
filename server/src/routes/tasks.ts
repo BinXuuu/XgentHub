@@ -11,14 +11,14 @@ import { startSSE } from "./sseHelper.ts";
 import { searchMessages } from "../services/messageSearchService.ts";
 import { createPreviewLink, previewSecurityHeaders, resolvePreviewRequest } from "../services/filePreviewService.ts";
 import { getWorkspace } from "../services/workspaceService.ts";
-import { commitAll, commitsAheadOf, draftCommitMessage, getGitStatus, mergeBranchInto, pushCurrentBranch } from "../services/gitService.ts";
+import { commitAll, commitsAheadOf, draftCommitMessage, getGitStatus, getWorkingDiff, mergeBranchInto, pushCurrentBranch } from "../services/gitService.ts";
 import { recordAudit } from "../services/auditService.ts";
-import type { ApprovalDecision, MultiAgentPlan, PermissionMode } from "../types.ts";
+import type { ApprovalDecision, MultiAgentPlan, PermissionMode, TaskFailoverPolicy } from "../types.ts";
 
 interface CreateTaskBody {
   agentId: string;
   workspaceId: string;
-  title: string;
+  title?: string;
   prompt?: string;
   images?: string[];
   model?: string;
@@ -29,6 +29,7 @@ interface CreateTaskBody {
   multiAgentPlan?: MultiAgentPlan;
   autoAdvancePlan?: boolean;
   splitAgentPool?: string[];
+  failoverPolicy?: TaskFailoverPolicy;
   planMode?: boolean;
   useWorktree?: boolean;
 }
@@ -156,18 +157,20 @@ export function registerTaskRoutes(app: FastifyInstance) {
       multiAgentPlan,
       autoAdvancePlan,
       splitAgentPool,
+      failoverPolicy,
       planMode,
       useWorktree,
     } = req.body ?? ({} as CreateTaskBody);
-    if (!agentId || !workspaceId || !title?.trim()) {
+    // 名称可以不填：taskManager.createTask 会用需求开头或工作区名字
+    if (!agentId || !workspaceId) {
       reply.code(400);
-      return { error: "agentId / workspaceId / title 均为必填项" };
+      return { error: "agentId / workspaceId 均为必填项" };
     }
     try {
       const task = taskManager.createTask({
         agentId,
         workspaceId,
-        title: title.trim(),
+        title: title?.trim() ?? "",
         prompt: prompt?.trim() ?? "",
         images,
         model,
@@ -177,6 +180,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
         autoPlanSubtasks,
         multiAgentPlan,
         autoAdvancePlan,
+        failoverPolicy,
         splitAgentPool: Array.isArray(splitAgentPool) ? splitAgentPool.filter((item) => typeof item === "string") : undefined,
         planMode: Boolean(planMode),
         useWorktree: useWorktree === true,
@@ -223,6 +227,19 @@ export function registerTaskRoutes(app: FastifyInstance) {
       return taskManager.renameTask(req.params.id, title, "admin");
     } catch (err) {
       reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  // 置顶 / 归档：{ pinned?: boolean, archived?: boolean }
+  app.put<{ Params: { id: string }; Body: { pinned?: unknown; archived?: unknown } }>("/api/tasks/:id/flags", { preHandler: requireAuth }, async (req, reply) => {
+    const flags: { pinned?: boolean; archived?: boolean } = {};
+    if (typeof req.body?.pinned === "boolean") flags.pinned = req.body.pinned;
+    if (typeof req.body?.archived === "boolean") flags.archived = req.body.archived;
+    try {
+      return taskManager.setTaskFlags(req.params.id, flags, "admin");
+    } catch (err) {
+      reply.code(/未知任务/.test((err as Error).message) ? 404 : 400);
       return { error: (err as Error).message };
     }
   });
@@ -428,6 +445,22 @@ export function registerTaskRoutes(app: FastifyInstance) {
     }
   });
 
+  // Diff 页另外两种看法：mode=uncommitted 这个文件夹里全部没提交的改动；mode=base 跟主分支比（从分出来到现在，含没提交的）
+  app.get<{ Params: { id: string }; Querystring: { mode?: string } }>("/api/tasks/:id/git/diff", { preHandler: requireAuth }, async (req, reply) => {
+    const task = taskManager.getTask(req.params.id);
+    if (!task) {
+      reply.code(404);
+      return { error: "任务不存在" };
+    }
+    const mode = req.query.mode === "base" ? "base" : "uncommitted";
+    try {
+      return await getWorkingDiff(taskManager.getTaskWorkDir(task.id), mode, task.worktreeBase);
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
   const gitBusy = (taskId: string): string | null => {
     const status = taskManager.getTask(taskId)?.status;
     return status === "running" || status === "needs_approval" ? "Agent 还在干活，等这一轮结束再操作 Git" : null;
@@ -613,6 +646,34 @@ export function registerTaskRoutes(app: FastifyInstance) {
     }
   );
 
+  // 改排队中一条消息的文字
+  app.put<{ Params: { id: string; itemId: string }; Body: { content?: unknown } }>(
+    "/api/tasks/:id/queue/:itemId",
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      try {
+        return taskManager.updateQueueItem(req.params.id, req.params.itemId, typeof req.body?.content === "string" ? req.body.content : "", "admin");
+      } catch (err) {
+        reply.code(400);
+        return { error: (err as Error).message };
+      }
+    }
+  );
+
+  // 排队中的一条马上发：Agent 空着就直接发，在干活就插话（支持的话）
+  app.post<{ Params: { id: string; itemId: string } }>(
+    "/api/tasks/:id/queue/:itemId/send-now",
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      try {
+        return await taskManager.sendQueuedNow(req.params.id, req.params.itemId, "admin");
+      } catch (err) {
+        reply.code(400);
+        return { error: (err as Error).message };
+      }
+    }
+  );
+
   app.put<{ Params: { id: string }; Body: ReorderQueueBody }>(
     "/api/tasks/:id/queue/reorder",
     { preHandler: requireAuth },
@@ -645,12 +706,17 @@ export function registerTaskRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post<{ Params: { id: string; subtaskId: string }; Body: { note?: string | null; agentId?: string | null } }>(
+  app.put<{ Params: { id: string }; Body: TaskFailoverPolicy }>("/api/tasks/:id/failover-policy", { preHandler: requireAuth }, async (req, reply) => {
+    try { return taskManager.setFailoverPolicy(req.params.id, req.body, "admin"); }
+    catch (error) { return reply.code(400).send({ error: (error as Error).message }); }
+  });
+
+  app.post<{ Params: { id: string; subtaskId: string }; Body: { note?: string | null; agentId?: string | null; model?: string | null } }>(
     "/api/tasks/:id/subtasks/:subtaskId/redo",
     { preHandler: requireAuth },
     async (req, reply) => {
       try {
-        return taskManager.redoSubtask(req.params.id, req.params.subtaskId, { note: req.body?.note ?? null, agentId: req.body?.agentId ?? null }, "admin");
+        return taskManager.redoSubtask(req.params.id, req.params.subtaskId, { note: req.body?.note ?? null, agentId: req.body?.agentId ?? null, model: req.body?.model }, "admin");
       } catch (err) {
         reply.code(400);
         return { error: (err as Error).message };
@@ -672,10 +738,11 @@ export function registerTaskRoutes(app: FastifyInstance) {
     { preHandler: requireAuth },
     async (req, reply) => {
       const agentId = textField(req.body?.agentId, "agentId");
-      const prompt = textField(req.body?.prompt, "prompt");
-      if (!agentId || !prompt) {
+      // 说明可以不写（taskManager 会带上之前的对话并用默认说法）
+      const prompt = textField(req.body?.prompt, "prompt") ?? "";
+      if (!agentId) {
         reply.code(400);
-        return { error: "agentId / prompt 为必填项" };
+        return { error: "agentId 为必填项" };
       }
       try {
         taskManager.dispatchAgentHandoff(

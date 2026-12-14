@@ -3,6 +3,9 @@ import { db } from "../db/index.ts";
 import { bus } from "../eventBus.ts";
 import type { NotificationItem, NotificationLevel } from "../types.ts";
 import { shouldPopup } from "./notificationPreferences.ts";
+import { forwardNotificationToWecom } from "./wecomBotService.ts";
+import { forwardNotificationToWecomApp } from "./wecomAppService.ts";
+import { forwardNotificationToChannels } from "./notificationChannelService.ts";
 
 function now(): string {
   return new Date().toISOString();
@@ -49,6 +52,11 @@ export function createNotification(input: {
   const notification = rowToNotification(db.prepare("SELECT * FROM notifications WHERE id = ?").get(id));
   // popup：按「设置 → 消息通知」里选的类别决定弹不弹系统通知（网页和应用版都看这个）。
   bus.publishNotification({ ...notification, popup: shouldPopup(notification) });
+  // 设置里填了企业微信群机器人的话，按选的类别转发到群里（手机上能收到）。不等它发完。
+  void forwardNotificationToWecom(notification);
+  // 企业微信自建应用：私聊发给设置里的成员，回复就能接着指挥这个任务。
+  void forwardNotificationToWecomApp(notification);
+  void forwardNotificationToChannels(notification).catch(() => undefined);
   return notification;
 }
 

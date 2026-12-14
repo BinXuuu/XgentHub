@@ -1,3 +1,8 @@
+import { config } from "../config.ts";
+import { startBrowserLogin } from "./browserLogin.ts";
+import { refreshDoubaoLogin, runDoubaoCommand } from "../adapters/doubaoCli.ts";
+import { refreshGrokLogin, runGrokCli, type GrokKind } from "../adapters/grokCli.ts";
+import { openGrokBotLogin } from "./grokBotLoginService.ts";
 import {
   codexHomeForAgent,
   createCodexAccount,
@@ -37,10 +42,14 @@ export type AccountKind = "codex" | "claude-code" | CliAccountKind;
 type AccountTarget =
   | { kind: "codex"; home: string }
   | { kind: "claude-code" }
+  | { kind: "doubao-cli" }
   | { kind: "antigravity" }
+  | { kind: GrokKind }
   | { kind: "cli"; cliKind: CliAccountKind; home: string | null };
 
 function targetOf(agentId: string): AccountTarget {
+  if (agentId === "grok-build" || agentId === "grok-bot") return { kind: agentId };
+  if (agentId === "doubao-cli") return { kind: "doubao-cli" };
   const codexHome = codexHomeForAgent(agentId);
   if (codexHome) return { kind: "codex", home: codexHome };
   if (claudeHomeForAgent(agentId)) return { kind: "claude-code" };
@@ -79,6 +88,20 @@ export async function loginAgentAccount(
   input: { method?: "browser" | "apikey"; apiKey?: string; baseUrl?: string }
 ): Promise<{ message: string; opened: boolean; loginId?: string }> {
   const target = targetOf(agentId);
+  if (target.kind === "grok-bot") {
+    if (input.method === "apikey") throw new Error("Grok Bot 使用桌面版账号登录");
+    return openGrokBotLogin();
+  }
+  if (target.kind === "grok-build") {
+    if (input.method === "apikey") throw new Error("请在这里使用 Grok 账号登录；API Key 请在 CLI 中单独配置");
+    const session = startBrowserLogin({ agentId, label, exe: config.grokBuild.bin, args: ["login", "--oauth"], openBrowser: true });
+    return { opened: true, loginId: session.id, message: "请在浏览器完成 Grok 登录。" };
+  }
+  if (target.kind === "doubao-cli") {
+    if (input.method === "apikey") throw new Error("豆包 CLI 使用扫码账号登录");
+    const session = startBrowserLogin({ agentId, label, exe: config.doubaoCli.bin, args: ["login", "--qr=png"], openBrowser: false });
+    return { opened: true, loginId: session.id, message: "请用豆包手机 App 扫码确认登录。" };
+  }
   if (target.kind === "antigravity") {
     const result = await openAntigravityWindow();
     return result.opened ? { opened: true, message: "已在这台电脑上打开 Antigravity，按窗口里的提示登录。" } : result;
@@ -103,7 +126,10 @@ export async function loginAgentAccount(
 
 export async function logoutAgentAccount(agentId: string): Promise<void> {
   const target = targetOf(agentId);
-  if (target.kind === "codex") await logoutCodex(target.home);
+  if (target.kind === "grok-build") { await runGrokCli(target.kind, ["logout"]); await refreshGrokLogin(target.kind, true); }
+  else if (target.kind === "grok-bot") throw new Error("请在 Grok Bot 桌面版中退出或切换账号，然后回来刷新");
+  else if (target.kind === "doubao-cli") { await runDoubaoCommand(["logout"]); await refreshDoubaoLogin(); }
+  else if (target.kind === "codex") await logoutCodex(target.home);
   else if (target.kind === "claude-code") await logoutClaude(agentId);
   else if (target.kind === "cli") throw new Error("这个 Agent 没有单独的退出登录，要换账号点「换个账号登录」");
   else throw new Error("Antigravity 请在 agy 里退出登录");

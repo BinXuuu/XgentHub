@@ -142,3 +142,25 @@ export async function withImageFallback<T>(
 
 /** 告诉用户这次图片没发出去（放在回复最前面）。 */
 export const IMAGES_DROPPED_NOTICE = "> 这个模型看不了图片，这次只发了文字。想让它看图，请换一个支持图片（视觉 / 多模态）的模型。\n\n";
+
+/**
+ * 聊天（一次性问答）带图片：只会对话的 Agent 读不了本地文件，图片要真的放进请求里。
+ * call(images) 发一次请求；模型不收图片时去掉图片、只发文字再问一次，回答前加说明。
+ */
+export async function askWithImages(
+  paths: string[] | undefined,
+  label: string,
+  call: (images: ChatImage[]) => Promise<string | null>
+): Promise<string | null> {
+  const images = paths?.length ? readChatImages(paths, (message) => console.warn(`[聊天图片] ${message}`), label) : [];
+  if (!images.length) return call([]);
+  try {
+    return await call(images);
+  } catch (err) {
+    const message = (err as Error).message ?? "";
+    if (!looksLikeImageRejection(message) && !/HTTP (400|413|415|422)\b/.test(message)) throw err;
+    console.warn(`[聊天图片] ${label} 没收下图片（${message.slice(0, 200)}），只发文字再问一次`);
+    const answer = await call([]);
+    return answer == null ? null : `${IMAGES_DROPPED_NOTICE}${answer}`;
+  }
+}

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentMark } from "../AgentMark";
 import { FindBar } from "../FindBar";
 import { scrollToMessage, takeMessageFocus } from "../../utils/messageFocus";
-import type { ClipboardEvent } from "react";
-import { ChevronDown, Image, ListChecks, Mic, Paperclip, SendHorizontal } from "lucide-react";
+import type { ClipboardEvent, ReactNode } from "react";
+import { ChevronDown, Image, ListChecks, Mic, Paperclip, Pause, SendHorizontal } from "lucide-react";
 import type { QueuedMessage, TaskEvent, TaskMessage, TaskStatus, WorkspaceSnapshot } from "../../api/types";
 import { api } from "../../api/client";
 import { AttachmentButton, AttachmentChips, type AttachmentButtonHandle } from "../AttachmentBar";
@@ -15,6 +15,10 @@ import { alertDialog, confirmDialog, errorDialog, promptDialog } from "../../uti
 import { AgentText } from "../AgentText";
 import { PREVIEW_LINK_PREFIX, type MarkdownFilePreview } from "../Markdown";
 import { ChatImage } from "../ChatImage";
+import { QuoteSelection, appendQuote } from "../QuoteSelection";
+import { UserText } from "../UserText";
+import { handleLongTextPaste } from "../../utils/pastedText";
+import { speechErrorMessage, speechUnavailableReason } from "../../utils/speechInput";
 
 interface Props {
   taskId: string;
@@ -24,6 +28,9 @@ interface Props {
   queue: QueuedMessage[];
   status: TaskStatus;
   onMessageSent?: () => void;
+  onPause: () => Promise<void>;
+  pausing: boolean;
+  responseActions?: ReactNode;
   planMode: boolean;
   planModeSince: string | null;
   planEnforced: boolean;
@@ -117,7 +124,7 @@ function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "图片";
 }
 
-export function ChatTab({ taskId, agent = null, messages, queue, status, onMessageSent, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [], changedFiles = [], onPreviewFile }: Props) {
+export function ChatTab({ taskId, agent = null, messages, queue, status, onMessageSent, onPause, pausing, responseActions, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [], changedFiles = [], onPreviewFile }: Props) {
   const busy = status === "running" || status === "needs_approval";
   // 这一轮从最后一条消息之后开始（排队消息接着跑时，LiveActivity 会按终端里的启动行重新算）
   const lastMessageAt = messages.length ? Date.parse(messages[messages.length - 1]!.createdAt) : NaN;
@@ -223,12 +230,25 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
   const [speechSeconds, setSpeechSeconds] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const attachRef = useRef<AttachmentButtonHandle>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  // 选中 Agent 回复里的一段点「引用」：加到输入框里，光标放到最后接着写
+  const quoteIntoComposer = (quoted: string) => {
+    setText((current) => appendQuote(current, quoted));
+    window.setTimeout(() => {
+      const box = composerRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    }, 0);
+  };
   const speechRef = useRef<any>(null);
   const speechBaseRef = useRef("");
   const speechFinalRef = useRef("");
   const canSubmit = text.trim().length > 0 || images.length > 0;
+  const showPause = busy && !canSubmit;
 
   function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    if (handleLongTextPaste(e, (inserted, start, end) => setText((current) => current.slice(0, start) + inserted + current.slice(end)))) return;
     handleImagePaste(e, (files) => attachRef.current?.handleFiles(files));
   }
 
@@ -271,15 +291,6 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
     return (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
   }
 
-  function speechErrorMessage(error: string | undefined): string {
-    if (error === "not-allowed") return "麦克风权限被拒绝，请允许浏览器使用麦克风";
-    if (error === "network") return "浏览器在线语音服务不可用，请检查网络/VPN；不影响手动输入";
-    if (error === "no-speech") return "没有检测到语音，请靠近麦克风后重试";
-    if (error === "audio-capture") return "没有检测到可用麦克风";
-    if (error === "aborted") return "语音输入已取消";
-    return `语音输入失败：${error ?? "未知错误"}`;
-  }
-
   function stopSpeechInput() {
     speechRef.current?.stop?.();
     speechRef.current = null;
@@ -287,6 +298,14 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
   }
 
   function startSpeechInput() {
+    // 桌面版（Electron）里浏览器自带的语音识别出不来字：别空转 2 秒，直接告诉用户用系统自带的语音输入
+    const unavailable = speechUnavailableReason();
+    if (unavailable) {
+      setSpeechError(null);
+      composerRef.current?.focus();
+      void alertDialog(unavailable, { title: "用系统自带的语音输入" }).then(() => composerRef.current?.focus());
+      return;
+    }
     const SpeechRecognition = getSpeechRecognition();
     if (!SpeechRecognition) {
       setSpeechError("当前浏览器不支持语音输入");
@@ -379,9 +398,12 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
     }
   }
 
+  const lastAgentIndex = messages.findLastIndex(message => message.role === "agent");
+
   return (
     <div className="chat-tab-shell">
       <FindBar containerRef={listRef} version={messages} />
+      <QuoteSelection containerRef={listRef} selector=".chat-bubble.agent" onQuote={quoteIntoComposer} />
       <div className="chat-list" ref={listRef}>
         {messages.length === 0 && <div className="empty-state">暂无对话</div>}
         {messages.map((m, index) => {
@@ -419,7 +441,7 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
                   </button>
                 )}
               </div>
-              {m.content && (m.role === "agent" ? <AgentText text={m.content} resolveLocal={resolveLocalImage} filePreview={filePreview} /> : <div>{m.content}</div>)}
+              {m.content && (m.role === "agent" ? <AgentText text={m.content} resolveLocal={resolveLocalImage} filePreview={filePreview} /> : <UserText text={m.content} />)}
               {m.role === "agent" && m.questions?.some((q) => q.options?.length) && (
                 <div className="chat-quick-replies">
                   {m.questions
@@ -453,13 +475,15 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
                   ))}
                 </div>
               )}
+              {index === lastAgentIndex && responseActions}
             </div>
           );
         })}
+        {lastAgentIndex < 0 && responseActions && <div className="chat-response-fallback">{responseActions}</div>}
         {status === "running" && <LiveActivity events={liveEvents} since={runSince} />}
       </div>
 
-      <QueuePanel taskId={taskId} items={queue} />
+      <QueuePanel taskId={taskId} items={queue} status={status} canSteer={agent?.kind === "codex"} />
 
       {role && <RoleMemoryProposals roleId={role.roleId} roleName={role.name} refreshKey={messages.length} />}
 
@@ -489,6 +513,7 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
       {speechError && <div className="speech-status speech-error">{speechError}</div>}
       <div className="chat-input-row chat-composer-frame">
         <textarea
+          ref={composerRef}
           className="field chat-composer-textarea"
           placeholder={busy ? "任务正在运行，输入的内容会加入队列，等这一轮做完自动继续" : "输入消息，继续与 agent 对话...（可直接粘贴截图）"}
           value={text}
@@ -542,14 +567,14 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
             </button>
             <button
               className="btn btn-primary composer-send-button"
-              onClick={busy ? addToQueue : send}
-              disabled={sending || !canSubmit}
-              title={busy ? "任务运行中，这条消息会加入队列" : undefined}
+              onClick={showPause ? () => void onPause() : busy ? addToQueue : send}
+              disabled={sending || pausing || (!showPause && !canSubmit)}
+              title={showPause ? "暂停当前运行，保留对话和任务进度" : busy ? "任务运行中，这条消息会加入队列" : undefined}
             >
-              <SendHorizontal size={15} strokeWidth={2.1} />
-              <span>发送</span>
+              {showPause ? <Pause size={15} strokeWidth={2.1} /> : <SendHorizontal size={15} strokeWidth={2.1} />}
+              <span>{pausing ? "暂停中…" : showPause ? "暂停" : "发送"}</span>
             </button>
-            <button className="btn btn-primary composer-send-menu" onClick={addToQueue} disabled={sending || !canSubmit} title="加入队列">
+            <button className="btn btn-primary composer-send-menu" onClick={addToQueue} disabled={sending || pausing || !canSubmit} title="加入队列">
               <ChevronDown size={14} strokeWidth={2.4} />
             </button>
           </div>
