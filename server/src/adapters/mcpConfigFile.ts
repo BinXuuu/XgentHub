@@ -17,7 +17,9 @@ export function writeTempMcpConfigFile(label: string, servers: McpServerSpec[]):
         ? { type: "http", url: server.url, ...(server.headers && Object.keys(server.headers).length ? { headers: server.headers } : {}) }
         : { command: server.command, args: server.args ?? [], ...(server.env && Object.keys(server.env).length ? { env: server.env } : {}) };
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agenthub-mcp-${label}-`));
+  // 拆分子任务的 label 是「任务号:子任务号」，冒号等字符在 Windows 文件名里不合法，mkdtemp 会报 ENOENT。
+  const safeLabel = label.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 60) || "run";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agenthub-mcp-${safeLabel}-`));
   const filePath = path.join(dir, "mcp-config.json");
   fs.writeFileSync(filePath, JSON.stringify({ mcpServers }, null, 2), "utf8");
   return filePath;

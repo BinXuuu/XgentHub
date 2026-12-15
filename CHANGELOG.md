@@ -2,6 +2,12 @@
 
 每个版本一节，标题写成 `## v主.次.修订`。程序里的「版本与更新」会显示对应版本这一节的内容。
 
+## v1.5.1
+
+修复：拆分任务里交给 Claude Code 的子任务一启动就失败。
+
+- 在 Windows 上，任务勾了 Skill、拆成子任务后，交给 Claude Code 的那一步一开始就报「ENOENT: no such file or directory, mkdtemp」，重做也一样；现在能正常运行
+
 ## v1.5.0
 
 能用的 Agent 更多了，只会对话的 Agent 也能用 MCP 工具、看图片；新增基础 MCP、多种消息通知渠道；任务的 Agent / 模型名单合成一份。
