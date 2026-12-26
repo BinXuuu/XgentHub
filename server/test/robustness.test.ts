@@ -61,6 +61,24 @@ test("配置文件：先写临时文件再替换并留上一版；写坏了用�
   assert.equal(fs.readFileSync(path.join(path.dirname(lonely), kept!), "utf8"), "{oops");
 });
 
+test("配置文件：替换被系统短暂拒绝时重试，一直拒绝才报错且不留临时文件", (t) => {
+  const file = path.join(env.root, "locked", "state.json");
+  writeJsonAtomic(file, [1]);
+  const rename = fs.renameSync.bind(fs);
+  let refusals = 2;
+  t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (refusals-- > 0) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    rename(from, to);
+  });
+  writeJsonAtomic(file, [1, 2]);
+  assert.deepEqual(readJsonFile(file, []), [1, 2]);
+
+  refusals = Infinity;
+  assert.throws(() => writeJsonAtomic(file, [3]), /operation not permitted/);
+  assert.deepEqual(readJsonFile(file, []), [1, 2]);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ["state.json", "state.json.bak"]);
+});
+
 test("接口错误：业务提示是 400 且原样带回中文，参数类型错是 400，程序 bug 才是 500", async () => {
   const app = Fastify({ logger: false });
   await app.register(cookie);

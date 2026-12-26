@@ -11,6 +11,25 @@ function stamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
+const RENAME_RETRY_MS = [10, 20, 40, 80, 160, 320, 640];
+
+/** Windows 上杀毒软件、索引服务正开着目标文件时，替换会被拒绝，通常一瞬间就放开：等一下再试。 */
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (!["EPERM", "EACCES", "EBUSY"].includes(code) || attempt >= RENAME_RETRY_MS.length) {
+        fs.rmSync(from, { force: true });
+        throw err;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_RETRY_MS[attempt]);
+    }
+  }
+}
+
 export function writeTextAtomic(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}-${Date.now()}.tmp`;
@@ -20,7 +39,7 @@ export function writeTextAtomic(file: string, text: string): void {
   } catch {
     // 备份失败不影响这次保存
   }
-  fs.renameSync(tmp, file);
+  renameWithRetry(tmp, file);
 }
 
 export function writeJsonAtomic(file: string, value: unknown): void {
