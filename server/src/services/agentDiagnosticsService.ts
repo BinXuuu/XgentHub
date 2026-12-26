@@ -10,6 +10,7 @@ import { claudeEnvForAgent, claudeHomeForAgent, getClaudeAccount } from "./claud
 import { resolveDshLaunch } from "../adapters/deepseekHarness.ts";
 import { fetchStrataModels } from "../adapters/strata.ts";
 import { refreshGrokLogin, runGrokCli } from "../adapters/grokCli.ts";
+import { probeAcpAgent, type AcpProbeResult } from "../adapters/customAcp.ts";
 import { canInstallCli, type CliInstallTarget } from "./cliInstallService.ts";
 import type {
   AgentAccountInfo,
@@ -387,6 +388,24 @@ function buildSetupStepsRaw(
             field("定位默认模型", "CUSTOM_API_MODEL"),
           ]),
           step("验证模型列表", modelCount > 0 ? "ok" : "warn", `当前检测到 ${modelCount} 个模型；如果网关不支持 /models，可以手动填默认模型。`, []),
+        ];
+      }
+      if (custom?.mode === "acp") {
+        return [
+          step("填写启动命令", statusOf(checks, "启动命令"), "填上让它进入 ACP 模式的命令，比如 npx -y @google/gemini-cli --acp。", [
+            field("定位启动命令", "CUSTOM_ACP_COMMAND"),
+            field("定位启动参数", "CUSTOM_ACP_ARGS"),
+            field("定位环境变量", "CUSTOM_ACP_ENV"),
+          ]),
+          step(
+            "握手和登录",
+            worse(statusOf(checks, "ACP 握手"), statusOf(checks, "登录")),
+            "Xgent 启动它、握手、开一个空对话看看能不能用，不发提示词、不花额度。要登录的，先在终端里直接运行它登录好。",
+            [field("定位登录方式", "CUSTOM_ACP_AUTH_METHOD")]
+          ),
+          step("选模型", modelCount > 0 ? "ok" : "warn", modelCount > 0 ? `它提供了 ${modelCount} 个模型，可以在任务里选。` : "它没有报可选的模型，就用它自己的默认模型。", [
+            field("定位默认模型", "CUSTOM_ACP_MODEL"),
+          ]),
         ];
       }
       return [
@@ -831,9 +850,73 @@ async function diagnoseBuiltin(
   return false;
 }
 
-async function diagnoseCustom(agentId: string, checks: AgentDiagnosticCheck[], nextSteps: string[]) {
+/** 等 ACP 探测最多这么久：第一次用 npx 要先下载，等不到就先返回，探测在后台接着跑完，再点「重新探测」看结果。 */
+const ACP_PROBE_WAIT_MS = 40_000;
+
+/** 把一次 ACP 探测的结果写成诊断项。 */
+export function describeAcpProbe(probe: AcpProbeResult, checks: AgentDiagnosticCheck[], nextSteps: string[]): void {
+  const tail = probe.stderr ? `。它的输出：${probe.stderr.slice(-600)}` : "";
+  if (probe.stage === "start" || probe.stage === "initialize") {
+    addCheck(checks, "ACP 握手", "error", `${probe.error ?? "握手失败"}${tail}`);
+    nextSteps.push("检查启动命令和参数：要让它进入 ACP 模式（常见的是加 --acp 或 acp），可以先在终端里运行同样的命令看看会不会报错。");
+    return;
+  }
+  const who = [probe.agentName, probe.agentVersion].filter(Boolean).join(" ") || "它";
+  addCheck(checks, "ACP 握手", "ok", `${who}，协议版本 ${probe.protocolVersion ?? "未报"}，用时 ${Math.round(probe.elapsedMs / 100) / 10} 秒`);
+  if (probe.stage === "session") {
+    addCheck(checks, "登录", "error", `${probe.error ?? "新建对话失败"}${probe.authRequired ? "" : tail}`);
+    nextSteps.push(
+      probe.authRequired
+        ? "先在终端里直接运行它（不带 ACP 参数）按提示登录；用 API Key 的，把 Key 填进环境变量，「登录方式」填对应的 ID。"
+        : "握手成功但开不了对话：看看上面的报错，或者先在终端里直接运行它试试。"
+    );
+    return;
+  }
+  addCheck(checks, "登录", "ok", probe.authMethods.length ? "能直接开对话（已经登录，或者不用登录）" : "不需要登录");
+  const caps = probe.capabilities;
+  if (caps) {
+    const resume = caps.loadSession || caps.resume ? "能接着之前的对话" : "接不上之前的对话（每轮把之前的对话带在提示词里）";
+    addCheck(
+      checks,
+      "能力",
+      "ok",
+      [
+        resume,
+        caps.image ? "收图片" : "不收图片（只在提示词里写路径）",
+        caps.httpMcp ? "支持 HTTP 类型的 MCP" : "只支持本机命令类型的 MCP",
+        probe.hasPlanMode
+          ? probe.planApprovalOwnUiOnly
+            ? "有计划模式，但只能在它自己的界面里批准（Xgent 的计划模式只靠提示词约束）"
+            : "有计划模式"
+          : "没有计划模式（计划模式只靠提示词约束）",
+      ].join("；")
+    );
+  }
+}
+
+async function diagnoseCustom(agentId: string, checks: AgentDiagnosticCheck[], nextSteps: string[], refresh = false): Promise<{ skipQueries: boolean } | void> {
   const custom = getCustomAgent(agentId);
   if (!custom) return;
+
+  if (custom.mode === "acp") {
+    const spec = custom.acp;
+    if (!spec?.command) {
+      addCheck(checks, "启动命令", "error", "未设置");
+      nextSteps.push("在配置页填写启动命令和参数。");
+      return { skipQueries: true };
+    }
+    if (!checkCli(checks, "启动命令", spec.command)) {
+      nextSteps.push(`先装好 ${spec.command}，或者在配置页填程序的完整路径。`);
+      return { skipQueries: true };
+    }
+    const probe = await withTimeout(probeAcpAgent(spec, { refresh }), ACP_PROBE_WAIT_MS, null);
+    if (!probe) {
+      addCheck(checks, "ACP 握手", "warn", "还在启动它（第一次用 npx 要先下载，可能要一两分钟），过一会点「重新探测」看结果");
+      return { skipQueries: true };
+    }
+    describeAcpProbe(probe, checks, nextSteps);
+    return { skipQueries: !probe.ok };
+  }
 
   if (custom.mode === "api") {
     const baseUrl = custom.api?.baseUrl ?? "";
@@ -860,7 +943,7 @@ function statusText(status: AgentDiagnosticStatus): string {
   return "不可用";
 }
 
-export async function diagnoseAgent(agentId: string): Promise<AgentDiagnostics> {
+export async function diagnoseAgent(agentId: string, opts: { refresh?: boolean } = {}): Promise<AgentDiagnostics> {
   const adapter = getAdapter(agentId);
   if (!adapter) throw new Error(`未知 agent: ${agentId}`);
 
@@ -885,10 +968,11 @@ export async function diagnoseAgent(agentId: string): Promise<AgentDiagnostics> 
     descriptor.configHint || "无额外配置"
   );
   const cliMissing = await diagnoseBuiltin(builtinKey, checks, nextSteps, accountHome, descriptor.account, isClaude ? claudeEnvForAgent(agentId) : undefined);
-  await diagnoseCustom(agentId, checks, nextSteps);
+  const customState = await diagnoseCustom(agentId, checks, nextSteps, opts.refresh === true);
 
   // CLI 都找不到时，模型列表、用量这些查询要么查不到、要么返回写死的默认值，显示出来只会是假的"正常"。
-  const [models, subAgents, usage] = cliMissing
+  // ACP Agent 握手没成功（或者还在启动）时也一样，模型列表要等它能开对话才读得到。
+  const [models, subAgents, usage] = cliMissing || customState?.skipQueries
     ? [undefined, undefined, undefined]
     : await Promise.all([
         collectModels(checks, agentId),

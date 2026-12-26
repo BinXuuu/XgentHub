@@ -5,7 +5,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { CustomApiAdapter } from "../src/adapters/custom.ts";
+import { setupIsolatedDb } from "./helpers/testEnv.ts";
+
+const env = setupIsolatedDb("chat-ask-images");
+const { db } = await import("../src/db/index.ts");
+const { CustomApiAdapter } = await import("../src/adapters/custom.ts");
 
 // 聊天里的图片：只会对话的 Agent 读不了本地文件，图片要真的放进请求；模型不收图片时只发文字再问一次。
 const bodies: any[] = [];
@@ -31,6 +35,8 @@ const png = path.join(dir, "shot.png");
 fs.writeFileSync(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
 after(() => {
   server.close();
+  db.close();
+  env.cleanup();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

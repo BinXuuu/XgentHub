@@ -1,5 +1,5 @@
 import { config } from "../config.ts";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
@@ -7,7 +7,7 @@ import { dropOllamaImages, IMAGES_DROPPED_NOTICE, readChatImages, withImageFallb
 import type { OllamaChatMessage } from "./chatImages.ts";
 import { askWithImages, type ChatImage } from "./chatImages.ts";
 import { ApiConversationStore, apiSystemPrompt, ollamaCodec } from "./apiConversation.ts";
-import { openToolSet, runToolLoop, toolsPrompt, usedToolsNote, type ModelTurn, type OpenAiToolDef, type ToolCall, type ToolHost } from "./toolLoop.ts";
+import { CHAT_TOOL_STEPS, openToolSet, runToolLoop, toolsPrompt, usedToolsNote, type ModelTurn, type OpenAiToolDef, type ToolCall, type ToolHost } from "./toolLoop.ts";
 
 // Ollama adapter：直连本机 Ollama（`ollama serve`，默认 127.0.0.1:11434）的原生 API
 // （不是 OpenAI 兼容层）。/api/tags 拿真实已安装的模型列表用于下拉框，/api/chat 走
@@ -15,7 +15,7 @@ import { openToolSet, runToolLoop, toolsPrompt, usedToolsNote, type ModelTurn, t
 
 type ChatMessage = OllamaChatMessage;
 
-const conversations = new ApiConversationStore<ChatMessage>(ollamaCodec);
+const conversations = new ApiConversationStore<ChatMessage>(ollamaCodec, undefined, { name: "ollama" });
 const runningOllamaRequests = new Map<string, AbortController>();
 
 function keepAliveValue(): string | number | undefined {
@@ -64,7 +64,7 @@ const ollamaLoopMessages = {
 
 /** 流式请求一次 /api/chat（NDJSON）；带工具时把 tools 一起发，工具调用从 message.tool_calls 里取。 */
 async function streamChat(
-  host: Pick<ToolHost, "terminal">,
+  host: Pick<ToolHost, "terminal"> & { replyDelta?: TaskRuntimeContext["replyDelta"] },
   model: string,
   messages: OllamaLoopMessage[],
   tools: OpenAiToolDef[] | undefined,
@@ -120,6 +120,7 @@ async function streamChat(
       if (delta) {
         if (phase === "thinking") host.terminal("\n\n【回答】\n");
         phase = "answer";
+        host.replyDelta?.(delta, { restart: !content });
         content += delta;
         host.terminal(delta);
       }
@@ -160,10 +161,16 @@ async function askOnce(prompt: string, images: ChatImage[], requestedModel?: str
 }
 
 /** 聊天里带 MCP 的一次性问答：工具直接调用，回答末尾附一行用了哪些工具。 */
-async function askWithTools(prompt: string, images: ChatImage[], mcpServers: McpServerSpec[], requestedModel?: string | null): Promise<string | null> {
+async function askWithTools(
+  prompt: string,
+  images: ChatImage[],
+  mcpServers: McpServerSpec[],
+  requestedModel?: string | null,
+  onDelta?: AskOptions["onDelta"]
+): Promise<string | null> {
   const model = requestedModel || config.ollama.defaultModel;
   if (!model) throw new Error("Ollama 没有指定模型：请选一个已安装的模型，或设置 OLLAMA_MODEL");
-  const host: ToolHost = { log: (message) => console.warn(`[聊天工具] ${message}`), terminal: () => {} };
+  const host: ToolHost & { replyDelta?: AskOptions["onDelta"] } = { log: (message) => console.warn(`[聊天工具] ${message}`), terminal: () => {}, replyDelta: onDelta };
   const toolSet = await openToolSet(host, mcpServers);
   const signal = AbortSignal.timeout(10 * 60_000);
   try {
@@ -173,6 +180,7 @@ async function askWithTools(prompt: string, images: ChatImage[], mcpServers: Mcp
       messages: [...(system ? [{ role: "system" as const, content: system }] : []), userMessage(prompt, images)],
       toolSet,
       signal,
+      maxSteps: CHAT_TOOL_STEPS,
       send: (messages, defs) => streamChat(host, model, messages, defs, signal),
       ...ollamaLoopMessages,
     });
@@ -197,12 +205,13 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
   const toolSet = await openToolSet(ctx, ctx.mcpServers);
   try {
     const tools = toolsPrompt(toolSet, ctx.workspacePath);
-    const { messages: history, commit } = conversations.prepare(
+    const { messages: history, commit, notice } = await conversations.prepare(
       ctx,
       [apiSystemPrompt("你是通过 Xgent Hub 调用的本机 Ollama 模型，像结对编程助手一样简洁地回答问题。", ctx), tools].filter(Boolean).join("\n\n"),
       { role: "user", content: input.text, ...(images.length ? { images: images.map((image) => image.base64) } : {}) },
-      { fresh }
+      { fresh, summarize: (prompt) => askOnce(prompt, [], model) }
     );
+    if (controller.signal.aborted) return;
     const { result, dropped } = await withImageFallback(
       {
         countImages: () => history.reduce((sum, message) => sum + (message.images?.length ?? 0), 0),
@@ -223,7 +232,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
     );
     const reply = result.turn.content;
     commit(reply);
-    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}${usedToolsNote(result.used)}`);
+    ctx.agentMessage(`${notice}${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}${usedToolsNote(result.used)}`);
     ctx.setStatus("review");
   } catch (err) {
     // stop() 已经把状态设成 stopped 了，这里不要再改回 failed 盖过去。
@@ -273,9 +282,9 @@ export class OllamaAdapter implements AgentAdapter {
     await dispatch(ctx, input, false);
   }
 
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[]; images?: string[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     return askWithImages(options?.images, "Ollama", (images) =>
-      options?.mcpServers?.length ? askWithTools(prompt, images, options.mcpServers, options.model) : askOnce(prompt, images, options?.model)
+      options?.mcpServers?.length || options?.onDelta ? askWithTools(prompt, images, options.mcpServers ?? [], options.model, options.onDelta) : askOnce(prompt, images, options?.model)
     );
   }
 

@@ -11,8 +11,10 @@ import { ChatKnowledgeTab, McpTab, SkillsTab, ToolsTab } from "./SelectionTabs";
 import { RoleMemoryProposals } from "./RoleMemoryProposals";
 import { AttachmentButton, AttachmentChips, type AttachmentButtonHandle } from "./AttachmentBar";
 import { handleImageDrop, handleImagePaste } from "../utils/attachments";
-import { alertDialog, confirmDialog } from "../utils/dialog";
+import { alertDialog } from "../utils/dialog";
 import { AgentText } from "./AgentText";
+import { useSSE } from "../hooks/useSSE";
+import { applyReplyDraft, type ReplyDraft, type ReplyDraftPayload } from "../utils/replyDraft";
 import { QuoteSelection, appendQuote } from "./QuoteSelection";
 import { UserText } from "./UserText";
 import { handleLongTextPaste } from "../utils/pastedText";
@@ -35,7 +37,6 @@ interface Props {
   agents: AgentDescriptor[];
   onBack: () => void;
   onChanged: () => void;
-  onDeleted: () => void;
 }
 
 function formatTime(iso: string): string {
@@ -55,7 +56,7 @@ function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "图片";
 }
 
-export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Props) {
+export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
   const [chat, setChat] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -105,6 +106,14 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
     return models.find((model) => model.id === chat.model)?.label ?? chat.model;
   }, [chat?.model, models]);
   const chatBusy = busy || chat?.status === "running";
+  // 正在写的回复：发消息的请求要等整段写完才返回，这期间靠单独的实时通道显示
+  const [drafts, setDrafts] = useState<ReplyDraft[]>([]);
+  useEffect(() => setDrafts([]), [chatId]);
+  useSSE<ReplyDraftPayload>(`/api/chats/${chatId}/stream`, "reply_draft", (payload) => setDrafts((prev) => applyReplyDraft(prev, payload)));
+  useEffect(() => {
+    const list = scrollRef.current;
+    if (list && drafts.length && list.scrollHeight - list.scrollTop - list.clientHeight < 200) list.scrollTop = list.scrollHeight;
+  }, [drafts]);
   const canSubmit = draft.trim().length > 0 || images.length > 0;
 
   async function refresh() {
@@ -392,18 +401,6 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
     }
   }
 
-  async function remove() {
-    if (!(await confirmDialog("聊天记录会一起删除。", { title: "删除这个聊天？", danger: true }))) return;
-    setBusy(true);
-    try {
-      await api.deleteChat(chatId);
-      onDeleted();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "删除失败");
-      setBusy(false);
-    }
-  }
-
   if (!chat && !error) {
     return <div className="main-area-empty">正在加载聊天...</div>;
   }
@@ -534,11 +531,6 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
             {!!chat?.knowledgeIds.length && <span className="badge">{chat.knowledgeIds.length}</span>}
           </button>
         </div>
-        <div className="tab-actions">
-          <button className="btn btn-ghost btn-sm" type="button" onClick={remove} disabled={chatBusy}>
-            删除
-          </button>
-        </div>
       </div>
 
       {tab === "mcp" && chat && (
@@ -626,7 +618,21 @@ export function ChatDetail({ chatId, agents, onBack, onChanged, onDeleted }: Pro
                 </div>
               </div>
             ))}
-            {chatBusy && <div className="chat-thinking">Agent 正在回复...</div>}
+            {drafts.map((draft) => (
+              <div key={draft.key} className="chat-message agent streaming">
+                <div className="chat-message-meta">
+                  <span className="agent-speaker">
+                    <AgentMark name={agent?.name ?? chat?.agentId ?? "Agent"} kind={agent?.kind ?? chat?.agentKind} />
+                    {agent?.name ?? chat?.agentId ?? "Agent"}
+                  </span>
+                  <span>正在写…</span>
+                </div>
+                <div className="chat-message-bubble">
+                  <AgentText text={draft.text} />
+                </div>
+              </div>
+            ))}
+            {chatBusy && drafts.length === 0 && <div className="chat-thinking">Agent 正在回复...</div>}
           </div>
 
           <div className="chat-composer">

@@ -9,20 +9,26 @@ function clip(text: string, max = 300): string {
 
 /** HTTP 接口返回非 2xx：读出响应体里的报错（常见的 {error:{message}} / {error} / {message} 格式优先）。 */
 export async function httpAskError(agentName: string, res: Response): Promise<Error> {
-  let detail = "";
+  let body = "";
   try {
-    const body = await res.text();
-    try {
-      const json = JSON.parse(body);
-      const message = json?.error?.message ?? json?.error ?? json?.message;
-      detail = typeof message === "string" ? message : body;
-    } catch {
-      detail = body;
-    }
+    body = await res.text();
   } catch {
     // 读不到响应体就只报状态码
   }
-  return new Error(`${agentName} 返回 HTTP ${res.status}${detail.trim() ? `：${clip(detail)}` : ""}`);
+  return httpBodyAskError(agentName, res.status, body);
+}
+
+/** 同上，响应体已经读出来时用（流式请求）。 */
+export function httpBodyAskError(agentName: string, status: number, body: string): Error {
+  let detail = body;
+  try {
+    const json = JSON.parse(body);
+    const message = json?.error?.message ?? json?.error ?? json?.message;
+    if (typeof message === "string") detail = message;
+  } catch {
+    // 不是 JSON 就原样给
+  }
+  return new Error(`${agentName} 返回 HTTP ${status}${detail.trim() ? `：${clip(detail)}` : ""}`);
 }
 
 /** 连不上服务（服务没启动、地址写错、网络断了）。 */

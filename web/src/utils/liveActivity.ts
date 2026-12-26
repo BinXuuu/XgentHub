@@ -37,9 +37,13 @@ interface TerminalEventLike {
 
 const LAUNCH_NAMES = new Set(["agy", "antigravity", "codex", "claude", "dsh", "openclaw", "arkcli", "codebuddy"]);
 
+/** 接口类 Agent 每请求一次模型写一行 POST：用工具时一轮里有很多次，不是重新启动，不能清零计时和步骤 */
+function isRequestLine(body: string): boolean {
+  return /^POST\s/i.test(body);
+}
+
 /** 启动 Agent 的那一行：程序可能写成完整路径（"C:\…\claude.exe"、C:\…\agy.cmd），按程序名认 */
 function isLaunchLine(body: string): boolean {
-  if (/^POST\s/i.test(body)) return true;
   const first = body.match(/^"([^"]+)"|^(\S+)/);
   const program = first?.[1] ?? first?.[2] ?? "";
   return LAUNCH_NAMES.has(basename(program).replace(/\.(cmd|exe|ps1|bat|js|mjs)$/i, "").toLowerCase());
@@ -57,6 +61,7 @@ const VERBS: Record<string, string> = {
   run_command: "运行命令",
   list_dir: "查看目录",
   list_directory: "查看目录",
+  create_directory: "建目录",
   grep_search: "搜索",
   find_by_name: "查找文件",
   search_web: "上网搜索",
@@ -134,8 +139,18 @@ export function describeActionLine(line: string): string | null {
     const target = rest.trim().startsWith("{") ? describeTarget(rest.trim()) : clip(rest, 60);
     return target ? `${verb}${verb === "运行命令" ? "：" : " "}${target}` : verb;
   }
-  if (isLaunchLine(body)) return null;
+  if (isRequestLine(body) || isLaunchLine(body)) return null;
   return `运行命令：${clip(body.replace(/\s*<\s*(stdin|prompt)\s*$/, ""), 70)}`;
+}
+
+/** Xgent 替接口类 Agent 调 MCP 时写的一行（server/src/adapters/toolLoop.ts）：【调用工具】来源 · 工具名 {参数} */
+function describeToolCallLine(line: string): string | null {
+  const match = line.match(/^【调用工具】.*? · ([^\s：]+)(?:\s+(\{.*))?/);
+  if (!match) return null;
+  const tool = match[1]!;
+  const verb = VERBS[tool.toLowerCase()] ?? `调用 ${tool}`;
+  const target = match[2] ? describeTarget(match[2]) : "";
+  return target ? `${verb} ${target}` : verb;
 }
 
 /**
@@ -155,6 +170,20 @@ export function summarizeLiveActivity(events: TerminalEventLike[], since: number
     if (!chunk.trim()) continue;
     lastAt = at;
     const firstLine = chunk.replace(/^\s+/, "").split(/\r?\n/)[0] ?? "";
+    if (firstLine.startsWith("$ ") && isRequestLine(firstLine.slice(2).trim())) {
+      latestOutput = null;
+      continue;
+    }
+    const toolCall = describeToolCallLine(firstLine);
+    if (toolCall) {
+      steps.push({ at, label: toolCall });
+      latestOutput = null;
+      continue;
+    }
+    if (firstLine.startsWith("【工具结果】") || firstLine.startsWith("【已拒绝】")) {
+      latestOutput = null;
+      continue;
+    }
     if (firstLine.startsWith("$ ")) {
       if (isLaunchLine(firstLine.slice(2).trim())) {
         // 新的一轮（排队消息接着跑、自动继续）：从这里重新算

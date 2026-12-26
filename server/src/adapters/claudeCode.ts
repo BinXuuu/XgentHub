@@ -9,7 +9,7 @@ import { askWorkDir } from "./askWorkDir.ts";
 import { workspaceRelative } from "./workspacePath.ts";
 import { cleanupTempMcpConfigFile, writeTempMcpConfigFile } from "./mcpConfigFile.ts";
 import { ASK_TIMEOUT_MS } from "./askErrors.ts";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, ModelOption, RiskLevel } from "../types.ts";
 import {
@@ -44,6 +44,8 @@ export interface StreamJsonCli {
   env?: NodeJS.ProcessEnv;
   /** Claude Code 要显式加 --permission-prompt-tool stdio 才会把权限询问发到 stdout。 */
   permissionPromptFlag: boolean;
+  /** 支持 --include-partial-messages（回复边写边给）。 */
+  partialMessages?: boolean;
   /**
    * 权限答复的格式：Claude Code 认 { behavior: "allow" | "deny" }，CodeBuddy 认 { allowed: boolean, reason }
    * （CodeBuddy 收到 behavior 格式会一律当成拒绝，2026-10-27 对着真 codebuddy 2.177.0 实测）。
@@ -88,6 +90,7 @@ function claudeCli(env: NodeJS.ProcessEnv | undefined): StreamJsonCli {
     permissionPromptFlag: true,
     permissionAnswerStyle: "claude",
     nativeImages: true,
+    partialMessages: true,
     missingBinaryHint:
       `Claude Code adapter 尚未接通：未在本机 PATH 中找到 "${config.claudeCode.bin}"。\n` +
       `安装 Claude Code CLI 并设置 CLAUDE_CODE_BIN 后即可使用 headless 模式驱动任务。`,
@@ -248,6 +251,7 @@ function additionalWorkspaceDirs(ctx: TaskRuntimeContext): string[] {
 // 所以每次 dispatch 都开一个新的 handler，记住这一轮有没有已经转发过文本。
 function createLineHandler(ctx: TaskRuntimeContext, cli: StreamJsonCli, state: { notLoggedIn: boolean }) {
   let sawAssistantText = false;
+  let textBlockStarted = false;
   const say = (text: string) => {
     if (cli.notLoggedInPattern?.test(text)) {
       if (state.notLoggedIn) return;
@@ -264,6 +268,16 @@ function createLineHandler(ctx: TaskRuntimeContext, cli: StreamJsonCli, state: {
       const evt = JSON.parse(trimmed);
       if (typeof evt?.session_id === "string" && evt.session_id) ctx.setSessionKey(evt.session_id);
       const type = evt?.type;
+      if (type === "stream_event") {
+        // 子 Agent（parent_tool_use_id 非空）的增量不显示
+        const part = evt.parent_tool_use_id ? null : evt.event;
+        if (part?.type === "content_block_start" && part.content_block?.type === "text") textBlockStarted = true;
+        else if (part?.type === "content_block_delta" && part.delta?.type === "text_delta" && part.delta.text) {
+          ctx.replyDelta?.(part.delta.text, { restart: textBlockStarted });
+          textBlockStarted = false;
+        }
+        return;
+      }
       // 启动事件里带着这次实际用的模型（没选模型时就是 Claude Code 自己的默认模型）。
       if (type === "system" && evt.subtype === "init" && typeof evt.model === "string" && evt.model) ctx.reportModel?.(evt.model);
       if (type === "assistant" || type === "message") {
@@ -330,7 +344,13 @@ function runUsageCommand(env: NodeJS.ProcessEnv | undefined): Promise<string | n
 
 // 一次性问答用：同样走 claude -p "<prompt>" --output-format json，不计入真实对话 session，不绑定 Task。
 // 失败（启动不了、超时、退出码非 0、返回报错）直接抛出带原因的错误，聊天据此显示"失败"而不是"没有返回内容"。
-export function runAskCommand(prompt: string, model: string | null | undefined, mcpServers: McpServerSpec[] | undefined, cli: StreamJsonCli): Promise<string | null> {
+export function runAskCommand(
+  prompt: string,
+  model: string | null | undefined,
+  mcpServers: McpServerSpec[] | undefined,
+  cli: StreamJsonCli,
+  onDelta?: AskOptions["onDelta"]
+): Promise<string | null> {
   return new Promise((resolve, reject) => {
     let child;
     // ask() 没有 Task 那套审批队列，MCP 工具调用要能真的跑起来就只能跳过权限确认——
@@ -340,7 +360,8 @@ export function runAskCommand(prompt: string, model: string | null | undefined, 
     try {
       // 走 .cmd 启动时，cmd.exe 在第一个换行处就把整行命令截断了（后面的参数也一起丢）；多行的问题改从 stdin 送。
       const promptViaStdin = Boolean(cli.preferCmdShim);
-      const args = ["-p", ...(promptViaStdin ? [] : [prompt]), "--output-format", "json"];
+      const stream = Boolean(onDelta && cli.partialMessages);
+      const args = ["-p", ...(promptViaStdin ? [] : [prompt]), "--output-format", ...(stream ? ["stream-json", "--verbose", "--include-partial-messages"] : ["json"])];
       if (model) args.push("--model", model);
       if (mcpServers?.length) {
         mcpConfigPath = writeTempMcpConfigFile(`ask-${Date.now()}`, mcpServers);
@@ -363,7 +384,31 @@ export function runAskCommand(prompt: string, model: string | null | undefined, 
       cleanupTempMcpConfigFile(mcpConfigPath);
       fn();
     };
-    child.stdout?.on("data", (d) => (stdout += d.toString("utf8")));
+    let pending = "";
+    let textBlockStarted = false;
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (d: string) => {
+      stdout += d;
+      if (!onDelta) return;
+      pending += d;
+      let index: number;
+      while ((index = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, index).trim();
+        pending = pending.slice(index + 1);
+        if (!line.includes('"stream_event"')) continue;
+        try {
+          const evt = JSON.parse(line);
+          const part = evt.parent_tool_use_id ? null : evt.event;
+          if (part?.type === "content_block_start" && part.content_block?.type === "text") textBlockStarted = true;
+          else if (part?.type === "content_block_delta" && part.delta?.type === "text_delta" && part.delta.text) {
+            onDelta(part.delta.text, { restart: textBlockStarted });
+            textBlockStarted = false;
+          }
+        } catch {
+          // 忽略不完整的行
+        }
+      }
+    });
     child.stderr?.on("data", (d) => (stderr += d.toString("utf8")));
     child.on("error", (err) => finish(() => reject(new Error(`启动 ${cli.label} 失败：${err.message}`))));
     // 带 MCP 工具调用的一次性问答比纯文本慢得多（工具本身的启动/调用耗时），给够余量。
@@ -378,7 +423,13 @@ export function runAskCommand(prompt: string, model: string | null | undefined, 
         try {
           parsed = JSON.parse(stdout);
         } catch {
-          // 不是 JSON：多半是启动阶段就报错了，下面用 stderr/stdout 拼原因
+          // 流式输出是一行一个事件，结果在 type=result 那一行；都不是的话多半是启动阶段就报错了，下面用 stderr/stdout 拼原因
+          const last = stdout.split(/\r?\n/).findLast((line) => line.includes('"type":"result"'));
+          try {
+            if (last) parsed = JSON.parse(last);
+          } catch {
+            // 保持 null
+          }
         }
         // CodeBuddy 的 json 输出是整段消息数组，最后一条 type=result 才是 Claude Code 那种单个结果对象。
         if (Array.isArray(parsed)) parsed = parsed.findLast((item: any) => item?.type === "result") ?? null;
@@ -497,6 +548,8 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
         : `${cli.label} 这里暂不支持直接发图片，已把 ${input.images.length} 张图片路径写入提示词作为兜底`
     );
   }
+  // 边写边显示：让 CLI 把回复的小段增量也吐出来（stream_event），完整文字照旧由 assistant 事件给
+  if (cli.partialMessages && streamJsonOutput && !args.includes("--include-partial-messages")) args.push("--include-partial-messages");
   const jsonInput = interactivePermissions || imageBlocks.length > 0;
   if (jsonInput && !args.includes("--input-format")) args.push("--input-format", "stream-json");
   if (interactivePermissions) {
@@ -758,10 +811,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     await dispatchStreamJson(ctx, input, ctx.sessionKey, claudeCli(this.env()));
   }
 
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const notLoggedIn = this.notLoggedInMessage();
     if (notLoggedIn) throw new Error(notLoggedIn);
-    return runAskCommand(prompt, options?.model, options?.mcpServers, claudeCli(this.env()));
+    return runAskCommand(prompt, options?.model, options?.mcpServers, claudeCli(this.env()), options?.onDelta);
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

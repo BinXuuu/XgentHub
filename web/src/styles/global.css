@@ -3939,6 +3939,11 @@ select.field:focus {
   color: var(--text-dim);
   margin: 6px 0;
 }
+/* 看不到具体命令的审批：说明为什么没有「总是允许」 */
+.approval-card .approval-once-only {
+  font-size: 12px;
+  color: var(--text-faint);
+}
 .approval-actions {
   display: flex;
   gap: 8px;

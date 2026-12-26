@@ -103,3 +103,21 @@ test("TaskManager dispatches a controlled agent handoff onto a planned subtask",
     deleteCustomAgent(handoffAgent.id);
   }
 });
+
+test("switching to another Agent works without writing a note", async () => {
+  const workspace = createWorkspace({ name: "空说明转交", path: env.root, allowedAgentKinds: ["mock", "custom-cli"] });
+  const target = createCustomAgent({ template: "cli", name: "接手的 Agent", command: process.execPath, argsTemplate: "-e \"console.log('ok')\"" });
+  try {
+    const task = taskManager.createTask({ agentId: "mock", workspaceId: workspace.id, prompt: "写一段介绍", permissionMode: "full", actor: "test" });
+    await waitFor(() => taskManager.getTask(task.id)?.status === "done" || null, { timeoutMs: 15_000, description: "first run" });
+    taskManager.dispatchAgentHandoff(task.id, { agentId: target.id, prompt: "  " }, "test");
+    await waitFor(() => listTaskRuns(task.id).find((run) => run.agentId === target.id && run.status === "review") ?? null, { timeoutMs: 15_000, description: "handoff run" });
+    assert.equal(taskManager.getTask(task.id)?.agentId, target.id);
+    // 没写说明时补一句默认的话，并带上之前的对话，接手的 Agent 才知道要做什么
+    const request = listAgentRequests(task.id).find((item) => item.source === "agent_handoff");
+    assert.match(request?.prompt ?? "", /写一段介绍/);
+    assert.match(request?.prompt ?? "", /接着把刚才的工作做完/);
+  } finally {
+    deleteCustomAgent(target.id);
+  }
+});

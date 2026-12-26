@@ -53,6 +53,7 @@ const AGENT_LABELS: Partial<Record<Task["agentKind"], string>> = {
   mock: "Mock",
   "custom-api": "Custom API",
   "custom-cli": "Custom CLI",
+  "custom-acp": "ACP Agent",
 };
 
 function isSameDay(a: Date, b: Date): boolean {

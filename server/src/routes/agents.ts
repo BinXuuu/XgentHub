@@ -1,10 +1,13 @@
 import { refreshDoubaoLogin, ensureDoubaoLoginChecked } from "../adapters/doubaoCli.ts";
 import { ensureGrokLoginsChecked, refreshGrokLogin } from "../adapters/grokCli.ts";
 import { setDashboardQuotaVisible } from "../services/agentDashboardService.ts";
+import { rankAutoPickAgents } from "../services/autoPickService.ts";
+import { rememberQuotaText, setAutoPickPreference } from "../services/quotaPriorityService.ts";
 import { recordAntigravityAccessProbe } from "../services/antigravityAccessService.ts";
 import type { FastifyInstance } from "fastify";
 import { requireAuth } from "../auth.ts";
 import { createCustomAdapter } from "../adapters/custom.ts";
+import { probeAcpAgent } from "../adapters/customAcp.ts";
 import { toDescriptor } from "../adapters/registry.ts";
 import { taskManager } from "../services/taskManager.ts";
 import { getAgentConfig, updateAgentConfig } from "../services/agentConfigService.ts";
@@ -43,6 +46,20 @@ export function registerAgentRoutes(app: FastifyInstance) {
     setDashboardQuotaVisible(req.params.id, req.body.visible);
     return { agentId: req.params.id, showQuotaOnDashboard: req.body.visible };
   });
+  // 新建任务「自动挑选」：参加的账号按额度排队。order 是左边栏的顺序（逗号分隔），同一档里按它排。
+  app.get<{ Querystring: { order?: string; refresh?: string } }>("/api/agents/auto-pick", { preHandler: requireAuth }, async (req) => {
+    // 豆包 CLI、Grok 的登录状态是后台查的，和 /api/agents 一样先等查完，不然它们会被当成没登录漏掉。
+    await Promise.all([ensureDoubaoLoginChecked(), ensureGrokLoginsChecked()]);
+    return rankAutoPickAgents(String(req.query.order ?? "").split(",").map(id => id.trim()).filter(Boolean).slice(0, 500), req.query.refresh === "1");
+  });
+  app.put<{ Params: { id: string }; Body: { autoPick?: unknown; expiresOn?: unknown } }>("/api/agents/:id/auto-pick", { preHandler: requireAuth }, async (req, reply) => {
+    const adapter = getAdapter(req.params.id);
+    if (!adapter || adapter.roleInfo) return reply.code(404).send({ error: "这个 Agent 不存在" });
+    try {
+      const saved = setAutoPickPreference(req.params.id, req.body ?? {});
+      return { agentId: req.params.id, autoPick: saved.autoPick, subscriptionExpiresOn: saved.expiresOn };
+    } catch (err) { return reply.code(400).send({ error: (err as Error).message }); }
+  });
   app.get("/api/agents", { preHandler: requireAuth }, async () => {
     await Promise.all([ensureDoubaoLoginChecked(), ensureGrokLoginsChecked()]);
     return taskManager.listAgents();
@@ -58,10 +75,25 @@ export function registerAgentRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post<{ Body: CreateCustomAgentInput }>("/api/agents/custom", { preHandler: requireAuth }, async (req) => {
-    const created = createCustomAgent(req.body ?? { template: "api" });
-    return toDescriptor(createCustomAdapter(created));
+  app.post<{ Body: CreateCustomAgentInput }>("/api/agents/custom", { preHandler: requireAuth }, async (req, reply) => {
+    try {
+      const created = createCustomAgent(req.body ?? { template: "api" });
+      return toDescriptor(createCustomAdapter(created));
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
   });
+
+  // 添加 ACP Agent 之前先试一下：启动它、握手、开个空对话看看有哪些模型，然后关掉。不发提示词，不花额度。
+  app.post<{ Body: { command?: string; args?: string; env?: string; authMethod?: string } }>(
+    "/api/agents/acp-probe",
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      const body = req.body ?? {};
+      if (!body.command?.trim()) return reply.code(400).send({ error: "请填写启动命令" });
+      return probeAcpAgent({ command: body.command, args: body.args ?? "", env: body.env ?? "", authMethod: body.authMethod }, { refresh: true });
+    }
+  );
 
   // ---- 账号：Codex、Claude Code 每个账号一个独立的配置目录；Antigravity 只有一个账号 ----
   app.post<{ Body: { kind?: string; name?: string; copyConfig?: boolean } }>("/api/agents/accounts", { preHandler: requireAuth }, async (req) => {
@@ -131,6 +163,8 @@ export function registerAgentRoutes(app: FastifyInstance) {
     const adapter = getAdapter(req.params.id);
     try {
       const text = await adapter?.getUsageSummary?.({ refresh: req.query.refresh === "1" }) ?? null;
+      // 记下来：接续名单按额度排序时要用最近一次读到的。
+      if (adapter) rememberQuotaText(req.params.id, text);
       return { text, authenticated: adapter?.usageAuthenticated?.() ?? null };
     } catch { return { text: null, authenticated: null }; }
   });
@@ -175,8 +209,8 @@ export function registerAgentRoutes(app: FastifyInstance) {
     return job;
   });
 
-  app.get<{ Params: { id: string } }>("/api/agents/:id/diagnostics", { preHandler: requireAuth }, async (req) => {
-    return diagnoseAgent(req.params.id);
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>("/api/agents/:id/diagnostics", { preHandler: requireAuth }, async (req) => {
+    return diagnoseAgent(req.params.id, { refresh: req.query.refresh === "1" });
   });
 
   app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(

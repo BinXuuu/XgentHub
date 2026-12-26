@@ -9,10 +9,12 @@ import type {
   DataBackupList,
   DataRestoreResult,
   AgentDescriptor,
+  AutoPickResult,
   Automation,
   AutomationInput,
   AutomationRun,
   AutomationStatus,
+  AcpProbeResult,
   AgentDiagnostics,
   BrowserLoginSession,
   CliInstallJob,
@@ -25,6 +27,7 @@ import type {
   DomainEvent,
   FileChange,
   PreviewLink,
+  PreviewLinkBatch,
   TaskGitDiff,
   TaskGitStatus,
   LeftoverWorktree,
@@ -139,6 +142,8 @@ export const api = {
   restoreAgent: (agentId: string) => request<AgentDescriptor>(`/agents/${agentPath(agentId)}/restore`, { method: "POST" }),
   createCustomAgent: (input: CreateCustomAgentInput) =>
     request<AgentDescriptor>("/agents/custom", { method: "POST", body: JSON.stringify(input) }),
+  probeAcpAgent: (input: { command: string; args: string; env: string; authMethod?: string }) =>
+    request<AcpProbeResult>("/agents/acp-probe", { method: "POST", body: JSON.stringify(input) }),
   deleteAgent: (agentId: string) => request<{ ok: boolean; home?: string }>(`/agents/${agentPath(agentId)}`, { method: "DELETE" }),
   createAgentAccount: (input: { kind: "codex" | "claude-code" | "codebuddy" | "deepseek-harness" | "ark-cli"; name?: string; copyConfig?: boolean }) =>
     request<AgentDescriptor>("/agents/accounts", { method: "POST", body: JSON.stringify(input) }),
@@ -156,11 +161,16 @@ export const api = {
   clearAgentApiKey: (agentId: string) => request<{ ok: boolean }>(`/agents/${agentPath(agentId)}/account-api-key`, { method: "DELETE" }),
   setAgentDashboardQuota: (agentId: string, visible: boolean) =>
     request<{ agentId: string; showQuotaOnDashboard: boolean }>(`/agents/${agentPath(agentId)}/dashboard-quota`, { method: "PUT", body: JSON.stringify({ visible }) }),
+  setAgentAutoPick: (agentId: string, patch: { autoPick?: boolean; expiresOn?: string | null }) =>
+    request<{ agentId: string; autoPick: boolean; subscriptionExpiresOn: string | null }>(`/agents/${agentPath(agentId)}/auto-pick`, { method: "PUT", body: JSON.stringify(patch) }),
+  getAutoPick: (order: string[], refresh = false) =>
+    request<AutoPickResult>(`/agents/auto-pick?order=${encodeURIComponent(order.join(","))}${refresh ? "&refresh=1" : ""}`),
   checkAgentConnection: (agentId: string) => request<{ ok: boolean; message: string }>(`/agents/${agentPath(agentId)}/check-connection`, { method: "POST" }),
   getAgentConfig: (agentId: string) => request<AgentConfigResponse>(`/agents/${agentPath(agentId)}/config`),
   updateAgentConfig: (agentId: string, values: Record<string, string>) =>
     request<AgentConfigResponse>(`/agents/${agentPath(agentId)}/config`, { method: "PUT", body: JSON.stringify({ values }) }),
-  diagnoseAgent: (agentId: string) => request<AgentDiagnostics>(`/agents/${agentPath(agentId)}/diagnostics`),
+  diagnoseAgent: (agentId: string, refresh = false) =>
+    request<AgentDiagnostics>(`/agents/${agentPath(agentId)}/diagnostics${refresh ? "?refresh=1" : ""}`),
   startCliInstall: (target: string) => request<CliInstallJob>("/agent-setup/install", { method: "POST", body: JSON.stringify({ target }) }),
   getCliInstallJob: (jobId: string) => request<CliInstallJob>(`/agent-setup/install/${encodeURIComponent(jobId)}`),
   listModels: (agentId: string, refresh = false) =>
@@ -430,6 +440,9 @@ export const api = {
   getFiles: (taskId: string) => request<FileChange[]>(`/tasks/${taskId}/files`),
   previewLink: (taskId: string, path: string) =>
     request<PreviewLink>(`/tasks/${taskId}/preview-link`, { method: "POST", body: JSON.stringify({ path }) }),
+  /** 一次最多 500 个（服务端 PREVIEW_BATCH_LIMIT） */
+  previewLinks: (taskId: string, paths: string[]) =>
+    request<PreviewLinkBatch>(`/tasks/${taskId}/preview-links`, { method: "POST", body: JSON.stringify({ paths }) }),
   getDiff: (taskId: string) => request<{ diff: string }>(`/tasks/${taskId}/diff`),
   getUsageStats: (days: number) => request<UsageStats>(`/usage/stats?days=${days}`),
   setModelPrice: (model: string, price: ModelPrice | null) =>

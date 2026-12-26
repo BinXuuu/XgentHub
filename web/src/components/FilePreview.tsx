@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
-import { Download, ExternalLink, X } from "lucide-react";
+import { useEffect, useRef, useState, type TouchEvent } from "react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, X } from "lucide-react";
 import { api } from "../api/client";
 import type { PreviewLink } from "../api/types";
+import { neighborImage } from "../utils/imageWall";
 import { AgentText } from "./AgentText";
+import type { ImageBackdrop } from "../hooks/useImageBackdrop";
+import { ImageBackdropToggle } from "./ImageBackdropToggle";
 
 /** 文本类文件最多显示这么大，再大只给下载 / 新窗口打开。 */
 const TEXT_LIMIT = 2 * 1024 * 1024;
@@ -42,26 +45,53 @@ function CodeView({ text }: { text: string }) {
   );
 }
 
+/** 任务里的图片能左右翻、能勾选；看别的文件时用不到。 */
+export interface PreviewGallery {
+  /** 能翻到的图片，和图片墙上的顺序一样 */
+  paths: string[];
+  links: ReadonlyMap<string, PreviewLink>;
+  brokenUrls: ReadonlySet<string>;
+  picked: string[];
+  backdrop: ImageBackdrop;
+  onBackdrop: (value: ImageBackdrop) => void;
+  onNavigate: (path: string) => void;
+  onTogglePick: (path: string) => void;
+  /** 带进输入框 */
+  onUse: (paths: string[]) => void;
+  onBroken: (url: string) => void;
+}
+
+/** 手指横着划过这么远才算翻页 */
+const SWIPE_PX = 48;
+
 /**
  * Agent 产出文件的预览：图片、网页（沙箱里运行）、PDF、Markdown、代码 / 文本、音视频。
  * 打不开的格式给「下载」和「新窗口打开」。
  */
-export function FilePreview({ taskId, path, onClose }: { taskId: string; path: string; onClose: () => void }) {
-  const [link, setLink] = useState<PreviewLink | null>(null);
+export function FilePreview({ taskId, path, gallery, onClose }: { taskId: string; path: string; gallery?: PreviewGallery; onClose: () => void }) {
+  const [fetched, setFetched] = useState<{ path: string; link: PreviewLink } | null>(null);
+  // 图片墙已经有地址的直接用，左右翻时不用等
+  const link = (fetched?.path === path ? fetched.link : null) ?? gallery?.links.get(path) ?? null;
+  // 从对话里点开时写的可能是完整路径，再按服务端认出来的相对路径对一次
+  const current = gallery ? [path, link?.path].find((item) => item !== undefined && gallery.paths.includes(item)) ?? null : null;
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mdSource, setMdSource] = useState(false);
 
+  const inGallery = Boolean(gallery?.links.has(path));
   useEffect(() => {
     let cancelled = false;
-    setLink(null);
     setText(null);
     setError(null);
+    // 图片墙有地址就不用再问。正看着的图被删了，它会变成 false，这时去问一次服务端，好说清楚为什么打不开；
+    // 反过来，自己先取到了、图片墙的地址后到：接着用自己取的那个，不把已经显示的图再换一遍。
+    if (inGallery) return;
+    setFetched(null);
     api
       .previewLink(taskId, path)
       .then(async (result) => {
         if (cancelled) return;
-        setLink(result);
+        setFetched({ path, link: result });
         if ((result.kind === "text" || result.kind === "markdown") && result.size <= TEXT_LIMIT) {
           const res = await fetch(result.url);
           if (!res.ok) throw new Error(await res.text());
@@ -75,17 +105,55 @@ export function FilePreview({ taskId, path, onClose }: { taskId: string; path: s
     return () => {
       cancelled = true;
     };
-  }, [taskId, path]);
+  }, [taskId, path, inGallery]);
+
+  const previous = gallery && current ? neighborImage(gallery.paths, current, -1) : null;
+  const next = gallery && current ? neighborImage(gallery.paths, current, 1) : null;
+
+  // 打开时把键盘焦点移进来，关掉再放回去：不然焦点还在背后的缩略图上，按空格又会点它一次
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement;
+    cardRef.current?.focus();
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
+      // Alt+← 是浏览器的「后退」，带组合键的都不管
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const target = event.key === "ArrowLeft" ? previous : event.key === "ArrowRight" ? next : null;
+      if (!target || !gallery) return;
+      event.preventDefault();
+      gallery.onNavigate(target);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, previous, next, gallery]);
+
+  // 手机上左右划翻图；两根手指是在放大，放大以后一根手指是在挪着看，都不算
+  const touchRef = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (event: TouchEvent) => {
+    const zoomed = (window.visualViewport?.scale ?? 1) > 1.05;
+    const touch = event.touches.length === 1 && !zoomed ? event.touches[0]! : null;
+    touchRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+  };
+  const onTouchEnd = (event: TouchEvent) => {
+    const start = touchRef.current;
+    const touch = event.changedTouches[0];
+    touchRef.current = null;
+    if (!start || !touch || !gallery) return;
+    const dx = touch.clientX - start.x;
+    if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < Math.abs(touch.clientY - start.y) * 1.5) return;
+    const target = dx > 0 ? previous : next;
+    if (target) gallery.onNavigate(target);
+  };
 
   const name = link?.name ?? path.split(/[\\/]/).pop() ?? path;
+  const order = gallery && current ? gallery.picked.indexOf(current) + 1 : 0;
   const tooBig = Boolean(link && (link.kind === "text" || link.kind === "markdown") && link.size > TEXT_LIMIT);
 
   let body: JSX.Element;
@@ -100,8 +168,22 @@ export function FilePreview({ taskId, path, onClose }: { taskId: string; path: s
     body = <div className="file-preview-empty">正在打开…</div>;
   } else if (link.kind === "image") {
     body = (
-      <div className="file-preview-image">
-        <img src={link.url} alt={link.name} />
+      <div className="file-preview-image" data-backdrop={gallery?.backdrop} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+        {gallery?.brokenUrls.has(link.url) ? (
+          <span className="file-preview-image-broken">这张图片打不开，可能文件本身坏了。可以下载下来看看。</span>
+        ) : (
+          <img key={link.url} src={link.url} alt={link.name} className={/\.svg$/i.test(link.name) ? "fill" : undefined} onError={() => gallery?.onBroken(link.url)} />
+        )}
+        {gallery && current && gallery.paths.length > 1 && (
+          <>
+            <button className="file-preview-nav previous" type="button" disabled={!previous} onClick={() => previous && gallery.onNavigate(previous)} aria-label="上一张" title="上一张（←）">
+              <ChevronLeft size={22} aria-hidden="true" />
+            </button>
+            <button className="file-preview-nav next" type="button" disabled={!next} onClick={() => next && gallery.onNavigate(next)} aria-label="下一张" title="下一张（→）">
+              <ChevronRight size={22} aria-hidden="true" />
+            </button>
+          </>
+        )}
       </div>
     );
   } else if (link.kind === "html") {
@@ -149,7 +231,7 @@ export function FilePreview({ taskId, path, onClose }: { taskId: string; path: s
 
   return (
     <div className="modal-overlay file-preview-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="file-preview-card" role="dialog" aria-modal="true" aria-label={`预览 ${name}`}>
+      <div ref={cardRef} tabIndex={-1} className="file-preview-card" role="dialog" aria-modal="true" aria-label={`预览 ${name}`}>
         <div className="file-preview-head">
           <div className="file-preview-title">
             <strong title={name}>{name}</strong>
@@ -180,6 +262,36 @@ export function FilePreview({ taskId, path, onClose }: { taskId: string; path: s
           </button>
         </div>
         <div className="file-preview-body">{body}</div>
+        {gallery && link?.kind === "image" && (
+          <div className="file-preview-gallery">
+            {current && (
+              <span className="file-preview-count">
+                {gallery.paths.indexOf(current) + 1} / {gallery.paths.length}
+              </span>
+            )}
+            <ImageBackdropToggle value={gallery.backdrop} onChange={gallery.onBackdrop} />
+            {current && (
+              <button
+                className={`btn btn-sm file-preview-pick${order ? " picked" : ""}`}
+                type="button"
+                role="checkbox"
+                aria-checked={order > 0}
+                onClick={() => gallery.onTogglePick(current)}
+                title={order ? "再点一次取消" : "选上这张，可以接着翻、再选几张"}
+              >
+                {order ? `已选第 ${order} 张` : "选上这张"}
+              </button>
+            )}
+            <button
+              className="btn btn-primary btn-sm"
+              type="button"
+              onClick={() => gallery.onUse(gallery.picked.length ? gallery.picked : [current ?? link.path])}
+              title="切到对话，把图片写进输入框，接着说要怎么改"
+            >
+              带进输入框{gallery.picked.length ? ` ${gallery.picked.length} 张` : ""}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

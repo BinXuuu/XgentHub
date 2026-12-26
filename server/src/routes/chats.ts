@@ -1,3 +1,5 @@
+import { startSSE } from "./sseHelper.ts";
+import { replyDrafts } from "../services/replyDrafts.ts";
 import { textField } from "./validation.ts";
 import type { FastifyInstance } from "fastify";
 import { requireAuth } from "../auth.ts";
@@ -155,6 +157,14 @@ export function registerChatRoutes(app: FastifyInstance) {
       reply.code(400);
       return { error: (err as Error).message };
     }
+  });
+
+  // 正在写的回复（发消息那个请求要等整段写完才返回）
+  app.get<{ Params: { id: string } }>("/api/chats/:id/stream", { preHandler: requireAuth }, async (req, reply) => {
+    const { send, onClose } = startSSE(req, reply);
+    const sendDraft = (payload: unknown) => send("reply_draft", payload);
+    for (const payload of replyDrafts.snapshot(`chat:${req.params.id}`)) sendDraft(payload);
+    onClose(replyDrafts.subscribe(`chat:${req.params.id}`, sendDraft));
   });
 
   app.get<{ Params: { id: string } }>("/api/chats/:id/messages", { preHandler: requireAuth }, async (req) =>

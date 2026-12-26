@@ -4,7 +4,7 @@ export function runtimeKindFromAgentKind(kind: AgentKind): RuntimeKind {
   if (kind === "grok-build" || kind === "grok-bot") return "cli";
   if (kind === "mock") return "mock";
   if (kind === "ollama" || kind === "strata") return "local";
-  if (kind === "custom-cli" || kind === "custom-api") return "custom";
+  if (kind === "custom-cli" || kind === "custom-api" || kind === "custom-acp") return "custom";
   if (kind === "codex" || kind === "claude-code" || kind === "codebuddy" || kind === "deepseek-harness" || kind === "openclaw" || kind === "antigravity" || kind === "ark-cli" || kind === "doubao-cli") return "cli";
   if (kind === "tokenezgo" || kind === "doubao" || kind === "hermes") return "api";
   return "unknown";
@@ -200,6 +200,19 @@ const PROFILES: Record<AgentKind, AgentRuntimeProfile> = {
     supportsStop: false,
     supportsResume: true,
     notes: ["User-defined CLI runtime; capabilities depend on the configured command."],
+  },
+  "custom-acp": {
+    ...BASE,
+    kind: "custom",
+    executionKind: "external-cli",
+    toolBoundary: "user-defined",
+    canReadWorkspace: true,
+    canWriteWorkspace: true,
+    canExecuteCommands: true,
+    supportsStop: true,
+    supportsResume: true,
+    supportsImages: true,
+    notes: ["User-defined Agent Client Protocol runtime. Tool permissions go through the approval queue; resume, images and HTTP MCP follow what the agent declares at initialize."],
   },
 };
 

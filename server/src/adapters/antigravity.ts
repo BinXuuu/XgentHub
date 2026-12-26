@@ -7,7 +7,7 @@ import { cliAvailable, killProcessTree, resolveCliBinary, spawnCli } from "./win
 import { spawnOnHiddenDesktop } from "./hiddenDesktop.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { askWorkDir } from "./askWorkDir.ts";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, ModelOption } from "../types.ts";
 import { geminiDir, readAntigravityAccountInfo } from "../services/antigravityAccountService.ts";
@@ -90,7 +90,7 @@ function spawnAgy(args: string[], cwd: string): ChildProcess {
   return (exe && spawnOnHiddenDesktop(exe, args, { cwd })) || spawnCli(config.antigravity.bin, args, { cwd });
 }
 
-function runAgy(args: string[], cwd: string, timeoutMs: number): Promise<CliResult> {
+function runAgy(args: string[], cwd: string, timeoutMs: number, onStdout?: (chunk: string) => void): Promise<CliResult> {
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
@@ -104,7 +104,11 @@ function runAgy(args: string[], cwd: string, timeoutMs: number): Promise<CliResu
 
     let stdout = "";
     let stderr = "";
-    child.stdout?.on("data", (d) => (stdout += d.toString("utf8")));
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (d: string) => {
+      stdout += d;
+      onStdout?.(d);
+    });
     child.stderr?.on("data", (d) => (stderr += d.toString("utf8")));
 
     const timeout = setTimeout(() => {
@@ -428,6 +432,7 @@ export function createStreamHandler(ctx: TaskRuntimeContext) {
       const step = evt.step_update ?? {};
       setConversationId(step.conversation_id);
       if (typeof step.text_delta === "string" && step.text_delta) {
+        ctx.replyDelta?.(step.text_delta, { restart: !streamedResponse });
         streamedResponse += step.text_delta;
         ctx.terminal(step.text_delta);
       }
@@ -758,7 +763,7 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   /** 一次性问答用：不带工作区、不写终端，直接拿 result 事件里的文本。失败时抛出带原因的错误。 */
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     if (!executableExists(config.antigravity.bin)) throw new Error(`找不到 Antigravity CLI：${config.antigravity.bin}`);
     if (options?.mcpServers?.length) {
       await ensureAgyMcpServersRegistered(options.mcpServers, (message) => console.warn(`[antigravity ask mcp] ${message}`));
@@ -767,7 +772,25 @@ export class AntigravityAdapter implements AgentAdapter {
     const model = options?.model || config.antigravity.defaultModel;
     if (model) args.push("--model", model);
     args.push("-p", prompt);
-    const result = await runAgy(args, askWorkDir(), ASK_TIMEOUT_MS + 5_000);
+    let pending = "";
+    let written = false;
+    const result = await runAgy(args, askWorkDir(), ASK_TIMEOUT_MS + 5_000, options?.onDelta && ((chunk) => {
+      pending += chunk;
+      let index: number;
+      while ((index = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, index).trim();
+        pending = pending.slice(index + 1);
+        try {
+          const evt = JSON.parse(line);
+          const delta = evt.event === "step_update" ? evt.step_update?.text_delta : null;
+          if (typeof delta !== "string" || !delta) continue;
+          options.onDelta!(delta, { restart: !written });
+          written = true;
+        } catch {
+          // 忽略非 JSON 行
+        }
+      }
+    }));
     if (result.error) throw new Error(`启动 Antigravity 失败：${result.error.message}`);
     let reply: string | null = null;
     let failure: string | null = null;

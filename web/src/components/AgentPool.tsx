@@ -311,6 +311,16 @@ export function MaxSwitchesField({ policy, onChange, disabled = false, label = "
   );
 }
 
+/** 换人时按额度排：快到期、快重置的先换，快用完的放最后。 */
+export function OrderByQuotaField({ policy, onChange, disabled = false }: { policy: TaskFailoverPolicy; onChange: (policy: TaskFailoverPolicy) => void; disabled?: boolean }) {
+  return (
+    <label className="order-by-quota-check">
+      <input type="checkbox" checked={policy.orderByQuota === true} disabled={disabled} onChange={(event) => onChange({ ...policy, orderByQuota: event.target.checked || undefined })} />
+      <span>按额度排序：快到期、快重置的账号先换，快用完的放最后</span>
+    </label>
+  );
+}
+
 export function FailoverModeFields({ policy, onChange, disabled = false }: { policy: TaskFailoverPolicy; onChange: (policy: TaskFailoverPolicy) => void; disabled?: boolean }) {
   return (
     <div className="failover-mode-fields">
@@ -322,7 +332,8 @@ export function FailoverModeFields({ policy, onChange, disabled = false }: { pol
         </select>
       </label>
       {policy.mode === "auto" && <MaxSwitchesField policy={policy} onChange={onChange} disabled={disabled} />}
-      <p className="config-field-help">只在名单里按顺序换，不会用名单之外的 Agent，也不会提高命令权限。代码写错这类失败不会换人。</p>
+      <OrderByQuotaField policy={policy} onChange={onChange} disabled={disabled} />
+      <p className="config-field-help">只在名单里换，不会用名单之外的 Agent，也不会提高命令权限。不勾「按额度排序」就严格按名单顺序。代码写错这类失败不会换人。</p>
     </div>
   );
 }

@@ -48,6 +48,9 @@ function CommandApprovalCard({ approval }: { approval: Approval }) {
         <div className="cwd">cwd: {approval.cwd}</div>
         <div className="command">{approval.command}</div>
         <div className="reason">原因：{approval.reason}</div>
+        {approval.onceOnly && isPending && (
+          <div className="approval-once-only">它没说具体要做什么，只能一次一批，没有「总是允许」</div>
+        )}
       </div>
       {isPending ? (
         <div className="approval-actions">
@@ -60,9 +63,11 @@ function CommandApprovalCard({ approval }: { approval: Approval }) {
           <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => decide("approve_once")}>
             允许一次
           </button>
-          <button className="btn btn-sm" disabled={busy} onClick={() => decide("approve_always")}>
-            总是允许
-          </button>
+          {!approval.onceOnly && (
+            <button className="btn btn-sm" disabled={busy} onClick={() => decide("approve_always")}>
+              总是允许
+            </button>
+          )}
           <button className="btn btn-danger btn-sm" disabled={busy} onClick={() => decide("deny")}>
             拒绝
           </button>

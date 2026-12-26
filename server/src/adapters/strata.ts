@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { config } from "../config.ts";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { httpAskError, networkAskError } from "./askErrors.ts";
@@ -285,7 +285,7 @@ export async function fetchStrataModels(): Promise<StrataModelsResult> {
 }
 
 type ChatMessage = OpenAiChatMessage;
-const conversations = new ApiConversationStore<ChatMessage>(openAiCodec);
+const conversations = new ApiConversationStore<ChatMessage>(openAiCodec, undefined, { name: "strata" });
 const runningRequests = new Map<string, AbortController>();
 
 /** 流式请求一次 Strata（带不带工具都走这里）。 */
@@ -338,12 +338,13 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
   try {
     // 系统消息每一轮都按当前工作区重写：任务中途换了工作区，模型也能知道
     const tools = toolsPrompt(toolSet, ctx.workspacePath);
-    const { messages: history, commit } = conversations.prepare(
+    const { messages: history, commit, notice } = await conversations.prepare(
       ctx,
       [apiSystemPrompt(strataSystemPrompt(ctx.workspacePath, Boolean(tools)), ctx), tools].filter(Boolean).join("\n\n"),
       { role: "user", content: openAiUserContent(input.text, images) },
-      { fresh }
+      { fresh, summarize: (prompt) => new StrataAdapter().ask(prompt, { model }) }
     );
+    if (controller.signal.aborted) return;
     const { result, dropped } = await withImageFallback(
       { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: "Strata" },
       () =>
@@ -362,7 +363,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
         ? `（模型只给出了思考过程，没有给出正式回答）\n\n${reasoning}`
         : "(空响应)";
     commit(content || reasoning);
-    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply}${usedToolsNote(result.used)}`);
+    ctx.agentMessage(`${notice}${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply}${usedToolsNote(result.used)}`);
     ctx.setStatus("review");
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -411,18 +412,25 @@ export class StrataAdapter implements AgentAdapter {
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
     await dispatch(ctx, input, false);
   }
-  /** 一次性问答（拆分任务、总结等用）：不流式，只要正式回答。 */
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[]; images?: string[] }): Promise<string | null> {
+  /** 一次性问答（拆分任务、总结、聊天）：只要正式回答；聊天页要边写边显示时走流式。 */
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const instance = await resolveStrata();
     if (!instance) throw new Error(NOT_RUNNING);
     const model = options?.model || config.strata.defaultModel || instance.model;
     if (!model) throw new Error("Strata 还没加载模型");
     return askWithImages(options?.images, "Strata", async (images) => {
       const content = openAiUserContent(prompt, images);
-      if (options?.mcpServers?.length) {
-        return askOpenAiWithTools(options.mcpServers, content, (messages, tools, host) =>
-          streamStrata(host, instance, model, messages, tools, AbortSignal.timeout(10 * 60_000))
-        );
+      if (options?.mcpServers?.length || options?.onDelta) {
+        try {
+          return await askOpenAiWithTools(
+            options.mcpServers ?? [],
+            content,
+            (messages, tools, host) => streamStrata(host, instance, model, messages, tools, AbortSignal.timeout(10 * 60_000)),
+            options.onDelta
+          );
+        } catch (error) {
+          throw (error as Error).message === "fetch failed" ? networkAskError("Strata", error) : error;
+        }
       }
       let res: Response;
       try {

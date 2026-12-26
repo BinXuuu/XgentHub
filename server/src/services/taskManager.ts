@@ -1,4 +1,5 @@
-import { DEFAULT_FAILOVER_POLICY, parseFailoverPolicy, validateFailoverPolicy, classifyFailoverError, routeKey, readFailoverState, writeFailoverState, clearFailoverState, type FailoverState } from "./taskFailoverService.ts";
+import { DEFAULT_FAILOVER_POLICY, parseFailoverPolicy, validateFailoverPolicy, classifyFailoverError, routeKey, readFailoverState, writeFailoverState, clearFailoverState, orderTargetsByQuota, type FailoverState } from "./taskFailoverService.ts";
+import { autoPickPreference } from "./quotaPriorityService.ts";
 import type { TaskFailoverPolicy, TaskFailoverTarget, TaskRun } from "../types.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,6 +9,7 @@ import crypto from "node:crypto";
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
 import { bus } from "../eventBus.ts";
+import { replyDrafts } from "./replyDrafts.ts";
 import { getAdapter, isProtectedAgent, listAdapters, toDescriptor } from "../adapters/registry.ts";
 import { getRuntimeProfile, runtimeKindFromAgentKind } from "../adapters/runtimeMetadata.ts";
 import { recordAudit } from "./auditService.ts";
@@ -45,7 +47,7 @@ import { createPlannedSubtasks, createPlannedSubtasksFromPlan, isPlanSummarySubt
 import { resolveMcpServers } from "./mcpServerService.ts";
 import { buildLibraryContext } from "./resourceLibraryService.ts";
 import { buildSkillReadAccess } from "./skillAccessService.ts";
-import type { WorkspaceSnapshot as TurnSnapshot } from "./workspaceSnapshotService.ts";
+import { isImageFile } from "./filePreviewService.ts";
 import {
   createSnapshot,
   deleteTaskSnapshots,
@@ -55,8 +57,10 @@ import {
   listTaskSnapshots,
   previewRestore,
   restoreSnapshot,
+  snapshotForRun,
   SnapshotSkippedError,
   type RestorePreview,
+  type SnapshotFileChange,
   type WorkspaceSnapshot,
 } from "./workspaceSnapshotService.ts";
 import type { AgentAdapter, TaskRuntimeContext } from "../adapters/types.ts";
@@ -175,6 +179,7 @@ function rowToApproval(row: any): Approval {
     resolvedAt: row.resolved_at,
     questions: parseJsonColumn<UserQuestion[]>(row.questions),
     answers: parseJsonColumn<Record<string, string[]>>(row.answers),
+    ...(row.once_only ? { onceOnly: true } : {}),
   };
 }
 
@@ -353,8 +358,6 @@ class TaskManager {
   private pendingApprovals = new Map<string, PendingApproval>();
   /** 每个任务当前正在跑的每一轮（并行子任务会有好几轮）：停止时逐个停，算任务状态时看还有没有别的在跑。 */
   private activeRuns = new Map<string, Map<string, ActiveRun>>();
-  /** 每一轮（runId）里 Agent 自己上报了几次文件改动；为 0 的话一轮结束后用快照补。 */
-  private reportedFileChanges = new Map<string, number>();
   private stoppers = new Map<string, () => void>();
   private modelCache = new Map<string, CachedOptions>();
   private subAgentCache = new Map<string, CachedOptions>();
@@ -641,6 +644,11 @@ class TaskManager {
       }
     };
 
+    // 「正在写的回复」按这一轮区分，并行子任务各写各的
+    const draftChannel = `task:${task.id}`;
+    const draftKey = runId ?? task.id;
+    const draftLabel = subtaskRun ? `${subtaskRun.title} · ${opts.agentName ?? task.agentId}` : undefined;
+
     const addMessage = (role: "user" | "agent" | "system", content: string, images: string[] = [], questions: MessageQuestion[] | null = null) => {
       if (!taskStillExists()) return;
       const id = nanoid();
@@ -694,48 +702,36 @@ class TaskManager {
       log: (message: string) => insertEvent("log", { message }),
       terminal: (chunk: string) => insertEvent("terminal", { chunk }),
       // 并行时几个子任务的回复会交错出现在对话里，前面标上是哪个子任务、哪个 Agent。
-      agentMessage: (content: string, extra?: { questions?: MessageQuestion[] }) =>
+      replyDelta: (delta: string, options?: { restart?: boolean }) => {
+        if (taskStillExists()) replyDrafts.push(draftChannel, draftKey, delta, { ...options, label: draftLabel });
+      },
+      agentMessage: (content: string, extra?: { questions?: MessageQuestion[] }) => {
         addMessage(
           "agent",
           subtaskRun ? `【${subtaskRun.title} · ${opts.agentName ?? task.agentId}】\n${content}` : content,
           [],
           // 并行子任务里的提问不做成按钮：点了会发给主任务，对不上是哪个子任务问的。
           subtaskRun ? null : cleanMessageQuestions(extra?.questions)
-        ),
+        );
+        // 整段消息先到，再撤掉正在写的气泡，页面上不会闪一下空白
+        replyDrafts.take(draftChannel, draftKey);
+      },
       fileChange: (path: string, action: FileChange["action"], diff?: string) => {
         if (!taskStillExists()) return;
-        if (runId) this.reportedFileChanges.set(runId, (this.reportedFileChanges.get(runId) ?? 0) + 1);
-        const id = nanoid();
-        const createdAt = now();
         try {
-          db.prepare("INSERT INTO file_changes (id, task_id, path, action, diff, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
-            id,
-            task.id,
-            path,
-            action,
-            diff ?? null,
-            createdAt
-          );
+          this.saveFileChange(task.id, runId, { path, action, diff });
         } catch (err) {
           if (!taskStillExists()) return;
           throw err;
         }
-        recordArtifact({
-          taskId: task.id,
-          runId,
-          kind: "file",
-          name: path,
-          path,
-          metadata: { action, hasDiff: Boolean(diff) },
-        });
-        insertEvent("file", { path, action, diff: diff ?? null });
       },
 
-      requestApproval: ({ command, cwd, riskLevel, reason }) => {
+      requestApproval: ({ command, cwd, riskLevel, reason, onceOnly }) => {
         if (!taskStillExists()) return Promise.resolve({ decision: "deny" as ApprovalDecision, note: "任务已删除" });
         const id = nanoid();
         const createdAt = now();
-        const matchedRule = findMatchingAlwaysAllowRule({ workspaceId: task.workspaceId, agentId: task.agentId, command });
+        // 没说具体要做什么的请求（只有「Bash」这种标题）不拿规则去匹配：哪怕以前有人对「Bash」点过总是允许
+        const matchedRule = onceOnly ? undefined : findMatchingAlwaysAllowRule({ workspaceId: task.workspaceId, agentId: task.agentId, command });
         if (matchedRule) {
           const note = `命中总是允许规则：${matchedRule.pattern}`;
           try {
@@ -771,8 +767,8 @@ class TaskManager {
         }
         try {
           db.prepare(
-            "INSERT INTO approvals (id, task_id, command, cwd, risk_level, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)"
-          ).run(id, task.id, command, cwd, riskLevel, reason, createdAt);
+            "INSERT INTO approvals (id, task_id, command, cwd, risk_level, reason, status, created_at, once_only) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)"
+          ).run(id, task.id, command, cwd, riskLevel, reason, createdAt, onceOnly ? 1 : 0);
         } catch (err) {
           if (!taskStillExists()) return Promise.resolve({ decision: "deny" as ApprovalDecision, note: "任务已删除" });
           throw err;
@@ -789,6 +785,7 @@ class TaskManager {
           note: null,
           createdAt,
           resolvedAt: null,
+          ...(onceOnly ? { onceOnly: true } : {}),
         };
         insertEvent("approval_requested", approval);
         bus.publishApproval(task.id, approval);
@@ -1091,7 +1088,8 @@ class TaskManager {
   private pickFailoverTarget(task: Task, candidates: TaskFailoverTarget[], state: FailoverState, run: TaskRun): { target: TaskFailoverTarget | undefined; skipped: string[] } {
     const workspace = getWorkspace(task.workspaceId);
     const skipped: string[] = [];
-    const target = candidates.find(candidate => {
+    const ordered = task.failoverPolicy?.orderByQuota ? orderTargetsByQuota(candidates, (agentId) => autoPickPreference(agentId).expiresOn) : candidates;
+    const target = ordered.find(candidate => {
       const skip = (reason: string) => { skipped.push(`${candidate.agentId} / ${candidate.model || "默认"}：${reason}`); return false; };
       if (state.attempted.includes(routeKey(candidate))) return skip("本轮接续已尝试");
       if (candidate.agentId === run.agentId && (!candidate.model || candidate.model === run.model)) return skip("与刚失败的模型相同或默认模型不确定");
@@ -1159,6 +1157,16 @@ class TaskManager {
         this.setStatus(taskId, "failed", runId, (err as Error).message);
       })
       .finally(() => {
+        // 中途停了 / 出错退出时，还没发成正式消息的那段文字留下来
+        try {
+          const partial = replyDrafts.take(`task:${taskId}`, runId);
+          if (partial.trim()) ctx.agentMessage(`${partial}\n\n> 这一轮中途停了，上面是停下之前已经写出来的部分。`);
+        } catch (err) {
+          console.warn(`[task ${taskId}] 保存没写完的回复失败：${(err as Error).message}`);
+        }
+        // 不等它：算 diff 要跑 git，不能拖住后面的排队消息派发。它排在同一工作区的快照锁里，
+        // 下一轮的快照一定在它之后才拍，所以算出来的仍是这一轮的改动。
+        void this.recordRunFileChanges(taskId, runId);
         this.untrackRun(taskId, runId);
         // 一轮结束得晚（比如停止后 Agent 还在收尾）时任务可能已被删、服务可能正在关闭：这里出错只记日志，不能变成没人接的异常。
         try {
@@ -1627,37 +1635,60 @@ class TaskManager {
     }
   }
 
-  /** 一轮的完整流程：拍快照 → 跑 Agent → Agent 没自己上报文件改动的话，用快照补上这一轮改了什么。 */
+  /** 用户发起的一轮：先拍快照（供撤回和统计改动用）再跑 Agent。改了哪些文件由 launch 在结束时统一统计。 */
   private async runTurn(task: Task, ctx: TaskRuntimeContext, runId: string, messageId: string, start: () => Promise<void>): Promise<void> {
-    const { stillActive, snapshot } = await this.snapshotBeforeRun(task, ctx, runId, messageId);
-    if (!stillActive) return;
-    try {
-      await start();
-    } finally {
-      // 不等它：算 diff 要跑 git，不能拖住后面的排队消息派发。它排在同一工作区的快照锁里，
-      // 下一轮的快照一定在它之后才拍，所以算出来的仍是这一轮的改动。
-      void this.recordTurnFileChanges(task, ctx, runId, snapshot);
-    }
+    if (await this.snapshotBeforeRun(task, ctx, runId, messageId)) await start();
+  }
+
+  /** 记一条文件改动：「文件 / Diff」页、图片墙和流程页都从这里来。at：改动算在什么时候，不传就是现在。 */
+  private saveFileChange(taskId: string, runId: string | undefined, change: SnapshotFileChange, at = now()): void {
+    const { action, diff, changedAt } = change;
+    // Windows 上 Codex 报的是反斜杠、git 给的是斜杠，统一成斜杠，不然同一个文件会当成两个
+    const path = process.platform === "win32" ? change.path.replaceAll("\\", "/") : change.path;
+    db.prepare("INSERT INTO file_changes (id, task_id, path, action, diff, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(nanoid(), taskId, path, action, diff ?? null, at);
+    recordArtifact({ taskId, runId, kind: "file", name: path, path, metadata: { action, hasDiff: Boolean(diff), changedAt } });
+    emitTaskEvent({ taskId, type: "file", payload: { path, action, diff: diff ?? null }, runId });
   }
 
   /**
-   * Claude Code、Antigravity、OpenClaw 这类 Agent 不会告诉我们改了哪些文件（Codex 会），"文件 / Diff"页就一直是空的。
-   * 这里拿这一轮开始前的快照和现在的工作区比一下补上。同一工作区同时有别的任务在改的话，它们的改动也会算进来。
+   * Claude Code、Antigravity、OpenClaw 这类 Agent 不会告诉我们改了哪些文件，"文件 / Diff"页和图片墙就一直是空的。
+   * 这里在一轮结束后拿开始前的快照和现在的工作区比一下补上。Codex 会自己报改了哪些代码，但跑脚本画出来的图不报，所以只替它补图片。
+   * 同一工作区同时有别的任务在改的话，它们的改动也会算进来。
+   *
+   * 停止之后 Agent 可能过几秒才真正退出，算 diff 也要一会儿，用户这时可能已经发了下一条。所以：
+   * 改动的时间记成这一轮标为结束的时刻，不然会算到下一条要求头上；下一轮已经开始的话，只算到它开始之前。
+   *
+   * 并行的子任务都跟同一个快照比，先结束的那个会把别的刚画好的也记下来，Codex 还会自己先报一遍。
+   * 所以记的时候留着文件最后变动的时间，记过之后没再动过的不重复记。
    */
-  private async recordTurnFileChanges(task: Task, ctx: TaskRuntimeContext, runId: string, snapshot: TurnSnapshot | null): Promise<void> {
-    const reported = this.reportedFileChanges.get(runId) ?? 0;
-    this.reportedFileChanges.delete(runId);
-    if (reported > 0 || !snapshot) return;
+  private async recordRunFileChanges(taskId: string, runId: string): Promise<void> {
     // 这一步在一轮结束之后才跑，任务可能已被删除、服务可能正在关闭（数据库已关），都只能安静跳过，不能再抛错。
     try {
-      if (!this.getTask(task.id)) return;
-      const workspace = getWorkspace(task.workspaceId);
-      if (!workspace) return;
-      const changes = await diffSinceSnapshot(snapshot, task.worktreePath ?? workspace.path);
-      for (const change of changes) ctx.fileChange(change.path, change.action, change.diff);
+      const task = this.getTask(taskId);
+      const workspace = task ? getWorkspace(task.workspaceId) : null;
+      const snapshot = snapshotForRun(runId);
+      if (!task || !workspace || !snapshot) return;
+      const run = db.prepare("SELECT finished_at FROM task_runs WHERE id = ?").get(runId) as { finished_at: string | null } | undefined;
+      const endedAt = run?.finished_at ?? now();
+      const reportsItself = Boolean(db.prepare("SELECT 1 FROM artifacts WHERE run_id = ? AND kind = 'file' LIMIT 1").get(runId));
+      const lastRecord = db.prepare(
+        "SELECT metadata, created_at FROM artifacts WHERE task_id = ? AND kind = 'file' AND path = ? AND created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+      );
+      const wanted = (change: SnapshotFileChange) => {
+        if (reportsItself && !isImageFile(change.path)) return false;
+        const row = lastRecord.get(taskId, change.path, snapshot.createdAt) as { metadata: string; created_at: string } | undefined;
+        if (!row) return true;
+        const last = JSON.parse(row.metadata) as Pick<SnapshotFileChange, "action" | "changedAt">;
+        if ((last.action === "deleted") !== (change.action === "deleted")) return true;
+        // Agent 自己报的没有变动时间，用它报的时间
+        return change.changedAt !== undefined && change.changedAt > (last.changedAt ?? Date.parse(row.created_at));
+      };
+      const changes = await diffSinceSnapshot(snapshot, task.worktreePath ?? workspace.path, wanted);
+      if (!this.getTask(taskId)) return;
+      for (const change of changes) this.saveFileChange(taskId, runId, change, endedAt);
     } catch (err) {
       try {
-        if (this.getTask(task.id)) ctx.log(`统计这一轮的文件改动失败：${(err as Error).message}`);
+        if (this.getTask(taskId)) emitTaskEvent({ taskId, type: "log", payload: { message: `统计这一轮的文件改动失败：${(err as Error).message}` }, runId });
       } catch {
         // 数据库已关闭
       }
@@ -1666,31 +1697,22 @@ class TaskManager {
 
   /**
    * 派发前给工作区拍快照，供"撤回这一轮"用。拍失败不阻塞派发，只是这一轮不能撤回。
-   * stillActive 表示拍完之后还要不要启动 Agent：拍快照期间用户点了停止 / 删了任务，就不能再启动。
+   * 返回拍完之后还要不要启动 Agent：拍快照期间用户点了停止 / 删了任务，就不能再启动。
    */
-  private async snapshotBeforeRun(
-    task: Task,
-    ctx: TaskRuntimeContext,
-    runId: string,
-    messageId: string
-  ): Promise<{ stillActive: boolean; snapshot: TurnSnapshot | null }> {
+  private async snapshotBeforeRun(task: Task, ctx: TaskRuntimeContext, runId: string, messageId: string): Promise<boolean> {
     const workspace = getWorkspace(task.workspaceId);
-    let snapshot: TurnSnapshot | null = null;
     if (workspace) {
       try {
-        snapshot = await createSnapshot({ workspaceId: workspace.id, workspacePath: task.worktreePath ?? workspace.path, taskId: task.id, runId, messageId, kind: "before_run" });
+        await createSnapshot({ workspaceId: workspace.id, workspacePath: task.worktreePath ?? workspace.path, taskId: task.id, runId, messageId, kind: "before_run" });
         // 拍快照期间任务被删了：快照记录是删除之后才写进去的，清掉免得留下孤儿数据。
-        if (!this.getTask(task.id)) {
-          deleteTaskSnapshots(task.id);
-          snapshot = null;
-        }
+        if (!this.getTask(task.id)) deleteTaskSnapshots(task.id);
       } catch (err) {
         if (this.getTask(task.id)) {
           ctx.log(err instanceof SnapshotSkippedError ? err.message : `工作区快照失败，这一轮之后不能撤回：${(err as Error).message}`);
         }
       }
     }
-    return { stillActive: this.getTask(task.id)?.status === "running", snapshot };
+    return this.getTask(task.id)?.status === "running";
   }
 
   listSnapshots(taskId: string): WorkspaceSnapshot[] {
@@ -2738,6 +2760,11 @@ ${retryNote}` : basePrompt;
     if (!task) throw new Error(`未知任务: ${taskId}`);
     const questions = parseJsonColumn<UserQuestion[]>(row.questions);
     if (questions) return this.answerQuestions(task, row, questions, decision, note, actor, rawAnswers);
+    // 没说具体要做什么的请求只能一次一批：界面上没有「总是允许」，旧页面或接口送来的也只当允许一次
+    if (row.once_only && decision === "approve_always") {
+      decision = "approve_once";
+      note = note ?? "它没说具体要做什么，只允许了这一次（没加总是允许规则）";
+    }
     const rule = decision === "approve_always"
       ? ensureAlwaysAllowRule({ workspaceId: task.workspaceId, agentId: task.agentId, command: row.command })
       : null;
@@ -2860,7 +2887,11 @@ ${retryNote}` : basePrompt;
     for (const child of runningChildren) {
       this.interruptedSubtasks.set(child.task_id, [...(this.interruptedSubtasks.get(child.task_id) ?? []), child.id]);
     }
-    for (const run of runs) orchestrator.stopRun({ taskId: run.task_id, runId: run.id, reason });
+    for (const run of runs) {
+      orchestrator.stopRun({ taskId: run.task_id, runId: run.id, reason });
+      // 被打断之前可能已经改了文件、画了图：照样统计，不然让用户去看的「文件 / Diff」里什么都没有
+      void this.recordRunFileChanges(run.task_id, run.id);
+    }
     // 子任务的运行记录可能已经结束、子任务本身却还挂着运行中（比如派发到一半）：一并改掉。
     db.prepare("UPDATE subtasks SET status = 'stopped', updated_at = ? WHERE status IN ('running', 'needs_approval')").run(now());
 
@@ -2966,6 +2997,7 @@ ${retryNote}` : basePrompt;
     }
 
     db.prepare("DELETE FROM task_messages WHERE task_id = ?").run(taskId);
+    db.prepare("DELETE FROM api_conversation_summaries WHERE task_id = ?").run(taskId);
     db.prepare("DELETE FROM task_events WHERE task_id = ?").run(taskId);
     db.prepare("DELETE FROM file_changes WHERE task_id = ?").run(taskId);
     db.prepare("DELETE FROM approvals WHERE task_id = ?").run(taskId);

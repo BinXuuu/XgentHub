@@ -62,3 +62,17 @@ test("durations read naturally", () => {
   assert.equal(formatDuration(192_000), "3 分 12 秒");
   assert.equal(formatDuration(3_720_000), "1 小时 2 分");
 });
+
+test("an API agent's tool loop: repeated model requests keep the timer and the steps", () => {
+  const events = [
+    term(0, "$ POST https://api.x/v1/chat/completions (model=m, stream=true, tools=8)\n"),
+    term(4, '\n\n【调用工具】读写文件-当前工作区 · write_file {"path":"C:\\\\w\\\\a.py","content":"x"}\n'),
+    term(5, "【工具结果】Successfully wrote to C:\\w\\a.py\n"),
+    term(9, "$ POST https://api.x/v1/chat/completions (model=m, stream=true, tools=8)\n"),
+    term(12, '\n\n【调用工具】分步思考 · sequentialthinking {"thought":"next"}\n'),
+  ];
+  const a = summarizeLiveActivity(events, Date.parse(at(0)));
+  assert.equal(a.startedAt, null); // 没有启动进程那一行：页面按这一轮开始的消息时间算
+  assert.deepEqual(a.steps.map((s) => s.label), ["写入 a.py", "调用 sequentialthinking"]);
+  assert.equal(a.latestOutput, null);
+});

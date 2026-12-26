@@ -64,6 +64,57 @@ test("restoring a snapshot reverts modified, deleted and added files but leaves 
   assert.equal(snapshots.listTaskSnapshots("t1").filter((item) => item.kind === "before_restore").length, 2);
 });
 
+test("images that land in dist / build / out count as changes; bundles the project ignores, dependencies and older images do not", async () => {
+  const ws = path.join(env.root, "ws-output");
+  write(ws, "brand/dist/kept.png", "was here before");
+  write(ws, "brand/dist/redo.png", "v1");
+  write(ws, "drafts/moved.png", "finished later");
+  write(ws, "site/.gitignore", "dist/\n");
+  write(ws, "site/dist/hero.png", "old bundle");
+  const before = await snapshots.createSnapshot({ workspaceId: "ws-output", workspacePath: ws, taskId: "t-output", messageId: "m1", kind: "before_run" });
+
+  write(ws, "brand/dist/new.png", "drawn this round");
+  write(ws, "brand/dist/redo.png", "v2");
+  write(ws, "brand/dist/readme.txt", "not an image");
+  // 复制来的只有创建时间是新的，挪过来的连创建时间都是旧的，都要认得出来
+  fs.mkdirSync(path.join(ws, "brand/out"));
+  fs.copyFileSync(path.join(ws, "brand/dist/kept.png"), path.join(ws, "brand/out/copied.PNG"));
+  fs.renameSync(path.join(ws, "drafts/moved.png"), path.join(ws, "brand/dist/moved.png"));
+  write(ws, "site/dist/hero-2.png", "new bundle");
+  write(ws, "node_modules/pkg/dist/icon.png", "dependency");
+
+  const changes = await snapshots.diffSinceSnapshot(before, ws);
+  assert.deepEqual(changes.map((change) => [change.path, change.action]).sort(), [
+    ["brand/dist/moved.png", "created"],
+    ["brand/dist/new.png", "created"],
+    ["brand/dist/redo.png", "modified"],
+    ["brand/out/copied.PNG", "created"],
+    ["drafts/moved.png", "deleted"],
+  ]);
+  // 撤回还是老规矩：不碰这几个文件夹
+  assert.deepEqual(await snapshots.previewRestore(before, ws), { restore: [], remove: [], recreate: ["drafts/moved.png"] });
+});
+
+test("changes of a round that settles late are counted only up to where the next round began", async () => {
+  const ws = path.join(env.root, "ws-until");
+  write(ws, "notes.txt", "before");
+  const snapshot = (messageId: string) => snapshots.createSnapshot({ workspaceId: "ws-until", workspacePath: ws, taskId: "t-until", messageId, kind: "before_run" });
+  const first = await snapshot("m1");
+  write(ws, "logo.svg", "round one");
+  write(ws, "brand/dist/first.png", "round one");
+  // 上一轮的 Agent 拖到这时才退出：它的比对排在下一轮的快照后面，轮到它时下一轮已经动手了
+  const second = snapshot("m2");
+  void second.then(() => {
+    write(ws, "logo.svg", "round two");
+    write(ws, "brand/dist/second.png", "round two");
+  });
+  const listed = (changes: { path: string; action: string }[]) => changes.map((change) => [change.path, change.action]).sort();
+  const roundOne = await snapshots.diffSinceSnapshot(first, ws);
+  assert.deepEqual(listed(roundOne), [["brand/dist/first.png", "created"], ["logo.svg", "created"]]);
+  assert.match(roundOne.find((change) => change.path === "logo.svg")?.diff ?? "", /\+round one/);
+  assert.deepEqual(listed(await snapshots.diffSinceSnapshot(await second, ws)), [["brand/dist/second.png", "created"], ["logo.svg", "modified"]]);
+});
+
 test("AgentHub's own data dir is never captured when it lives inside the workspace", async () => {
   const ws = env.root;
   write(ws, "project.txt", "v1");

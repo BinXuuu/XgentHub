@@ -6,7 +6,11 @@ import { setupIsolatedDb } from "./helpers/testEnv.ts";
 
 const env = setupIsolatedDb("file-preview");
 const { db } = await import("../src/db/index.ts");
-const { createPreviewLink, resolvePreviewRequest, previewSecurityHeaders, resetPreviewGrantsForTest } = await import("../src/services/filePreviewService.ts");
+const { createPreviewLink, createPreviewLinks, PREVIEW_BATCH_LIMIT, resolvePreviewRequest, previewSecurityHeaders, resetPreviewGrantsForTest } = await import(
+  "../src/services/filePreviewService.ts"
+);
+const { createWorkspace } = await import("../src/services/workspaceService.ts");
+const { isImagePath } = await import("../../web/src/utils/imageWall.ts");
 const Fastify = (await import("fastify")).default;
 const cookie = (await import("@fastify/cookie")).default;
 const { registerAuthRoutes } = await import("../src/routes/auth.ts");
@@ -148,4 +152,71 @@ test("asking for a preview link needs a login and an existing task", async () =>
   const headers = { cookie: String(login.headers["set-cookie"]).split(";")[0] };
   const missing = await app.inject({ method: "POST", url: "/api/tasks/nope/preview-link", payload: { path: "app.ts" }, headers });
   assert.equal(missing.statusCode, 404);
+});
+
+test("a batch of preview links checks every file on its own and reports the ones it cannot show", () => {
+  resetPreviewGrantsForTest();
+  const batch = createPreviewLinks(ws, ["site/img/logo.png", "gone.png", path.join(ws, "app.ts"), ".env", "../outside.txt", "site/img/logo.png"]);
+  // 重复的只算一次；requested 是原来的写法，path 是认出来的相对路径
+  assert.deepEqual(
+    batch.links.map((link) => [link.requested, link.path, link.kind]),
+    [
+      ["site/img/logo.png", "site/img/logo.png", "image"],
+      [path.join(ws, "app.ts"), "app.ts", "text"],
+    ]
+  );
+  assert.deepEqual(batch.missing.map((item) => item.path), ["gone.png", ".env", "../outside.txt"]);
+  assert.match(batch.missing[0]!.reason, /文件不存在/);
+  assert.match(batch.missing[1]!.reason, /隐藏文件/);
+  assert.match(batch.missing[2]!.reason, /只能预览工作区里的文件/);
+  // 和单个预览给的是同一个地址
+  assert.equal(batch.links[0]!.url, createPreviewLink(ws, "site/img/logo.png").url);
+  assert.deepEqual(createPreviewLinks(ws, []), { links: [], missing: [] });
+});
+
+test("the image wall and the server agree on which files are images", () => {
+  const dir = path.join(ws, "kinds");
+  fs.mkdirSync(dir);
+  for (const ext of ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif", "PNG", "txt", "html", "mp4", "psd"]) {
+    fs.writeFileSync(path.join(dir, `logo.${ext}`), "x");
+    assert.equal(isImagePath(`kinds/logo.${ext}`), createPreviewLink(ws, `kinds/logo.${ext}`).kind === "image", ext);
+  }
+});
+
+test("a workspace folder that no longer exists is named in the error", () => {
+  const moved = path.join(env.root, "moved-away");
+  assert.throws(() => createPreviewLink(moved, "logo.png"), /工作区文件夹找不到了：.*moved-away/);
+  assert.throws(() => createPreviewLinks(moved, ["logo.png"]), /工作区文件夹找不到了：.*moved-away/);
+});
+
+test("the batch endpoint needs a login, a task and a sensible list, and its links open", async () => {
+  resetPreviewGrantsForTest();
+  const workspace = createWorkspace({ name: "预览工作区", path: ws, allowedAgentKinds: [] });
+  const stamp = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO tasks (
+      id, agent_id, agent_kind, workspace_id, title, prompt, status, session_key,
+      model, permission_mode, sub_agent_id, budget_limit_cny, created_at, updated_at
+    ) VALUES ('preview-task', 'mock', 'mock', ?, '画图标', 'prompt', 'review', NULL, NULL, 'supervised', NULL, NULL, ?, ?)`
+  ).run(workspace.id, stamp, stamp);
+  const url = "/api/tasks/preview-task/preview-links";
+
+  assert.equal((await app.inject({ method: "POST", url, payload: { paths: ["app.ts"] } })).statusCode, 401);
+  const login = await app.inject({ method: "POST", url: "/api/login", payload: { token: "test-token" } });
+  const headers = { cookie: String(login.headers["set-cookie"]).split(";")[0] };
+  assert.equal((await app.inject({ method: "POST", url: "/api/tasks/nope/preview-links", payload: { paths: ["app.ts"] }, headers })).statusCode, 404);
+  for (const paths of [undefined, "app.ts", [1], Array.from({ length: PREVIEW_BATCH_LIMIT + 1 }, (_, index) => `logo-${index}.png`)]) {
+    const bad = await app.inject({ method: "POST", url, payload: { paths }, headers });
+    assert.equal(bad.statusCode, 400);
+    assert.match(bad.json().error, /文件路径的列表/);
+  }
+
+  const res = await app.inject({ method: "POST", url, payload: { paths: ["site/img/logo.png", "gone.png"] }, headers });
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.deepEqual(body.missing.map((item: { path: string }) => item.path), ["gone.png"]);
+  // 网页会在地址后面加 ?v=修改时间，照样打得开
+  const image = await app.inject({ method: "GET", url: `${body.links[0].url}?v=${Date.parse(body.links[0].modifiedAt)}` });
+  assert.equal(image.statusCode, 200);
+  assert.equal(image.headers["content-type"], "image/png");
 });

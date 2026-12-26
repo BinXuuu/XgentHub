@@ -14,5 +14,6 @@ if (args[0] === 'auth') {
   setTimeout(() => { fs.rmSync(dir, { recursive: true }); process.exit(0); }, 2000);
 } else if (args[0] === 'acp') {
   if (args[1] !== 'serve' || args.includes('--log-file') || args.includes('--add-dir')) process.exit(2);
+  process.env.FAKE_AGY_REQUIRE_CLIENT_INFO = '1'; // 和真豆包 CLI 2.40 一样：握手不带 clientInfo.name 就拒绝
   require('./fake-agy.cjs');
 } else process.exit(2);

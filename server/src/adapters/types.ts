@@ -46,12 +46,18 @@ export interface TaskRuntimeContext {
 
   log(message: string): void;
   terminal(chunk: string): void;
+  /**
+   * 回复正在写的一小段，页面边收边显示；写完仍然照常调 agentMessage 发整段（片段不存数据库）。
+   * restart：这是新的一次模型请求 / 新的一段回复，之前显示的那段换掉。
+   */
+  replyDelta?(delta: string, options?: { restart?: boolean }): void;
   /** extra.questions：回复末尾附带的问题和选项（界面显示成按钮）。 */
   agentMessage(content: string, extra?: { questions?: MessageQuestion[] }): void;
   fileChange(path: string, action: FileChange["action"], diff?: string): void;
 
-  /** 发起一次审批请求；返回值在用户在审批队列里做出决定后 resolve。 */
-  requestApproval(input: { command: string; cwd: string; riskLevel: RiskLevel; reason: string }): Promise<{
+  /** 发起一次审批请求；返回值在用户在审批队列里做出决定后 resolve。
+   * onceOnly：Agent 没说具体要执行什么（command 只是个笼统的标题），只能一次一批，不建也不匹配「总是允许」规则。 */
+  requestApproval(input: { command: string; cwd: string; riskLevel: RiskLevel; reason: string; onceOnly?: boolean }): Promise<{
     decision: ApprovalDecision;
     note: string | null;
   }>;
@@ -85,6 +91,14 @@ export interface TaskRuntimeContext {
    * 服务重启或被挤掉后用它重建，不然接着聊时模型什么都不记得。并行子任务各开各的会话，没有这个。
    */
   previousMessages?(): Array<{ role: "user" | "assistant"; content: string }>;
+}
+
+export interface AskOptions {
+  model?: string | null;
+  mcpServers?: McpServerSpec[];
+  images?: string[];
+  /** 聊天页要边写边显示时传；不支持的 adapter 忽略，照常最后返回整段 */
+  onDelta?: (delta: string, options?: { restart?: boolean }) => void;
 }
 
 /** 一轮对话的输入：文本 + 可选的图片附件（本机绝对路径）。 */
@@ -149,7 +163,7 @@ export interface AgentAdapter {
    * 规划会捕获后退回本地启发式兜底。只有 Agent 确实正常结束但没说话时才返回 null。
    */
   /** images：聊天里附带的图片路径。能读文件的 Agent 按提示词里的路径自己打开；只会对话的 Agent 要把图片放进请求里。 */
-  ask?(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[]; images?: string[] }): Promise<string | null>;
+  ask?(prompt: string, options?: AskOptions): Promise<string | null>;
 
   /** 开始一次新任务（首轮消息）。 */
   run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void>;

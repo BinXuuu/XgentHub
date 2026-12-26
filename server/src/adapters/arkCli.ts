@@ -268,6 +268,7 @@ function handleStreamLine(ctx: TaskRuntimeContext, state: StreamState, line: str
 
   const delta = extractDelta(evt);
   if (delta) {
+    ctx.replyDelta?.(delta, { restart: !state.streamed });
     state.streamed += delta;
     ctx.terminal(delta);
     return;

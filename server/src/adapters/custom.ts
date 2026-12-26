@@ -4,12 +4,14 @@ import { killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { ApiConversationStore, apiSystemPrompt, openAiCodec } from "./apiConversation.ts";
 import { cleanupTempMcpConfigFile, writeTempMcpConfigFile } from "./mcpConfigFile.ts";
+// customAcp.ts 也从这里拿 splitTemplateArgs / additionalWorkspaceDirs：互相引用，但都只在函数里用，加载顺序没关系
+import { CustomAcpAdapter } from "./customAcp.ts";
 import type { ChildProcess } from "node:child_process";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { CustomAgentDefinition } from "../services/customAgentService.ts";
 import type { ModelOption } from "../types.ts";
-import { ASK_TIMEOUT_SEC, cliAskError, httpAskError, networkAskError } from "./askErrors.ts";
+import { httpBodyAskError, ASK_TIMEOUT_SEC, cliAskError, httpAskError, networkAskError } from "./askErrors.ts";
 import { askWithImages, countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
 import type { OpenAiChatMessage } from "./chatImages.ts";
 import { askOpenAiWithTools, openToolSet, runOpenAiTurn, streamOpenAiChat, toolsPrompt, usedToolsNote, type OpenAiLoopMessage, type OpenAiStreamOptions, type OpenAiToolDef } from "./toolLoop.ts";
@@ -18,7 +20,7 @@ const runningCustomCliProcesses = new Map<string, { kill: (reason: string) => vo
 
 type ChatMessage = OpenAiChatMessage;
 
-const apiConversations = new ApiConversationStore<ChatMessage>(openAiCodec);
+const apiConversations = new ApiConversationStore<ChatMessage>(openAiCodec, undefined, { name: "custom-api" });
 const runningCustomApiRequests = new Map<string, AbortController>();
 
 function baseUrl(agent: CustomAgentDefinition): string {
@@ -126,7 +128,7 @@ function samePath(a: string, b: string): boolean {
   return a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
 }
 
-function additionalWorkspaceDirs(ctx: TaskRuntimeContext): string[] {
+export function additionalWorkspaceDirs(ctx: TaskRuntimeContext): string[] {
   const seen = new Set<string>();
   const dirs: string[] = [];
   for (const raw of ctx.workspaceAccessPaths ?? []) {
@@ -313,12 +315,13 @@ export class CustomApiAdapter implements AgentAdapter {
     const toolSet = await openToolSet(ctx, ctx.mcpServers);
     try {
       const tools = toolsPrompt(toolSet, ctx.workspacePath);
-      const { messages: history, commit } = apiConversations.prepare(
+      const { messages: history, commit, notice } = await apiConversations.prepare(
         ctx,
         [apiSystemPrompt(`${this.agent.api?.systemPrompt || "你是通过 Xgent Hub 调用的自定义 API Agent。"}\n当前工作区：${ctx.workspacePath}`, ctx), tools].filter(Boolean).join("\n\n"),
         { role: "user", content: openAiUserContent(input.text, images) },
-        { fresh, keyPrefix: `${this.id}:` }
+        { fresh, keyPrefix: `${this.id}:`, summarize: (prompt) => this.ask(prompt, { model }) }
       );
+      if (controller.signal.aborted) return;
       const { result, dropped } = await withImageFallback(
         { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: this.name },
         () =>
@@ -332,7 +335,7 @@ export class CustomApiAdapter implements AgentAdapter {
       );
       const full = result.turn.content;
       commit(full);
-      ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${full || "(空响应)"}${usedToolsNote(result.used)}`);
+      ctx.agentMessage(`${notice}${dropped ? IMAGES_DROPPED_NOTICE : ""}${full || "(空响应)"}${usedToolsNote(result.used)}`);
       ctx.setStatus("review");
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -345,7 +348,14 @@ export class CustomApiAdapter implements AgentAdapter {
   }
 
   /** 流式请求一次（带不带工具都走这里）。 */
-  private stream(host: OpenAiStreamOptions["host"], model: string, messages: OpenAiLoopMessage[], tools: OpenAiToolDef[] | undefined, signal: AbortSignal) {
+  private stream(
+    host: OpenAiStreamOptions["host"],
+    model: string,
+    messages: OpenAiLoopMessage[],
+    tools: OpenAiToolDef[] | undefined,
+    signal: AbortSignal,
+    httpError: (status: number, body: string) => Error = (status, body) => new Error(`API 返回 ${status}: ${body.slice(0, 500)}`)
+  ) {
     return streamOpenAiChat({
       host,
       url: `${baseUrl(this.agent)}/chat/completions`,
@@ -354,7 +364,7 @@ export class CustomApiAdapter implements AgentAdapter {
       messages,
       tools,
       signal,
-      httpError: (status, body) => new Error(`API 返回 ${status}: ${body.slice(0, 500)}`),
+      httpError,
     });
   }
 
@@ -368,15 +378,23 @@ export class CustomApiAdapter implements AgentAdapter {
   }
 
   /** 一次性问答用：不写 ctx.terminal，直接拿完整回复文本。失败时抛出带原因的错误。 */
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[]; images?: string[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const model = options?.model || this.agent.api?.defaultModel;
     if (!model) throw new Error(`${this.agent.name} 没有指定模型：请在这个自定义 Agent 的配置里填默认模型`);
     return askWithImages(options?.images, this.agent.name, async (images) => {
       const content = openAiUserContent(prompt, images);
-      if (options?.mcpServers?.length) {
-        return askOpenAiWithTools(options.mcpServers, content, (messages, tools, host) =>
-          this.stream(host, model, messages, tools, AbortSignal.timeout(ASK_TIMEOUT_SEC * 1000))
-        );
+      if (options?.mcpServers?.length || options?.onDelta) {
+        try {
+          return await askOpenAiWithTools(
+            options.mcpServers ?? [],
+            content,
+            (messages, tools, host) =>
+              this.stream(host, model, messages, tools, AbortSignal.timeout(ASK_TIMEOUT_SEC * 1000), (status, body) => httpBodyAskError(this.agent.name, status, body)),
+            options.onDelta
+          );
+        } catch (err) {
+          throw (err as Error).message === "fetch failed" ? networkAskError(this.agent.name, err) : err;
+        }
       }
       let res: Response;
       try {
@@ -616,5 +634,6 @@ export class CustomCliAdapter implements AgentAdapter {
 }
 
 export function createCustomAdapter(agent: CustomAgentDefinition): AgentAdapter {
+  if (agent.mode === "acp") return new CustomAcpAdapter(agent);
   return agent.mode === "api" ? new CustomApiAdapter(agent) : new CustomCliAdapter(agent);
 }

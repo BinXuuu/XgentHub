@@ -20,7 +20,7 @@ interface OpenAIResponse {
   choices?: OpenAIChoice[];
 }
 
-const conversations = new ApiConversationStore<ChatMessage>(openAiCodec);
+const conversations = new ApiConversationStore<ChatMessage>(openAiCodec, undefined, { name: "doubao" });
 const runningDoubaoRequests = new Map<string, AbortController>();
 
 function baseUrl(): string {
@@ -111,6 +111,7 @@ async function streamChatCompletion(ctx: TaskRuntimeContext, model: string, mess
       const delta = parseSseDelta(line);
       if (delta) {
         sawSse = true;
+        ctx.replyDelta?.(delta, { restart: !full });
         full += delta;
         ctx.terminal(delta);
       }
@@ -178,23 +179,24 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
 
   const images = readChatImages(input.images, ctx.log, "Doubao");
 
-  const { messages: history, commit } = conversations.prepare(
-    ctx,
-    apiSystemPrompt("你是通过 Xgent Hub 调用的豆包/火山方舟模型。请简洁、准确地回答，并在涉及代码时给出可执行建议。", ctx),
-    { role: "user", content: openAiUserContent(input.text, images) },
-    { fresh }
-  );
-
   const controller = new AbortController();
   runningDoubaoRequests.set(runtimeKeyOf(ctx), controller);
   ctx.setStatus("running");
   try {
+    // 对话太长时这里会先多调用一次模型写摘要，所以放在「运行中」之后：中途点停止也能停下
+    const { messages: history, commit, notice } = await conversations.prepare(
+      ctx,
+      apiSystemPrompt("你是通过 Xgent Hub 调用的豆包/火山方舟模型。请简洁、准确地回答，并在涉及代码时给出可执行建议。", ctx),
+      { role: "user", content: openAiUserContent(input.text, images) },
+      { fresh, summarize: (prompt) => askOnce(prompt, [], model) }
+    );
+    if (controller.signal.aborted) return;
     const { result: reply, dropped } = await withImageFallback(
       { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: "Doubao" },
       () => streamChatCompletion(ctx, model, history, controller.signal)
     );
     commit(reply);
-    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
+    ctx.agentMessage(`${notice}${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
     if (controller.signal.aborted) return;

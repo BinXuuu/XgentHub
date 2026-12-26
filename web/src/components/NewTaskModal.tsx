@@ -1,4 +1,4 @@
-import { AgentPoolGrid, EMPTY_POOL, FailoverModeFields, MaxSwitchesField, targetsFromPool, type AgentPool } from "./AgentPool";
+import { AgentPoolGrid, EMPTY_POOL, FailoverModeFields, MaxSwitchesField, OrderByQuotaField, targetsFromPool, type AgentPool } from "./AgentPool";
 import { useEffect, useState } from "react";
 import { ModelPicker } from "./ModelPicker";
 import type {
@@ -10,11 +10,15 @@ import type {
   ModelOption,
   PermissionMode,
   ResourceLibraryItem,
+  AutoPickResult,
   Workspace,
 } from "../api/types";
 import { api } from "../api/client";
 import { confirmDialog } from "../utils/dialog";
 import { useModalKeyboard } from "../hooks/useModalKeyboard";
+import { useAgentOrder } from "../hooks/useAgentOrder";
+import { orderAgents } from "../utils/agentOrder";
+import { agentDisplayName } from "../utils/agentAccount";
 
 interface Props {
   agents: AgentDescriptor[];
@@ -50,6 +54,15 @@ function writeCachedOptions(cache: Map<string, OptionCacheEntry>, key: string, v
   cache.set(key, { value, expiresAt: Date.now() + (value.length > 0 ? OPTION_CACHE_TTL_MS : EMPTY_OPTION_CACHE_TTL_MS) });
 }
 
+/** 上次选的是不是「自动挑选」：选过就一直默认它，直到手动点了某个 Agent。 */
+const AUTO_PICK_KEY = "xgent.newTask.autoPick";
+function readAutoPickChoice(): boolean {
+  try { return window.localStorage.getItem(AUTO_PICK_KEY) === "1"; } catch { return false; }
+}
+function saveAutoPickChoice(on: boolean) {
+  try { window.localStorage.setItem(AUTO_PICK_KEY, on ? "1" : "0"); } catch { /* 存不了就只管这一次 */ }
+}
+
 function resourceSummary(label: string, ids: string[], names: Map<string, string>): string {
   const known = ids.map((id) => names.get(id)).filter((name): name is string => Boolean(name));
   if (known.length === 0) return `${label} 无`;
@@ -58,7 +71,16 @@ function resourceSummary(label: string, ids: string[], names: Map<string, string
 }
 
 export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWorkspace }: Props) {
-  const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+  const [agentOrder] = useAgentOrder();
+  // 默认选左边栏排在最前面、已经配好的那个 Agent。
+  const [agentId, setAgentId] = useState(() => {
+    const ordered = orderAgents(agents, agentOrder);
+    return (ordered.find((agent) => agent.configured) ?? ordered[0] ?? agents[0])?.id ?? "";
+  });
+  const [autoPick, setAutoPick] = useState(readAutoPickChoice);
+  const [autoPickResult, setAutoPickResult] = useState<AutoPickResult | null>(null);
+  const [autoPickLoading, setAutoPickLoading] = useState(false);
+  const [autoPickError, setAutoPickError] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [model, setModel] = useState("");
@@ -95,8 +117,35 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   // 总管家自己的名单：总管家失败时换成谁（和子 Agent 名单分开，拆不拆分都能设）
   const [failoverOn, setFailoverOn] = useState(false);
   const [coordPool, setCoordPool] = useState<AgentPool>(EMPTY_POOL);
-  const [failoverMode, setFailoverMode] = useState<TaskFailoverPolicy>({ mode: "auto", targets: [], maxSwitches: 2, coordinatorTargets: [] });
+  const [failoverMode, setFailoverMode] = useState<TaskFailoverPolicy>({ mode: "auto", targets: [], maxSwitches: 2, coordinatorTargets: [], orderByQuota: true });
   const selectedAgent = agents.find((a) => a.id === agentId);
+  const agentName = (id: string, fallback: string) => {
+    const agent = agents.find((a) => a.id === id);
+    return agent ? agentDisplayName(agent) : fallback;
+  };
+
+  async function loadAutoPick(refresh = false) {
+    setAutoPickLoading(true);
+    setAutoPickError(null);
+    try {
+      const result = await api.getAutoPick(agentOrder, refresh);
+      setAutoPickResult(result);
+      if (result.pick) setAgentId(result.pick.agentId);
+    } catch (err) {
+      setAutoPickError((err as Error).message);
+    } finally {
+      setAutoPickLoading(false);
+    }
+  }
+  useEffect(() => {
+    if (autoPick) void loadAutoPick();
+    // 只在打开「自动挑选」时读一次；要最新的点「重新读取」。
+  }, [autoPick]);
+  function chooseAutoPick(on: boolean) {
+    setAutoPick(on);
+    saveAutoPickChoice(on);
+  }
+
   async function requestClose() {
     if (submitting) return;
     if (title.trim() && !(await confirmDialog("已填写的任务名称和设置不会保存。", { title: "放弃创建任务？", confirmText: "放弃创建" }))) return;
@@ -256,6 +305,10 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   }
 
   async function submit() {
+    if (autoPick && (autoPickLoading || !autoPickResult?.pick)) {
+      setError(autoPickLoading ? "还在读取各账号额度，请稍等" : "自动挑选没有找到能用的账号，请手动选一个 Agent");
+      return;
+    }
     if (!agentId || !workspaceId) {
       setError("请选择 agent 和 workspace");
       return;
@@ -289,7 +342,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         failoverPolicy: smartSplit
           ? { ...failoverMode, targets: targetsFromPool(pool), coordinatorTargets: failoverOn ? targetsFromPool(coordPool) : [] }
           : failoverOn
-            ? { mode: "manual", targets: [], maxSwitches: failoverMode.maxSwitches, coordinatorTargets: targetsFromPool(coordPool) }
+            ? { mode: "manual", targets: [], maxSwitches: failoverMode.maxSwitches, coordinatorTargets: targetsFromPool(coordPool), orderByQuota: failoverMode.orderByQuota }
             : undefined,
         useWorktree: useWorktree || undefined,
       });
@@ -319,11 +372,17 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         <label className="field-label">选择 Agent</label>
         <input className="field agent-picker-search" aria-label="搜索 Agent 或角色" placeholder="搜索 Agent 或角色" value={agentQuery} onChange={(event) => setAgentQuery(event.target.value)} />
         <div className="agent-grid">
+          {!agentQuery.trim() && (
+            <button type="button" aria-pressed={autoPick} className={`agent-card auto-pick-card ${autoPick ? "selected" : ""}`} onClick={() => chooseAutoPick(true)}>
+              <div className="agent-name"><span>⚡ 自动挑选</span></div>
+              <div className="agent-desc">有好几个账号时，先用快到期、快重置的额度，快用完的放最后</div>
+            </button>
+          )}
           {visibleAgents.map((a) => (
-            <button type="button" aria-pressed={agentId === a.id}
+            <button type="button" aria-pressed={!autoPick && agentId === a.id}
               key={a.id}
-              className={`agent-card ${agentId === a.id ? "selected" : ""}`}
-              onClick={() => setAgentId(a.id)}
+              className={`agent-card ${!autoPick && agentId === a.id ? "selected" : ""}`}
+              onClick={() => { chooseAutoPick(false); setAgentId(a.id); }}
             >
               <div className="agent-name">
                 <span>
@@ -340,6 +399,32 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         </div>
         {!visibleAgents.length && <p className="agent-picker-note">没有匹配的 Agent 或角色</p>}
         {!agentQuery && agents.length > 6 && <button className="btn btn-ghost btn-sm" type="button" aria-expanded={showAllAgents} onClick={() => setShowAllAgents((all) => !all)}>{showAllAgents ? "收起列表" : `查看全部 ${agents.length} 个 Agent / 角色`}</button>}
+        {autoPick && (
+          <div className="auto-pick-panel" aria-live="polite">
+            <div className="auto-pick-panel-head">
+              <span>
+                {autoPickLoading ? "正在读取各账号额度…" : autoPickResult?.pick
+                  ? <>这次用 <strong>{agentName(autoPickResult.pick.agentId, autoPickResult.pick.name)}</strong></>
+                  : autoPickResult ? "没有能自动挑选的账号" : ""}
+              </span>
+              <button className="btn btn-ghost btn-sm" type="button" disabled={autoPickLoading} onClick={() => void loadAutoPick(true)}>重新读取</button>
+            </div>
+            {autoPickError && <div className="error">读取失败：{autoPickError}</div>}
+            {autoPickResult && autoPickResult.ranking.length > 0 && (
+              <ol>
+                {autoPickResult.ranking.map((entry) => (
+                  <li key={entry.agentId} className={`${entry.agentId === autoPickResult.pick?.agentId ? "picked" : ""} ${entry.usable ? "" : "unusable"}`}>
+                    <strong>{agentName(entry.agentId, entry.name)}</strong>
+                    <small>{entry.reason}</small>
+                  </li>
+                ))}
+              </ol>
+            )}
+            {autoPickResult && !autoPickResult.ranking.length && (
+              <p className="config-field-help">参加自动挑选的是已登录、能查额度的账号。可以在 Agent 页的账号设置里打开「参加自动挑选」。</p>
+            )}
+          </div>
+        )}
 
         <label className="field-label">选择工作区</label>
         <select className="field" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
@@ -554,6 +639,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
             {!smartSplit && (
               <div className="failover-mode-fields">
                 <MaxSwitchesField policy={failoverMode} onChange={setFailoverMode} label="连续最多换" disabled={submitting} />
+                <OrderByQuotaField policy={failoverMode} onChange={setFailoverMode} disabled={submitting} />
               </div>
             )}
           </section>

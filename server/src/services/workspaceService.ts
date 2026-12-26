@@ -166,6 +166,7 @@ export function deleteWorkspace(id: string): void {
   const taskIds = (db.prepare("SELECT id FROM tasks WHERE workspace_id = ?").all(id) as { id: string }[]).map((r) => r.id);
   for (const taskId of taskIds) {
     db.prepare("DELETE FROM task_messages WHERE task_id = ?").run(taskId);
+    db.prepare("DELETE FROM api_conversation_summaries WHERE task_id = ?").run(taskId);
     db.prepare("DELETE FROM task_events WHERE task_id = ?").run(taskId);
     db.prepare("DELETE FROM file_changes WHERE task_id = ?").run(taskId);
     db.prepare("DELETE FROM approvals WHERE task_id = ?").run(taskId);

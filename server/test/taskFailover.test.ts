@@ -10,6 +10,7 @@ const { createWorkspace } = await import("../src/services/workspaceService.ts");
 const { createCustomAgent } = await import("../src/services/customAgentService.ts");
 const { listSubtasks, listTaskRuns } = await import("../src/services/coreModelService.ts");
 const { classifyFailoverError, validateFailoverPolicy, readFailoverState, parseFailoverPolicy } = await import("../src/services/taskFailoverService.ts");
+const { rememberQuotaText, clearQuotaCacheForTests } = await import("../src/services/quotaPriorityService.ts");
 const { waitForSnapshotsIdle } = await import("../src/services/workspaceSnapshotService.ts");
 const fixture = path.resolve(import.meta.dirname, "fixtures/fake-failover.cjs");
 let counter=0;
@@ -182,4 +183,49 @@ test("old policies with the single coordinator switch keep working: the coordina
  assert.deepEqual(parseFailoverPolicy(JSON.stringify({mode:"manual",targets:[],maxSwitches:2})).coordinatorTargets,[]);
  const many=Array.from({length:162},(_,i)=>({agentId:"a",model:`m${i}`}));
  assert.equal(parseFailoverPolicy(JSON.stringify({mode:"auto",targets:many,maxSwitches:2})).targets.length,162);
+});
+
+// 「按额度排序」实测：真的起命令行进程、真的报额度用完，额度文字用和各 Agent 读到的同一种格式喂进去
+function bjTime(offsetMs: number) {
+ const p=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date(Date.now()+offsetMs)).map(x=>[x.type,x.value]));
+ return {codex:`${p.year}/${p.month}/${p.day} ${p.hour}:${p.minute}`,claude:`${Number(p.month)}月${Number(p.day)}日 ${p.hour}:${p.minute}（Asia/Shanghai）`};
+}
+const DAY=86_400_000;
+
+test("order by quota: a split step hands over to the account whose quota resets first, not the first one in the list",async()=>{
+ clearQuotaCacheForTests();
+ const source=agent("quota"),late=agent("ok"),early=agent("ok");
+ rememberQuotaText(late.id,`本周额度：剩余 80%，${bjTime(10*DAY).codex} 重置`);
+ rememberQuotaText(early.id,`当前会话：剩余 70%，${bjTime(DAY/24).claude} 重置\n本周额度：剩余 60%，${bjTime(DAY).claude} 重置`);
+ const {task}=start("quota",{mode:"auto",orderByQuota:true,targets:[{agentId:late.id,model:null},{agentId:early.id,model:null}],maxSwitches:2},source);
+ assert.ok(["review","done"].includes((await terminal(task.id)).status));
+ assert.equal(entries(early.log).filter(r=>r.prompt.includes("接续交接")).length,1,"the account resetting tomorrow takes over");
+ assert.equal(entries(late.log).length,0,"the account resetting in 10 days is left alone");
+ assert.match(taskManager.listMessages(task.id).map(m=>m.content).join("\n"),new RegExp(`已自动切换至 ${early.name}`));
+});
+
+test("order by quota off: the same quota data, but the list order is kept",async()=>{
+ clearQuotaCacheForTests();
+ const source=agent("quota"),late=agent("ok"),early=agent("ok");
+ rememberQuotaText(late.id,`本周额度：剩余 80%，${bjTime(10*DAY).codex} 重置`);
+ rememberQuotaText(early.id,`本周额度：剩余 60%，${bjTime(DAY).codex} 重置`);
+ const {task}=start("quota",{mode:"auto",targets:[{agentId:late.id,model:null},{agentId:early.id,model:null}],maxSwitches:2},source);
+ assert.ok(["review","done"].includes((await terminal(task.id)).status));
+ assert.equal(entries(late.log).filter(r=>r.prompt.includes("接续交接")).length,1);
+ assert.equal(entries(early.log).length,0);
+});
+
+test("order by quota for the coordinator: an account almost out of quota goes last, one with unknown quota after subscriptions",async()=>{
+ clearQuotaCacheForTests();
+ const main=agent("quota"),low=agent("ok"),unknown=agent("ok"),good=agent("ok");
+ rememberQuotaText(low.id,`当前会话：剩余 5%，${bjTime(DAY/24).codex} 重置\n本周额度：剩余 90%，${bjTime(DAY).codex} 重置`);
+ rememberQuotaText(good.id,`本周额度：剩余 50%，${bjTime(5*DAY).codex} 重置`);
+ const task=startPlain(main,{mode:"manual",targets:[],orderByQuota:true,coordinatorTargets:[{agentId:main.id,model:null},{agentId:low.id,model:null},{agentId:unknown.id,model:null},{agentId:good.id,model:null}],maxSwitches:2});
+ taskManager.sendMessage(task.id,"检查进度",[],"test");
+ await waitFor(()=>entries(good.log).length?true:null,{timeoutMs:20000,description:"good called"});
+ await terminal(task.id);
+ assert.equal(taskManager.getTask(task.id)?.agentId,good.id);
+ assert.equal(entries(low.log).length,0,"the account with 5% left is not picked while others are available");
+ assert.equal(entries(unknown.log).length,0,"unknown quota ranks after a subscription with quota");
+ clearQuotaCacheForTests();
 });

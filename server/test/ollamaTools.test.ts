@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { config } from "../src/config.ts";
-import { OllamaAdapter } from "../src/adapters/ollama.ts";
+import { setupIsolatedDb } from "./helpers/testEnv.ts";
+
+const env = setupIsolatedDb("ollama-tools");
+const { config } = await import("../src/config.ts");
+const { db } = await import("../src/db/index.ts");
+const { OllamaAdapter } = await import("../src/adapters/ollama.ts");
 
 // 假 Ollama：/api/chat 第一次（带 tools、还没有工具结果）让模型调用 read_note，之后把工具结果原样说出来。
 const bodies: any[] = [];
@@ -31,6 +35,8 @@ config.ollama.baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).po
 after(() => {
   Object.assign(config.ollama, saved);
   server.close();
+  db.close();
+  env.cleanup();
 });
 
 test("Ollama 原生接口也走工具循环：tool_calls 的参数是对象，结果用 tool_name 发回", async () => {

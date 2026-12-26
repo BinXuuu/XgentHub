@@ -17,6 +17,7 @@ import { confirmDialog } from "../utils/dialog";
 import { agentDisplayName } from "../utils/agentAccount";
 import { AccountSection } from "./AccountSection";
 import { AgentQuotaVisibility } from "./AgentQuotaVisibility";
+import { AgentAutoPickSettings } from "./AgentAutoPickSettings";
 
 interface Props {
   agent: AgentDescriptor;
@@ -109,10 +110,11 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
     }
   }
 
-  async function refreshDiagnostics() {
+  /** refresh：「重新探测」按钮用，要求 Agent 那边重新查（ACP Agent 会重新握手），不用缓存。 */
+  async function refreshDiagnostics(refresh?: boolean) {
     setLoadingDiagnostics(true);
     try {
-      setDiagnostics(await api.diagnoseAgent(agent.id));
+      setDiagnostics(await api.diagnoseAgent(agent.id, refresh === true));
     } catch {
       setDiagnostics(null);
     } finally {
@@ -608,6 +610,7 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
         )}
 
         {!agent.role && <AgentQuotaVisibility key={agent.id} agent={agent} onAgentsChanged={onAgentsChanged} />}
+        {!agent.role && agent.supportsUsage && <AgentAutoPickSettings key={`auto-pick-${agent.id}`} agent={agent} onAgentsChanged={onAgentsChanged} />}
 
         <section className="config-section diagnostic-section">
           <div className="config-section-head">
@@ -616,7 +619,7 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
               <p>检查 CLI / API / 登录状态 / 模型列表，判断这个 Agent 当前能不能直接用。</p>
             </div>
             <div className="config-tools">
-              <button className="btn btn-sm" onClick={refreshDiagnostics} disabled={loadingDiagnostics}>
+              <button className="btn btn-sm" onClick={() => void refreshDiagnostics(true)} disabled={loadingDiagnostics}>
                 {loadingDiagnostics ? "探测中..." : "重新探测"}
               </button>
             </div>
@@ -762,7 +765,7 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
                         </option>
                       ))}
                     </select>
-                  ) : field.key.includes("TEMPLATE") || field.key.includes("PROMPT") ? (
+                  ) : field.key.includes("TEMPLATE") || field.key.includes("PROMPT") || field.key.endsWith("_ENV") ? (
                     <textarea
                       className="field"
                       rows={field.key.includes("PROMPT") ? 4 : 3}

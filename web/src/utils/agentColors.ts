@@ -18,6 +18,7 @@ export const AGENT_KIND_COLORS: Record<string, string> = {
   doubao: "#ef4444",
   "custom-api": "#38bdf8",
   "custom-cli": "#eab308",
+  "custom-acp": "#0ea5e9",
 };
 
 export function agentColor(kind: string | null | undefined): string {

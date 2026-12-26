@@ -4,6 +4,7 @@ import path from "node:path";
 import { nanoid } from "nanoid";
 import { config } from "../config.ts";
 import { db } from "../db/index.ts";
+import { IMAGE_EXT } from "./filePreviewService.ts";
 
 // 每一轮派发前给工作区拍快照，用来"撤回某一轮"。快照放在 AgentHub 数据目录里的影子 git 仓库
 // （--git-dir 指过去、--work-tree 指向工作区），不碰工作区自己的 .git，没装 git 仓库的工作区也能用。
@@ -30,16 +31,14 @@ export interface RestorePreview {
   recreate: string[];
 }
 
-const DEFAULT_EXCLUDES = [
+/** 依赖、缓存、日志：快照不管，统计改动时也不看 */
+const JUNK_EXCLUDES = [
   "node_modules/",
   ".git/",
   ".venv/",
   "venv/",
   "__pycache__/",
   "*.pyc",
-  "dist/",
-  "build/",
-  "out/",
   "coverage/",
   ".next/",
   ".nuxt/",
@@ -49,6 +48,10 @@ const DEFAULT_EXCLUDES = [
   "Thumbs.db",
   ".DS_Store",
 ];
+/** 通常是打包结果，快照不管。但做图的任务常把成品放进去，所以统计改动时另外找里面的图片（见 outputImagesBetween） */
+const OUTPUT_DIRS = ["dist", "build", "out"];
+const DEFAULT_EXCLUDES = [...JUNK_EXCLUDES, ...OUTPUT_DIRS.map((dir) => `${dir}/`)];
+const OUTPUT_IMAGE_SPECS = OUTPUT_DIRS.flatMap((dir) => [...IMAGE_EXT].map((ext) => `:(glob,icase)**/${dir}/**/*${ext}`));
 const SNAPSHOT_REF = "refs/heads/snapshots";
 const GIT_TIMEOUT_MS = 180_000;
 const SNAPSHOT_MAX_FILES = Math.max(1, Number(process.env.AGENTHUB_SNAPSHOT_MAX_FILES ?? "12000") || 12000);
@@ -144,8 +147,8 @@ function shadowGit(workspaceId: string, workspacePath: string) {
 
 // AgentHub 自己的数据目录（数据库、MCP/工具配置、快照仓库本身）如果落在工作区里，必须排除，
 // 否则撤回会把 AgentHub 的配置一起回滚，快照仓库还会把自己装进自己。
-function excludeLines(workspacePath: string): string[] {
-  const lines = [...DEFAULT_EXCLUDES];
+function excludeLines(workspacePath: string, excludes = DEFAULT_EXCLUDES): string[] {
+  const lines = [...excludes];
   let relative = path.relative(path.resolve(workspacePath), path.resolve(dataDir()));
   // 工作区路径经过快捷链接、短文件名（macOS 的 /var → /private/var）时字面上对不上，按真实路径再比一次。
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -272,6 +275,32 @@ export function listTaskSnapshots(taskId: string): WorkspaceSnapshot[] {
   return (db.prepare("SELECT * FROM workspace_snapshots WHERE task_id = ? ORDER BY created_at ASC, rowid ASC").all(taskId) as any[]).map(rowToSnapshot);
 }
 
+/**
+ * 统计一轮改了哪些文件时，跟哪个快照比：这一轮开始前拍的那个。
+ * 子任务和转交不单独拍（并行的几个会互相等，也没法单独撤回），用这个任务在它开始之前最近拍的那次。
+ */
+export function snapshotForRun(runId: string): WorkspaceSnapshot | null {
+  const row =
+    db.prepare("SELECT * FROM workspace_snapshots WHERE run_id = ? AND kind = 'before_run' LIMIT 1").get(runId) ??
+    db
+      .prepare(
+        `SELECT s.* FROM task_runs r
+         JOIN agent_requests q ON q.target_run_id = r.id AND q.source IN ('subtask_dispatch', 'agent_handoff')
+         JOIN workspace_snapshots s ON s.task_id = r.task_id AND s.kind = 'before_run' AND s.created_at <= r.started_at
+         WHERE r.id = ? ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1`
+      )
+      .get(runId);
+  return row ? rowToSnapshot(row) : null;
+}
+
+/** 这个任务在 snapshot 之后又开始了新的一轮的话，返回那一轮开始前拍的快照。 */
+function nextRoundSnapshot(snapshot: WorkspaceSnapshot): WorkspaceSnapshot | null {
+  const row = db
+    .prepare("SELECT * FROM workspace_snapshots WHERE task_id = ? AND kind = 'before_run' AND created_at > ? ORDER BY created_at ASC, rowid ASC LIMIT 1")
+    .get(snapshot.taskId, snapshot.createdAt);
+  return row ? rowToSnapshot(row) : null;
+}
+
 export function linkSnapshotMessage(snapshotId: string, messageId: string): void {
   db.prepare("UPDATE workspace_snapshots SET message_id = ? WHERE id = ?").run(messageId, snapshotId);
 }
@@ -302,32 +331,80 @@ export function previewRestore(snapshot: WorkspaceSnapshot, workspacePath: strin
 export interface SnapshotFileChange {
   path: string;
   action: "created" | "modified" | "deleted";
+  /** 文件最后一次变动的时间（毫秒）；已经删掉的没有 */
+  changedAt?: number;
   diff?: string;
 }
 
 const CHANGE_MAX_FILES = 200;
 const CHANGE_MAX_DIFF_CHARS = 200_000;
 
+/** 复制来的文件只有创建时间是新的，挪过来的只有 ctime 是新的，所以三个时间都要看。 */
+function lastTouched(stat: fs.Stats): number {
+  return Math.floor(Math.max(stat.birthtimeMs, stat.mtimeMs, stat.ctimeMs));
+}
+
+/** dist / build / out 里在 since 到 until 之间新出现或改过的图片。项目自己的 .gitignore 忽略掉的是打包结果，不算。 */
+async function outputImagesBetween(workspaceId: string, workspacePath: string, since: number, until: number): Promise<SnapshotFileChange[]> {
+  const output = await shadowGit(workspaceId, workspacePath)([
+    "ls-files",
+    "--others",
+    "-z",
+    "--exclude-per-directory=.gitignore",
+    ...excludeLines(workspacePath, JUNK_EXCLUDES).flatMap((line) => ["-x", line]),
+    "--",
+    ...OUTPUT_IMAGE_SPECS,
+  ]);
+  const changes: SnapshotFileChange[] = [];
+  for (const file of output.split("\0")) {
+    const stat = file ? await fs.promises.stat(path.join(workspacePath, file)).catch(() => null) : null;
+    if (!stat) continue;
+    const changedAt = lastTouched(stat);
+    if (changedAt < since || changedAt >= until) continue;
+    changes.push({ path: file, action: stat.birthtimeMs < since && stat.mtimeMs >= since ? "modified" : "created", changedAt });
+  }
+  return changes;
+}
+
 /**
  * 这个快照之后工作区改了哪些文件，每个文件带 git 格式的 diff。给不自己上报文件改动的 Agent
  * （Claude Code、Antigravity、OpenClaw 等）在一轮结束后补"文件 / Diff"用。
+ * 同一个任务的下一轮已经开始的话，只算到它开始之前。wanted：只要其中一部分时用，不要的不会去算 diff。
  */
-export function diffSinceSnapshot(snapshot: WorkspaceSnapshot, workspacePath: string): Promise<SnapshotFileChange[]> {
+export function diffSinceSnapshot(
+  snapshot: WorkspaceSnapshot,
+  workspacePath: string,
+  wanted: (change: SnapshotFileChange) => boolean = () => true
+): Promise<SnapshotFileChange[]> {
   return withWorkspaceLock(snapshot.workspaceId, async () => {
     await ensureRepo(snapshot.workspaceId, workspacePath);
     const git = shadowGit(snapshot.workspaceId, workspacePath);
-    await git(["add", "-A", "--ignore-errors", "."]);
-    const nameStatus = await git(["diff", "--cached", "--name-status", "--no-renames", snapshot.commitId]);
+    // 轮到自己了再查：下一轮的快照可能就排在前面，早查的话它还没拍好
+    const until = nextRoundSnapshot(snapshot);
+    if (!until) await git(["add", "-A", "--ignore-errors", "."]);
+    // 只看得到这一刻之前的内容。之后又变过的，变动时间也只记到这一刻，这样改它的那一轮才知道还要再记一次
+    const seenUntil = until ? Date.parse(until.createdAt) : Date.now();
+    const range = until ? [snapshot.commitId, until.commitId] : ["--cached", snapshot.commitId];
+    const nameStatus = await git(["diff", "--name-status", "--no-renames", ...range]);
     const changes: SnapshotFileChange[] = [];
     for (const line of nameStatus.split(/\r?\n/)) {
       if (!line.trim() || changes.length >= CHANGE_MAX_FILES) continue;
       const [status, ...rest] = line.split("\t");
       const file = rest.join("\t");
       const action = status.startsWith("A") ? "created" : status.startsWith("D") ? "deleted" : "modified";
-      let diff = await git(["diff", "--cached", "--no-renames", snapshot.commitId, "--", file]);
+      const stat = action === "deleted" ? null : await fs.promises.stat(path.join(workspacePath, file)).catch(() => null);
+      const change: SnapshotFileChange = { path: file, action, changedAt: stat ? Math.min(lastTouched(stat), seenUntil) : undefined };
+      if (!wanted(change)) continue;
+      let diff = await git(["diff", "--no-renames", ...range, "--", file]);
       if (diff.length > CHANGE_MAX_DIFF_CHARS) diff = `${diff.slice(0, CHANGE_MAX_DIFF_CHARS)}\n…（diff 太长，后面省略）\n`;
-      changes.push({ path: file, action, diff: diff.trim() ? diff : undefined });
+      changes.push({ ...change, diff: diff.trim() ? diff : undefined });
     }
+    // 找这些图片出了错，不能连累上面已经算好的改动
+    const images = await outputImagesBetween(snapshot.workspaceId, workspacePath, Date.parse(snapshot.createdAt), until ? seenUntil : Infinity).catch((err) => {
+      console.warn(`[snapshots] 找 dist / build / out 里的图片失败：${(err as Error).message}`);
+      return [];
+    });
+    changes.push(...images.filter(wanted).slice(0, Math.max(0, CHANGE_MAX_FILES - changes.length)));
     return changes;
   });
 }

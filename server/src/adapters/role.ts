@@ -1,7 +1,7 @@
 import { db } from "../db/index.ts";
 import { addRoleMemory, buildRoleContext, extractRememberLines, roleAgentId, type AgentRole } from "../services/roleService.ts";
 import type { ModelOption } from "../types.ts";
-import type { AgentAdapter, McpServerSpec, RoleInfo, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AskOptions, AgentAdapter, McpServerSpec, RoleInfo, TaskRuntimeContext, TurnInput } from "./types.ts";
 
 type ResolveAdapter = (agentId: string) => AgentAdapter | undefined;
 
@@ -119,7 +119,7 @@ export class RoleAdapter implements AgentAdapter {
     return base.steer ? base.steer(ctx, input) : false;
   }
 
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const base = this.baseFor(null);
     if (!base.ask) throw new Error(`「${this.role.name}」的底座 ${base.name} 不支持纯聊天`);
     const answer = await base.ask(`${buildRoleContext(this.role)}\n\n${prompt}`, { ...options, model: options?.model || this.role.model });

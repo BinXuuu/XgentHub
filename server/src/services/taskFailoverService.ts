@@ -1,6 +1,7 @@
 import { db } from "../db/index.ts";
 import { getAdapter } from "../adapters/registry.ts";
 import type { TaskFailoverPolicy, TaskFailoverTarget, Workspace } from "../types.ts";
+import { cachedQuotaWindows, rankByQuota } from "./quotaPriorityService.ts";
 
 export const DEFAULT_FAILOVER_POLICY: TaskFailoverPolicy = { mode: "manual", targets: [], maxSwitches: 2, coordinatorTargets: [] };
 /** 一份名单最多多少个 Agent / 模型组合：全选模型时一个 Agent 就可能有几十个，名单只是授权范围，按顺序试，不会都跑 */
@@ -13,7 +14,7 @@ export function parseFailoverPolicy(value: unknown): TaskFailoverPolicy {
     if (policy && ["manual", "auto"].includes(policy.mode) && isTargetList(policy.targets) && Number.isInteger(policy.maxSwitches) && policy.maxSwitches >= 1 && policy.maxSwitches <= 3) {
       // 旧数据只有一个「总管家也换」开关，用的是同一份名单
       const coordinatorTargets = isTargetList(policy.coordinatorTargets) ? policy.coordinatorTargets : policy.coordinator === true ? policy.targets : [];
-      return { mode: policy.mode, targets: policy.targets, maxSwitches: policy.maxSwitches, coordinatorTargets };
+      return { mode: policy.mode, targets: policy.targets, maxSwitches: policy.maxSwitches, coordinatorTargets, ...(policy.orderByQuota === true && { orderByQuota: true }) };
     }
     return { ...DEFAULT_FAILOVER_POLICY, targets: [], coordinatorTargets: [] };
   }
@@ -46,7 +47,20 @@ export function validateFailoverPolicy(value: unknown, workspace: Workspace): Ta
   if (input.mode === "auto" && !targets.length) throw new Error("自动接续需要至少授权一个 Agent / 模型组合");
   // 总管家的名单勾了就是自动换，所以里面的都得现在能用
   const coordinatorTargets = normalizeTargets(input.coordinatorTargets ?? [], workspace, true);
-  return { mode: input.mode, targets, maxSwitches, coordinatorTargets };
+  return { mode: input.mode, targets, maxSwitches, coordinatorTargets, ...(input.orderByQuota === true && { orderByQuota: true }) };
+}
+
+/**
+ * 名单按额度重新排：同一个 Agent 的几个模型挨在一起、保持原来的先后，Agent 之间按 rankByQuota 排。
+ * 没读到过额度的 Agent 当作「按余额计费」那一档。只用最近一次读到的额度，不在这里现查（换人要马上决定）。
+ */
+export function orderTargetsByQuota(targets: TaskFailoverTarget[], expiresOn: (agentId: string) => string | null = () => null): TaskFailoverTarget[] {
+  const agentIds = [...new Set(targets.map(target => target.agentId))];
+  const ranking = rankByQuota(agentIds.map(agentId => ({ agentId, name: agentId, windows: cachedQuotaWindows(agentId), expiresOn: expiresOn(agentId) })));
+  const position = new Map(ranking.map((entry, index) => [entry.agentId, index]));
+  return targets.map((target, index) => ({ target, index }))
+    .sort((a, b) => position.get(a.target.agentId)! - position.get(b.target.agentId)! || a.index - b.index)
+    .map(item => item.target);
 }
 
 export function routeKey(target: TaskFailoverTarget): string { return JSON.stringify([target.agentId, target.model || ""]); }

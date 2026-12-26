@@ -8,6 +8,7 @@ import type {
   FileChange,
   MemoryEntry,
   ModelOption,
+  PreviewLink,
   QueuedMessage,
   Task,
   TaskEvent,
@@ -21,11 +22,12 @@ import type {
 } from "../../api/types";
 import { api, ApiError } from "../../api/client";
 import { useSSE } from "../../hooks/useSSE";
+import { applyReplyDraft, type ReplyDraft } from "../../utils/replyDraft";
 import { StatusBadge } from "../StatusBadge";
 import { ChatTab } from "./ChatTab";
 import { EventsTab } from "./EventsTab";
 import { TerminalTab } from "./TerminalTab";
-import { FilesTab } from "./FilesTab";
+import { FilesTab, type FilesView } from "./FilesTab";
 import { DiffTab } from "./DiffTab";
 import { ApprovalCard, ApprovalsTab } from "./ApprovalsTab";
 import { UsageTab } from "./UsageTab";
@@ -35,12 +37,16 @@ import { ReviewTab } from "./ReviewTab";
 import { ResourcesTab } from "./ResourcesTab";
 import { alertDialog, confirmDialog, errorDialog } from "../../utils/dialog";
 import { FilePreview } from "../FilePreview";
+import { useImageBackdrop } from "../../hooks/useImageBackdrop";
+import { useImageLinks } from "../../hooks/useImageLinks";
+import { appendToDraft } from "../../utils/composerDraft";
+import { collectImages, formatImagePicks, groupImagesByRequest, isImagePath, togglePick } from "../../utils/imageWall";
 
 // 流程图（@xyflow/react，约 150KB）只有点开「流程」标签才下载，不拖慢首屏。
 const FlowTab = lazy(() => import("./FlowTab").then((module) => ({ default: module.FlowTab })));
 
 type TabKey = "chat" | "mcp" | "tools" | "skills" | "knowledge" | "flow" | "review" | "recovery" | "memory" | "events" | "terminal" | "files" | "diff" | "approvals" | "usage";
-type TaskActionKey = "approve" | "changes" | "retry" | "human";
+type TaskActionKey = "approve" | "changes" | "human";
 type LiveRefreshScope = "light" | "deep";
 
 interface Props {
@@ -53,10 +59,14 @@ interface Props {
   onOpenWorkspace: (workspaceId: string) => void;
 }
 
+/** 图片地址还没取到时用 */
+const NO_LINKS: ReadonlyMap<string, PreviewLink> = new Map();
+
 export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, onDeleted, onOpenWorkspace }: Props) {
   const [task, setTask] = useState<Task | null>(null);
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [events, setEvents] = useState<TaskEvent[]>([]);
+  const [drafts, setDrafts] = useState<ReplyDraft[]>([]);
   const [terminalText, setTerminalText] = useState("");
   // 对话页运行中显示「正在做什么」用（只要终端输出）
   const terminalEvents = useMemo(() => events.filter((event) => event.type === "terminal"), [events]);
@@ -74,6 +84,23 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   const openPreview = useCallback((path: string) => setPreviewPath(path), []);
   useEffect(() => setPreviewPath(null), [taskId]);
   const changedFiles = useMemo(() => Array.from(new Set(files.filter((file) => file.action !== "deleted").map((file) => file.path))), [files]);
+  // 图片墙和看大图共用：有哪些图、地址、选了哪几张。放在这里，切标签、看大图时选中的不会丢。
+  const images = useMemo(() => collectImages(files), [files]);
+  const imageGroups = useMemo(() => groupImagesByRequest(images, messages), [images, messages]);
+  const wall = useImageLinks(taskId, images, tab === "files" || Boolean(previewPath && isImagePath(previewPath)));
+  const wallPaths = useMemo(() => imageGroups.flatMap((group) => group.images.map((image) => image.path)).filter((path) => wall.links?.has(path)), [imageGroups, wall.links]);
+  const [filesView, setFilesView] = useState<FilesView>("images");
+  const [backdrop, setBackdrop] = useImageBackdrop();
+  const [picks, setPicks] = useState<string[]>([]);
+  // 选好之后文件又没了的不算
+  const picked = useMemo(() => picks.filter((path) => wall.links?.has(path)), [picks, wall.links]);
+  const togglePicked = useCallback((path: string) => setPicks((current) => togglePick(current, path)), []);
+  const bringIntoComposer = useCallback((paths: string[]) => {
+    appendToDraft(taskId, formatImagePicks(paths));
+    setPicks([]);
+    setPreviewPath(null);
+    setTab("chat");
+  }, [taskId]);
   const [stopping, setStopping] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [handoffing, setHandoffing] = useState(false);
@@ -223,6 +250,11 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   }, []);
 
   useSSE<TaskEvent>(`/api/tasks/${taskId}/stream`, "task_event", (event) => {
+    // 正在写的回复：只用来显示，不算任务事件
+    if ((event.type as string) === "reply_draft") {
+      setDrafts((prev) => applyReplyDraft(prev, event.payload));
+      return;
+    }
     switch (event.type) {
       case "message":
         setMessages((prev) => [
@@ -278,7 +310,11 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         void refreshRecoveryActions();
         void refreshReviewDecisions();
     }
-  }, () => void loadAll());
+  }, () => {
+    void loadAll();
+    // 断线期间服务可能重启过，图片地址全都失效了
+    wall.retry();
+  });
 
   // 实际生效的资源 = 工作区配置 ∪ 角色自带：任务换了工作区/Agent、或工作区配置改了（workspaces 会刷新）都要重拉。
   const resourceWorkspace = workspaces.find((w) => w.id === task?.workspaceId);
@@ -455,10 +491,12 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
     setTaskActionNote("");
   }
 
-  async function retry(note: string) {
+  /** 点一下就重试，不弹说明框：服务端会让 Agent 按之前的对话接着做；想补充要求直接在下面输入框发消息。 */
+  async function retry() {
+    closeTaskAction();
     setRetrying(true);
     try {
-      const action = await api.retryTask(taskId, note);
+      const action = await api.retryTask(taskId);
       setRecoveryActions((prev) => [...prev, action]);
       const updated = await api.getTask(taskId);
       setTask(updated);
@@ -521,7 +559,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   async function dispatchAgentHandoff(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const prompt = agentHandoffPrompt.trim();
-    if (!agentHandoffAgentId || !prompt) return;
+    if (!agentHandoffAgentId) return; // 说明可以不写，服务端会带上之前的对话并补一句默认的话
     setDispatchingAgentHandoff(true);
     try {
       await api.dispatchAgentHandoff(taskId, {
@@ -647,7 +685,6 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
     try {
       if (activeTaskAction === "approve") await approveReview(note);
       if (activeTaskAction === "changes") await requestChanges(note);
-      if (activeTaskAction === "retry") await retry(note);
       if (activeTaskAction === "human") await handoff(note);
       closeTaskAction();
     } catch {
@@ -665,11 +702,9 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
       ? { title: "验收通过", hint: "可以补充验收说明，也可以直接确认通过。", placeholder: "例如：结果符合要求，可以收尾。", required: false }
       : activeTaskAction === "changes"
         ? { title: "要求修改", hint: "写清楚哪里不满意，Agent 会按这条意见继续修改。", placeholder: "例如：只修 UI 对齐，不要改后端逻辑。", required: true }
-        : activeTaskAction === "retry"
-          ? { title: "重试", hint: "适合运行失败、模型中断或服务临时异常。说明可留空。", placeholder: "例如：沿用当前上下文重新执行一次。", required: false }
-          : activeTaskAction === "human"
-            ? { title: "转人工", hint: "任务会暂停给人处理，不会交给其他 Agent。说明可留空。", placeholder: "例如：需要我手动检查登录状态后再继续。", required: false }
-            : null;
+        : activeTaskAction === "human"
+          ? { title: "转人工", hint: "任务会暂停给人处理，不会交给其他 Agent。说明可留空。", placeholder: "例如：需要我手动检查登录状态后再继续。", required: false }
+          : null;
   const actionSubmitting = approvingReview || requestingChanges || retrying || handoffing;
 
   async function changeWorkspace(event: FormEvent<HTMLFormElement>) {
@@ -1055,7 +1090,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
             pausing={stopping}
             responseActions={(canRetry || canHandoff) ? <>
               <div className="chat-response-actions" role="group" aria-label="任务回复操作">
-                {canRetry && <button className="chat-response-action" type="button" onClick={() => openTaskAction("retry")} disabled={actionSubmitting} title="沿用当前任务上下文重试">
+                {canRetry && <button className="chat-response-action" type="button" onClick={() => void retry()} disabled={actionSubmitting} title="马上按上面的对话重试，不用填说明">
                   <RotateCcw size={15} aria-hidden="true" />{retrying ? "重试中…" : "重试"}
                 </button>}
                 {task.status === "failed" && <button className="chat-response-action" type="button" onClick={() => setTab("flow")}>
@@ -1065,12 +1100,13 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
                   <UserRound size={15} aria-hidden="true" />{handoffing ? "处理中…" : "转人工"}
                 </button>}
               </div>
-              {(activeTaskAction === "retry" || activeTaskAction === "human") && taskActionPanel}
+              {activeTaskAction === "human" && taskActionPanel}
             </> : null}
             planMode={task.planMode}
             planModeSince={task.planModeSince}
             role={agentDescriptor?.role ? { roleId: agentDescriptor.role.roleId, name: agentDescriptor.name } : null}
             liveEvents={terminalEvents}
+            drafts={drafts}
             changedFiles={changedFiles}
             onPreviewFile={openPreview}
             planEnforced={Boolean(agentDescriptor?.enforcesPlanMode)}
@@ -1113,12 +1149,50 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         {tab === "memory" && <MemoryTab memories={memories} />}
         {tab === "events" && <EventsTab events={events} />}
         {tab === "terminal" && <TerminalTab text={terminalText} />}
-        {tab === "files" && <FilesTab files={files} onOpenDiff={() => setTab("diff")} onPreview={openPreview} />}
+        {tab === "files" && (
+          <FilesTab
+            view={filesView}
+            onView={setFilesView}
+            files={files}
+            groups={imageGroups}
+            wall={wall}
+            picked={picked}
+            backdrop={backdrop}
+            onBackdrop={setBackdrop}
+            onTogglePick={togglePicked}
+            onClearPicks={() => setPicks([])}
+            onUsePicks={() => bringIntoComposer(picked)}
+            onOpenDiff={() => setTab("diff")}
+            onPreview={openPreview}
+          />
+        )}
         {tab === "diff" && <DiffTab taskId={taskId} files={files} status={task.status} onSend={sendDiffComments} />}
         {tab === "approvals" && <ApprovalsTab approvals={approvals} />}
         {tab === "usage" && <UsageTab taskId={taskId} />}
       </div>
-      {previewPath && <FilePreview taskId={taskId} path={previewPath} onClose={() => setPreviewPath(null)} />}
+      {previewPath && (
+        <FilePreview
+          taskId={taskId}
+          path={previewPath}
+          onClose={() => setPreviewPath(null)}
+          gallery={
+            isImagePath(previewPath)
+              ? {
+                  paths: wallPaths,
+                  links: wall.links ?? NO_LINKS,
+                  brokenUrls: wall.brokenUrls,
+                  picked,
+                  backdrop,
+                  onBackdrop: setBackdrop,
+                  onNavigate: setPreviewPath,
+                  onTogglePick: togglePicked,
+                  onUse: bringIntoComposer,
+                  onBroken: wall.reportBroken,
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 }

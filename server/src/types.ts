@@ -18,7 +18,8 @@ export type AgentKind =
   | "doubao-cli"
   | "doubao"
   | "custom-api"
-  | "custom-cli";
+  | "custom-cli"
+  | "custom-acp";
 
 export type TaskStatus =
   | "running"
@@ -223,6 +224,10 @@ export interface AgentDescriptor {
   supportsModelSelection: boolean;
   supportsUsage: boolean;
   showQuotaOnDashboard?: boolean;
+  /** 参加新建任务里的「自动挑选」（默认参加）。角色没有这一项。 */
+  autoPick?: boolean;
+  /** 自己填的订阅到期日 YYYY-MM-DD：7 天内到期的，自动挑选时最先用。 */
+  subscriptionExpiresOn?: string | null;
   supportsSubAgentSelection: boolean;
   supportsMcp: boolean;
   /** 支持一次性问答（ask）：能用来聊天，也能当 AI 智能拆分的规划 Agent。 */
@@ -669,6 +674,8 @@ export interface TaskFailoverPolicy {
   maxSwitches: number;
   /** 总管家（任务主 Agent）自己的名单：这一轮因额度、限流、登录等失败时按顺序换人接着做；空的就不自动换。和上面子 Agent 的名单互不影响。 */
   coordinatorTargets?: TaskFailoverTarget[];
+  /** 换人时先按额度排：快到期、快重置的账号先用，快用完的放最后（用最近一次读到的额度）。不开就严格按名单顺序。 */
+  orderByQuota?: boolean;
 }
 
 export interface Task {
@@ -879,6 +886,9 @@ export interface Approval {
   questions?: UserQuestion[] | null;
   /** 你的回答（密码类的不存，显示成「已填写」）。 */
   answers?: Record<string, string[]> | null;
+  /** Agent 没说具体要执行什么命令 / 改哪个文件（豆包 CLI 要权限时只报「Bash」）：只能一次一批，
+   * 不给「总是允许」，也不拿已有的总是允许规则去匹配，免得一条规则放行它以后所有的请求。 */
+  onceOnly?: boolean;
 }
 
 export interface AlwaysAllowRule {

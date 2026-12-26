@@ -279,6 +279,7 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
     }
   };
 
+  let draftItemId: unknown = null;
   rpc.onNotification = (method, params) => {
     switch (method) {
       case "thread/status/changed":
@@ -286,6 +287,14 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
         break;
       case "item/started":
         if (params.item?.type === "fileChange" && Array.isArray(params.item.changes)) fileChangesByItem.set(String(params.item.id), params.item.changes);
+        break;
+      // 回复 / 计划正在写：边收边显示，写完由下面的 item/completed 给整段
+      case "item/agentMessage/delta":
+      case "item/plan/delta":
+        if (typeof params.delta === "string") {
+          ctx.replyDelta?.(params.delta, { restart: params.itemId !== draftItemId });
+          draftItemId = params.itemId;
+        }
         break;
       case "item/completed": {
         const item = params.item ?? {};

@@ -15,7 +15,7 @@ import { ApiConversationStore, apiSystemPrompt, openAiCodec } from "./apiConvers
 
 type ChatMessage = OpenAiChatMessage;
 
-const conversations = new ApiConversationStore<ChatMessage>(openAiCodec);
+const conversations = new ApiConversationStore<ChatMessage>(openAiCodec, undefined, { name: "tokenezgo" });
 const runningTokenEzgoRequests = new Map<string, AbortController>();
 
 function baseUrl(): string {
@@ -88,6 +88,7 @@ async function streamChatCompletion(
         if (json?.usage) ctx.reportUsage?.(json.usage);
         const delta: string | undefined = json?.choices?.[0]?.delta?.content ?? json?.choices?.[0]?.message?.content;
         if (delta) {
+          ctx.replyDelta?.(delta, { restart: !full });
           full += delta;
           partial.text = full;
           ctx.terminal(delta);
@@ -138,27 +139,46 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
 
   const images = readChatImages(input.images, ctx.log, "推荐 API 中转站");
 
-  const { messages: history, commit } = conversations.prepare(
+  const controller = new AbortController();
+  const partial = { text: "" };
+  runningTokenEzgoRequests.set(runtimeKeyOf(ctx), controller);
+  ctx.setStatus("running");
+  const release = () => {
+    if (runningTokenEzgoRequests.get(runtimeKeyOf(ctx)) === controller) runningTokenEzgoRequests.delete(runtimeKeyOf(ctx));
+  };
+  // 对话太长时先多调用一次模型写摘要：同样先查预算，花的钱也记进本地账本
+  const { messages: history, commit, notice } = await conversations.prepare(
     ctx,
     apiSystemPrompt("你是通过 Xgent Hub 推荐 API 中转站调用的模型。请像结对编程助手一样简洁、准确地回答。", ctx),
     { role: "user", content: openAiUserContent(input.text, images) },
-    { fresh }
+    {
+      fresh,
+      summarize: async (prompt) => {
+        const check = checkGatewayBudgetBeforeCall({ promptText: prompt, model, budgetLimitCny: ctx.budgetLimitCny });
+        if (!check.ok) throw new Error(`预算不够，先不总结：${check.message}`);
+        const summary = await askOnce(prompt, [], model);
+        const usage = recordGatewayUsage({ taskId: ctx.taskId, model, promptText: prompt, completionText: summary ?? "", budgetLimitCny: ctx.budgetLimitCny });
+        ctx.log(`写摘要记入本地账本：${usage.totalTokens} tokens，估算 ¥${usage.estimatedCostCny}`);
+        return summary;
+      },
+    }
   );
+  if (controller.signal.aborted) {
+    release();
+    return;
+  }
   const requestText = history.map((message) => `${message.role}: ${openAiContentText(message.content)}`).join("\n\n");
   // 图片按每张约 IMAGE_TOKEN_ESTIMATE 个 token 粗估进本地账本。
   const imageTokens = () => countOpenAiImages(history) * IMAGE_TOKEN_ESTIMATE;
   const budgetCheck = checkGatewayBudgetBeforeCall({ promptText: requestText, model, budgetLimitCny: ctx.budgetLimitCny, extraPromptTokens: imageTokens() });
   if (!budgetCheck.ok) {
+    release();
     ctx.agentMessage(budgetCheck.message);
     ctx.setStatus("failed");
     return;
   }
   ctx.log(`推荐网关预算检查：${budgetCheck.note}`);
 
-  const controller = new AbortController();
-  const partial = { text: "" };
-  runningTokenEzgoRequests.set(runtimeKeyOf(ctx), controller);
-  ctx.setStatus("running");
   try {
     const { result: reply, dropped } = await withImageFallback(
       { countImages: () => countOpenAiImages(history), dropImages: () => dropOpenAiImages(history), signal: controller.signal, log: ctx.log, label: "推荐 API 中转站" },
@@ -177,7 +197,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
         `${usageRecord.budgetExceeded ? "，已超过单任务预算" : ""}`
     );
     commit(reply);
-    ctx.agentMessage(`${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
+    ctx.agentMessage(`${notice}${dropped ? IMAGES_DROPPED_NOTICE : ""}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
     if (controller.signal.aborted) {

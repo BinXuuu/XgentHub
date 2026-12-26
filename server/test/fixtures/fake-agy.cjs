@@ -85,7 +85,10 @@ if (args[0] === "acp") {
       }
       if (msg.id === undefined) continue;
       const reply = (result) => out({ jsonrpc: "2.0", id: msg.id, result });
-      if (msg.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
+      // 豆包 CLI 2.40 起握手不带 clientInfo.name 就拒绝（fake-doubao 打开这个检查）
+      if (msg.method === "initialize" && process.env.FAKE_AGY_REQUIRE_CLIENT_INFO && !msg.params?.clientInfo?.name)
+        out({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Invalid params: Product name is required. Provide a non-empty clientInfo.name in initialize." } });
+      else if (msg.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
       else if (msg.method === "session/new") reply({ sessionId: "fake-session", models: { currentModelId: "gemini-fake" } });
       else if (msg.method === "session/load") {
         update(msg.params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "旧的历史" } });

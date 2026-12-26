@@ -1,3 +1,4 @@
+import { replyDrafts } from "./replyDrafts.ts";
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
 import { expandPastedText } from "./pastedText.ts";
@@ -317,7 +318,12 @@ export const chatService = {
     setChatStatus(chatId, "running");
     try {
       const prompt = buildChatPrompt({ ...chat, skillIds }, `${expandPastedText(text) || "请查看图片附件。"}${imageNote}`, history, agent.roleInfo?.knowledgeGroupIds ?? []);
-      answer = await agent.ask([skillAccess?.prompt, prompt].filter(Boolean).join("\n\n"), { model: chat.model, mcpServers, images });
+      answer = await agent.ask([skillAccess?.prompt, prompt].filter(Boolean).join("\n\n"), {
+        model: chat.model,
+        mcpServers,
+        images,
+        onDelta: (delta, options) => replyDrafts.push(`chat:${chatId}`, "reply", delta, options),
+      });
       const agentMessage = insertMessage(chatId, "agent", answer?.trim() || "没有返回内容");
       setChatStatus(chatId, "idle");
       return { userMessage, agentMessage };
@@ -327,6 +333,7 @@ export const chatService = {
       setChatStatus(chatId, "failed");
       return { userMessage, agentMessage };
     } finally {
+      replyDrafts.take(`chat:${chatId}`, "reply");
       skillAccess?.close();
     }
   },

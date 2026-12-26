@@ -1,5 +1,6 @@
 import type { AgentAdapter } from "./types.ts";
 import { dashboardQuotaVisible } from "../services/agentDashboardService.ts";
+import { autoPickPreference } from "../services/quotaPriorityService.ts";
 import { MockAdapter } from "./mock.ts";
 import { OpenClawAdapter } from "./openclaw.ts";
 import { CodexAdapter } from "./codex.ts";
@@ -156,6 +157,8 @@ export function toDescriptor(a: AgentAdapter): AgentDescriptor {
   const id = a.id ?? a.kind;
   const meta = AGENT_META[id] ?? {};
   const configured = a.isConfigured();
+  // 角色跟着底座账号走，没有自己的自动挑选设置。
+  const autoPickPref = a.roleInfo ? null : autoPickPreference(id);
   return {
     id,
     kind: a.kind,
@@ -172,6 +175,7 @@ export function toDescriptor(a: AgentAdapter): AgentDescriptor {
     // 没装 CLI 时不查用量：查用量要用登录目录里的凭据，那可能是别的软件留下的。
     supportsUsage: Boolean(a.getUsageSummary) && configured,
     showQuotaOnDashboard: dashboardQuotaVisible(id),
+    ...(autoPickPref && { autoPick: autoPickPref.autoPick, subscriptionExpiresOn: autoPickPref.expiresOn }),
     supportsSubAgentSelection: Boolean(a.listSubAgents),
     supportsMcp: Boolean(a.supportsMcp),
     supportsAsk: Boolean(a.ask),

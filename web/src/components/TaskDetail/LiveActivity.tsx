@@ -7,6 +7,8 @@ interface Props {
   events: TaskEvent[];
   /** 这一轮大概从什么时候开始（最后一条消息的时间），用来挑出这一轮的输出 */
   since: number;
+  /** 上面已经在显示正在写的回复时，不再重复那一行「最新输出」 */
+  hideOutput?: boolean;
 }
 
 /** 多久没有新输出算「很久没动静」：模型想一个大步骤常要一两分钟，Antigravity 某次请求卡住 5 分钟会自动重试 */
@@ -18,7 +20,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString("zh-CN", { hour12:
  * 任务运行时对话页上的「正在处理」：跑了多久、最近一次有动静是什么时候、最近做了哪几步、正在写的内容。
  * 很久没动静时说清楚可能的原因，让人决定继续等还是停止。数据就是「终端」视图里的那些输出，这里只是整理一下。
  */
-export function LiveActivity({ events, since }: Props) {
+export function LiveActivity({ events, since, hideOutput }: Props) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -60,7 +62,7 @@ export function LiveActivity({ events, since }: Props) {
         </ol>
       )}
 
-      {activity.latestOutput && (
+      {activity.latestOutput && !hideOutput && (
         <div className="live-activity-output" title={activity.latestOutput}>
           {activity.latestOutput}
         </div>

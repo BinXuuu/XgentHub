@@ -4,6 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { config } from "../config.ts";
 
+// 下面打开数据库时会顺手做些修正（比如把「进行中」的聊天标成失败），测试要是打开了真实的那份就会改到用户的数据
+if (process.env.NODE_TEST_CONTEXT && config.dataDir === path.resolve(config.serverRoot, "data")) {
+  throw new Error("测试要先调用 setupIsolatedDb 换成临时数据库，再加载会用到数据库的模块");
+}
 fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
 
 export const db = new DatabaseSync(config.dbPath);
@@ -410,6 +414,16 @@ CREATE TABLE IF NOT EXISTS butler_intents (
   created_at TEXT NOT NULL
 );
 
+-- 纯对话类 Agent 的「较早对话摘要」：对话太长时自动总结，存下来重启后不用重新总结（见 adapters/apiConversation.ts）
+CREATE TABLE IF NOT EXISTS api_conversation_summaries (
+  key TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  messages TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_conversation_summaries_task ON api_conversation_summaries(task_id);
+
 CREATE INDEX IF NOT EXISTS idx_subtasks_task_id ON subtasks(task_id);
 CREATE INDEX IF NOT EXISTS idx_workspace_prompts_updated ON workspace_prompts(updated_at);
 CREATE INDEX IF NOT EXISTS idx_workspace_knowledge_workspace ON workspace_knowledge_entries(workspace_id, updated_at);
@@ -531,6 +545,8 @@ for (const statement of [
   // Agent 中途向你提问（Codex 的 request_user_input、MCP 要你填信息）：借审批的流程走，问题和回答存这两列。
   "ALTER TABLE approvals ADD COLUMN questions TEXT",
   "ALTER TABLE approvals ADD COLUMN answers TEXT",
+  // 1 = Agent 没说具体要执行什么命令（豆包 CLI 只报「Bash」）：只能允许一次，不建也不匹配总是允许规则。
+  "ALTER TABLE approvals ADD COLUMN once_only INTEGER NOT NULL DEFAULT 0",
   // Agent 回复末尾附带的问题和选项（Codex 平时不停下来问，而是把问题放进回复里），界面显示成可点的按钮。
   "ALTER TABLE task_messages ADD COLUMN questions TEXT",
   // 任务单独的分支目录（git worktree）：Agent 干活的文件夹、检出的整个仓库所在文件夹、分支名；NULL 表示就在工作区里干活。
@@ -653,7 +669,7 @@ SELECT
   agent_id,
   '',
   CASE
-    WHEN agent_kind IN ('codex', 'claude-code', 'codebuddy', 'deepseek-harness', 'openclaw', 'antigravity', 'ark-cli', 'custom-cli') THEN 'cli'
+    WHEN agent_kind IN ('codex', 'claude-code', 'codebuddy', 'deepseek-harness', 'openclaw', 'antigravity', 'ark-cli', 'custom-cli', 'custom-acp') THEN 'cli'
     WHEN agent_kind IN ('tokenezgo', 'doubao', 'hermes', 'custom-api') THEN 'api'
     WHEN agent_kind = 'ollama' THEN 'local'
     WHEN agent_kind = 'mock' THEN 'mock'
@@ -708,7 +724,7 @@ SELECT
   agent_id,
   agent_kind,
   CASE
-    WHEN agent_kind IN ('codex', 'claude-code', 'codebuddy', 'deepseek-harness', 'openclaw', 'antigravity', 'ark-cli', 'custom-cli') THEN 'cli'
+    WHEN agent_kind IN ('codex', 'claude-code', 'codebuddy', 'deepseek-harness', 'openclaw', 'antigravity', 'ark-cli', 'custom-cli', 'custom-acp') THEN 'cli'
     WHEN agent_kind IN ('tokenezgo', 'doubao', 'hermes', 'custom-api') THEN 'api'
     WHEN agent_kind = 'ollama' THEN 'local'
     WHEN agent_kind = 'mock' THEN 'mock'

@@ -7,7 +7,7 @@ import { ApiConversationStore, apiSystemPrompt, ollamaCodec } from "./apiConvers
 
 type ChatMessage = OllamaChatMessage;
 
-const conversations = new ApiConversationStore<ChatMessage>(ollamaCodec);
+const conversations = new ApiConversationStore<ChatMessage>(ollamaCodec, undefined, { name: "hermes" });
 const runningHermesRequests = new Map<string, AbortController>();
 
 async function streamChatCompletion(
@@ -54,6 +54,7 @@ async function streamChatCompletion(
         const json = JSON.parse(data);
         const delta: string | undefined = json?.choices?.[0]?.delta?.content ?? json?.choices?.[0]?.message?.content;
         if (delta) {
+          ctx.replyDelta?.(delta, { restart: !full });
           full += delta;
           ctx.terminal(delta);
         }
@@ -94,21 +95,22 @@ async function askOnce(prompt: string, requestedModel?: string | null): Promise<
 async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolean): Promise<void> {
   const text = input.text;
   if (input.images.length) ctx.log(`Hermes 是纯文本模型服务，暂不支持图片附件，已忽略 ${input.images.length} 张图片`);
-  const { messages: history, commit } = conversations.prepare(
-    ctx,
-    apiSystemPrompt("你是 Hermes，一个通过 Xgent Hub 调用的本机模型服务。请像一名结对编程助手一样简洁地回答问题、给出代码建议。", ctx),
-    { role: "user", content: text },
-    { fresh }
-  );
-
   const model = ctx.model || config.hermes.model;
   const controller = new AbortController();
   runningHermesRequests.set(runtimeKeyOf(ctx), controller);
   ctx.setStatus("running");
   try {
+    // 对话太长时这里会先多调用一次模型写摘要，所以放在「运行中」之后：中途点停止也能停下
+    const { messages: history, commit, notice } = await conversations.prepare(
+      ctx,
+      apiSystemPrompt("你是 Hermes，一个通过 Xgent Hub 调用的本机模型服务。请像一名结对编程助手一样简洁地回答问题、给出代码建议。", ctx),
+      { role: "user", content: text },
+      { fresh, summarize: (prompt) => askOnce(prompt, model) }
+    );
+    if (controller.signal.aborted) return;
     const reply = await streamChatCompletion(ctx, model, history, controller.signal);
     commit(reply);
-    ctx.agentMessage(reply || "(空响应)");
+    ctx.agentMessage(`${notice}${reply || "(空响应)"}`);
     ctx.setStatus("review");
   } catch (err) {
     if (controller.signal.aborted) return;

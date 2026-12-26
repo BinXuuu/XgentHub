@@ -47,7 +47,7 @@ const MIME: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".avif"]);
+export const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".avif"]);
 const VIDEO_EXT = new Set([".mp4", ".webm", ".mov"]);
 const AUDIO_EXT = new Set([".mp3", ".wav", ".ogg", ".m4a"]);
 const MARKDOWN_EXT = new Set([".md", ".markdown", ".mdx"]);
@@ -60,7 +60,10 @@ interface PreviewGrant {
 const grants = new Map<string, PreviewGrant>();
 
 function realRoot(workspacePath: string): string {
-  return fs.realpathSync.native(path.resolve(workspacePath));
+  const resolved = path.resolve(workspacePath);
+  // 文件夹被改名、挪走、移动硬盘拔了：说清楚是哪个文件夹，别抛一串英文报错
+  if (!fs.existsSync(resolved)) throw new Error(`工作区文件夹找不到了：${resolved}`);
+  return fs.realpathSync.native(resolved);
 }
 
 function inside(root: string, target: string): boolean {
@@ -103,9 +106,13 @@ function looksBinary(file: string): boolean {
   }
 }
 
+export function isImageFile(file: string): boolean {
+  return IMAGE_EXT.has(path.extname(file).toLowerCase());
+}
+
 export function previewKindOf(file: string): PreviewKind {
   const ext = path.extname(file).toLowerCase();
-  if (IMAGE_EXT.has(ext)) return "image";
+  if (isImageFile(file)) return "image";
   if (ext === ".html" || ext === ".htm") return "html";
   if (ext === ".pdf") return "pdf";
   if (VIDEO_EXT.has(ext)) return "video";
@@ -133,16 +140,18 @@ function encodeRelative(relative: string): string {
   return relative.split(/[\\/]/).map(encodeURIComponent).join("/");
 }
 
-/** 登录后调用：检查文件、发一个临时地址。同一个工作区 2 小时内复用同一个 token。 */
-export function createPreviewLink(workspacePath: string, requested: string): PreviewLink {
-  const root = realRoot(workspacePath);
-  const file = resolvePreviewFile(root, requested);
+/** 这个工作区的临时凭证：同一个工作区 2 小时内复用同一个 token。 */
+function grantTokenFor(root: string): string {
   pruneGrants();
-  let token = [...grants.entries()].find(([, grant]) => grant.root === root && grant.expiresAt - Date.now() > PREVIEW_TTL_MS / 2)?.[0];
-  if (!token) {
-    token = crypto.randomBytes(24).toString("base64url");
-    grants.set(token, { root, expiresAt: Date.now() + PREVIEW_TTL_MS });
-  }
+  const existing = [...grants.entries()].find(([, grant]) => grant.root === root && grant.expiresAt - Date.now() > PREVIEW_TTL_MS / 2)?.[0];
+  if (existing) return existing;
+  const token = crypto.randomBytes(24).toString("base64url");
+  grants.set(token, { root, expiresAt: Date.now() + PREVIEW_TTL_MS });
+  return token;
+}
+
+/** file 必须是 resolvePreviewFile 检查过的真实路径。 */
+function linkFor(root: string, token: string, file: string): PreviewLink {
   const relative = path.relative(root, file);
   const encoded = encodeRelative(relative);
   const dir = path.dirname(relative);
@@ -156,6 +165,38 @@ export function createPreviewLink(workspacePath: string, requested: string): Pre
     size: stat.size,
     modifiedAt: stat.mtime.toISOString(),
   };
+}
+
+/** 登录后调用：检查文件、发一个临时地址。 */
+export function createPreviewLink(workspacePath: string, requested: string): PreviewLink {
+  const root = realRoot(workspacePath);
+  const file = resolvePreviewFile(root, requested);
+  return linkFor(root, grantTokenFor(root), file);
+}
+
+/** 一次最多要这么多个文件的地址，再多由网页分几次要。 */
+export const PREVIEW_BATCH_LIMIT = 500;
+
+export interface PreviewLinkBatch {
+  /** requested 是请求里原来的写法，网页按它对回去 */
+  links: (PreviewLink & { requested: string })[];
+  /** 看不了的（被删、改名、挪走、不在工作区里……），不影响其它文件 */
+  missing: { path: string; reason: string }[];
+}
+
+/** 图片墙用：一次要一批文件的临时地址。每个文件的检查和单个预览完全一样。 */
+export function createPreviewLinks(workspacePath: string, requested: string[]): PreviewLinkBatch {
+  const root = realRoot(workspacePath);
+  const token = grantTokenFor(root);
+  const batch: PreviewLinkBatch = { links: [], missing: [] };
+  for (const item of new Set(requested)) {
+    try {
+      batch.links.push({ ...linkFor(root, token, resolvePreviewFile(root, item)), requested: item });
+    } catch (err) {
+      batch.missing.push({ path: item, reason: (err as Error).message });
+    }
+  }
+  return batch;
 }
 
 /** 按临时地址找文件。token 不对或过期返回 null。 */

@@ -1,3 +1,4 @@
+import { replyDrafts } from "../services/replyDrafts.ts";
 import { textField } from "./validation.ts";
 import fs from "node:fs";
 import type { FastifyInstance } from "fastify";
@@ -9,7 +10,7 @@ import { planMultiAgentTask } from "../services/multiAgentPlannerService.ts";
 import { bus } from "../eventBus.ts";
 import { startSSE } from "./sseHelper.ts";
 import { searchMessages } from "../services/messageSearchService.ts";
-import { createPreviewLink, previewSecurityHeaders, resolvePreviewRequest } from "../services/filePreviewService.ts";
+import { createPreviewLink, createPreviewLinks, PREVIEW_BATCH_LIMIT, previewSecurityHeaders, resolvePreviewRequest } from "../services/filePreviewService.ts";
 import { getWorkspace } from "../services/workspaceService.ts";
 import { commitAll, commitsAheadOf, draftCommitMessage, getGitStatus, getWorkingDiff, mergeBranchInto, pushCurrentBranch } from "../services/gitService.ts";
 import { recordAudit } from "../services/auditService.ts";
@@ -426,6 +427,27 @@ export function registerTaskRoutes(app: FastifyInstance) {
     }
   });
 
+  // 「文件」页的图片墙：一次要一批图片的临时地址，不用一张张请求。
+  app.post<{ Params: { id: string }; Body: { paths?: unknown } }>("/api/tasks/:id/preview-links", { preHandler: requireAuth }, async (req, reply) => {
+    const task = taskManager.getTask(req.params.id);
+    const workspace = task ? getWorkspace(task.workspaceId) : null;
+    if (!task || !workspace) {
+      reply.code(404);
+      return { error: "找不到这个任务的工作区" };
+    }
+    const paths = req.body?.paths;
+    if (!Array.isArray(paths) || paths.some((item) => typeof item !== "string") || paths.length > PREVIEW_BATCH_LIMIT) {
+      reply.code(400);
+      return { error: `paths 要是文件路径的列表，一次最多 ${PREVIEW_BATCH_LIMIT} 个` };
+    }
+    try {
+      return createPreviewLinks(taskManager.getTaskWorkDir(task.id), paths as string[]);
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
   // Git：看任务文件夹的状态、提交、推送。提交说明默认用任务标题 + 改了哪些文件草拟（不调用模型）。
   app.get<{ Params: { id: string } }>("/api/tasks/:id/git", { preHandler: requireAuth }, async (req, reply) => {
     const task = taskManager.getTask(req.params.id);
@@ -804,6 +826,10 @@ export function registerTaskRoutes(app: FastifyInstance) {
     const listener = (event: unknown) => send("task_event", event);
     bus.on(`task:${id}`, listener);
     onClose(() => bus.off(`task:${id}`, listener));
+    // 正在写的回复走同一条连接（浏览器对一个地址的连接数有限，不另开）
+    const sendDraft = (payload: unknown) => send("task_event", { type: "reply_draft", payload });
+    for (const payload of replyDrafts.snapshot(`task:${id}`)) sendDraft(payload);
+    onClose(replyDrafts.subscribe(`task:${id}`, sendDraft));
   });
 
   app.post<{ Params: { approvalId: string }; Body: DecideApprovalBody & { taskId: string } }>(

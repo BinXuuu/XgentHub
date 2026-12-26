@@ -533,7 +533,6 @@ function DashboardShell() {
                 setSelectedChatId(null);
               }}
               onChanged={refreshChats}
-              onDeleted={handleChatDeleted}
             />
           ) : (
             <div className="main-area-empty">

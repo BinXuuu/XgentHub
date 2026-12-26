@@ -8,10 +8,13 @@ import { connectMcp, mcpHttpDispatcher, type McpCallResult, type McpSession, typ
 // 1. 这一轮开始时把任务勾选的 MCP 都连上，列出工具，交给模型；
 // 2. 模型说要调用哪个工具，Xgent 去调用，把结果发回给模型；
 // 3. 模型不再调用工具时，它说的话就是这一轮的回答。
-// 每轮最多调用 MAX_TOOL_STEPS 次；到上限就不再给工具，让它根据已有结果回答。
+// 任务里每轮最多调用 MAX_TOOL_STEPS 次（聊天是 CHAT_TOOL_STEPS 次）；到上限就不再给工具，让它根据已有结果回答。
 // 权限：计划模式只给只读工具；受监督模式下会改动内容的工具先进审批队列；自动 / 完全访问直接调用。
 
-export const MAX_TOOL_STEPS = 20;
+/** 任务：做一个小项目要写很多文件，给够；要中途打断可以按暂停。 */
+export const MAX_TOOL_STEPS = 100;
+/** 聊天没有暂停按钮，上限小一些。 */
+export const CHAT_TOOL_STEPS = 20;
 const CONNECT_TIMEOUT_MS = 30_000;
 const TOOL_TIMEOUT_MS = 120_000;
 const MAX_RESULT_CHARS = 20_000;
@@ -309,7 +312,7 @@ export const openAiLoopMessages = {
 };
 
 export interface OpenAiStreamOptions {
-  host: Pick<ToolHost, "terminal"> & { reportUsage?: TaskRuntimeContext["reportUsage"] };
+  host: Pick<ToolHost, "terminal"> & { reportUsage?: TaskRuntimeContext["reportUsage"]; replyDelta?: TaskRuntimeContext["replyDelta"] };
   url: string;
   headers: Record<string, string>;
   model: string;
@@ -333,7 +336,9 @@ export async function streamOpenAiChat(options: OpenAiStreamOptions): Promise<Mo
     signal,
   });
   if (!res.ok || !res.body) throw options.httpError(res.status, await res.text().catch(() => ""));
-  const reader = res.body.getReader();
+  // 有的接口不认 stream:true，照样回一整个 JSON：按一次收完处理，别当成空回复
+  const whole = res.headers.get("content-type")?.includes("application/json") ? await res.text() : null;
+  const reader = whole === null ? res.body.getReader() : null!;
   const decoder = new TextDecoder();
   let buffer = "";
   let content = "";
@@ -356,6 +361,7 @@ export async function streamOpenAiChat(options: OpenAiStreamOptions): Promise<Mo
     if (typeof delta.content === "string" && delta.content) {
       if (phase === "thinking") host.terminal("\n\n【回答】\n");
       phase = "answer";
+      host.replyDelta?.(delta.content, { restart: !content });
       content += delta.content;
       host.terminal(delta.content);
     }
@@ -372,10 +378,20 @@ export async function streamOpenAiChat(options: OpenAiStreamOptions): Promise<Mo
       }
     }
   };
+  if (whole !== null) {
+    let json: unknown = null;
+    try {
+      json = JSON.parse(whole);
+    } catch {
+      // 声明是 JSON 实际不是（多半是标错类型的流）：走下面的按行解析
+      buffer = `${whole}\n`;
+    }
+    if (json) handle(json);
+  }
   while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    const { done, value } = whole === null ? await reader.read() : { done: true, value: undefined };
+    if (done && !buffer.includes("\n")) break;
+    if (value) buffer += decoder.decode(value, { stream: true });
     let idx: number;
     while ((idx = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, idx).trim();
@@ -429,9 +445,10 @@ export async function runOpenAiTurn(options: {
 export async function askOpenAiWithTools(
   mcpServers: McpServerSpec[],
   prompt: OpenAiChatMessage["content"],
-  stream: (messages: OpenAiLoopMessage[], tools: OpenAiToolDef[] | undefined, host: OpenAiStreamOptions["host"]) => Promise<ModelTurn>
+  stream: (messages: OpenAiLoopMessage[], tools: OpenAiToolDef[] | undefined, host: OpenAiStreamOptions["host"]) => Promise<ModelTurn>,
+  onDelta?: TaskRuntimeContext["replyDelta"]
 ): Promise<string | null> {
-  const host: ToolHost = { log: (message) => console.warn(`[聊天工具] ${message}`), terminal: () => {} };
+  const host: ToolHost & OpenAiStreamOptions["host"] = { log: (message) => console.warn(`[聊天工具] ${message}`), terminal: () => {}, replyDelta: onDelta };
   const toolSet = await openToolSet(host, mcpServers);
   try {
     const system = toolsPrompt(toolSet);
@@ -441,6 +458,7 @@ export async function askOpenAiWithTools(
       toolSet,
       messages,
       signal: new AbortController().signal,
+      maxSteps: CHAT_TOOL_STEPS,
       stream: (loopMessages, tools) => stream(loopMessages, tools, host),
     });
     return turn.content.trim() ? `${turn.content}${usedToolsNote(used)}` : null;

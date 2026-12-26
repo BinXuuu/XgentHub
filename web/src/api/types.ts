@@ -16,7 +16,8 @@ export type AgentKind =
   | "doubao-cli"
   | "doubao"
   | "custom-api"
-  | "custom-cli";
+  | "custom-cli"
+  | "custom-acp";
 
 export type TaskStatus = "running" | "needs_approval" | "review" | "done" | "failed" | "stopped";
 export type CoreStatus = "queued" | "waiting" | "cancelled" | "timed_out" | TaskStatus;
@@ -111,6 +112,10 @@ export interface AgentDescriptor {
   supportsModelSelection: boolean;
   supportsUsage: boolean;
   showQuotaOnDashboard?: boolean;
+  /** 参加新建任务里的「自动挑选」（默认参加）。角色没有这一项。 */
+  autoPick?: boolean;
+  /** 自己填的订阅到期日 YYYY-MM-DD：7 天内到期的，自动挑选时最先用。 */
+  subscriptionExpiresOn?: string | null;
   supportsSubAgentSelection: boolean;
   supportsMcp: boolean;
   supportsAsk: boolean;
@@ -251,8 +256,14 @@ export interface McpServerDefinition {
 }
 
 export interface CreateCustomAgentInput {
-  template: "api" | "cli" | "codex-cli" | "openclaw-cli" | "claude-code-cli" | "antigravity-cli";
+  template: "api" | "cli" | "codex-cli" | "openclaw-cli" | "claude-code-cli" | "antigravity-cli" | "acp";
   name?: string;
+  /** ACP：启动参数。 */
+  args?: string;
+  /** ACP：环境变量，一行一个「名字=值」。 */
+  env?: string;
+  /** ACP：登录方式的 ID（可选）。 */
+  authMethod?: string;
   baseUrl?: string;
   apiKey?: string;
   defaultModel?: string;
@@ -260,6 +271,28 @@ export interface CreateCustomAgentInput {
   argsTemplate?: string;
   stdinTemplate?: string;
   modelArgTemplate?: string;
+}
+
+/** 试一下 ACP Agent 的握手：启动它、握手、开个空对话看看，不发提示词。 */
+export interface AcpProbeResult {
+  ok: boolean;
+  stage: "start" | "initialize" | "session" | "done";
+  error: string | null;
+  authRequired: boolean;
+  agentName: string | null;
+  agentVersion: string | null;
+  protocolVersion: number | null;
+  capabilities: { loadSession: boolean; resume: boolean; image: boolean; httpMcp: boolean; additionalDirectories: boolean } | null;
+  authMethods: { id: string; name: string; description?: string }[];
+  models: ModelOption[];
+  currentModel: string | null;
+  modelControl: "config" | "legacy" | null;
+  modes: { id: string; name: string }[];
+  hasPlanMode: boolean;
+  /** 它的计划只能在它自己的界面里批准（豆包 CLI）：Xgent 不用它的计划模式，只靠提示词。 */
+  planApprovalOwnUiOnly?: boolean;
+  stderr: string;
+  elapsedMs: number;
 }
 
 export type AgentConfigFieldType = "text" | "password" | "number" | "select";
@@ -926,6 +959,8 @@ export interface TaskFailoverPolicy {
   maxSwitches: number;
   /** 总管家（任务主 Agent）自己的名单：这一轮因额度、限流、登录等失败时按顺序换人接着做；空的就不自动换。和上面子 Agent 的名单互不影响。 */
   coordinatorTargets?: TaskFailoverTarget[];
+  /** 换人时先按额度排：快到期、快重置的账号先用，快用完的放最后（用最近一次读到的额度）。不开就严格按名单顺序。 */
+  orderByQuota?: boolean;
 }
 
 export interface Task {
@@ -1242,6 +1277,12 @@ export interface PreviewLink {
   modifiedAt: string;
 }
 
+/** 图片墙一次要一批地址：requested 是请求里的写法；missing 是看不了的（被删、改名、挪走……） */
+export interface PreviewLinkBatch {
+  links: (PreviewLink & { requested: string })[];
+  missing: { path: string; reason: string }[];
+}
+
 /** Diff 页「没提交的 / 跟主分支比」：直接从 Git 读的改动 */
 export interface TaskGitDiff {
   mode: "uncommitted" | "base";
@@ -1295,6 +1336,8 @@ export interface Approval {
   /** 有值说明是 Agent 在问你问题，不是命令审批。 */
   questions?: UserQuestion[] | null;
   answers?: Record<string, string[]> | null;
+  /** Agent 没说具体要执行什么命令 / 改哪个文件：只能一次一批，没有「总是允许」。 */
+  onceOnly?: boolean;
 }
 
 export interface AlwaysAllowRule {
@@ -1484,4 +1527,18 @@ export interface NotificationChannelStatus {
 }
 export interface NotificationChannelLogin {
   kind: "wechat" | "whatsapp"; state: "waiting" | "finished" | "failed" | "cancelled"; qrText: string | null; message: string;
+}
+
+/** 新建任务「自动挑选」的排队结果。 */
+export interface AutoPickEntry {
+  agentId: string;
+  name: string;
+  tier: "expiring" | "quota" | "balance" | "low";
+  usable: boolean;
+  reason: string;
+}
+
+export interface AutoPickResult {
+  ranking: AutoPickEntry[];
+  pick: AutoPickEntry | null;
 }

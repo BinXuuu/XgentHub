@@ -27,6 +27,7 @@ const AGENT_COLORS: Record<AgentKind, string> = {
   doubao: "#ef4444",
   "custom-api": "#38bdf8",
   "custom-cli": "#eab308",
+  "custom-acp": "#0ea5e9",
 };
 
 const WORKSPACE_ORDER_KEY = "xgent.sidebar.workspaceOrder";

@@ -1,3 +1,4 @@
+import type { ReplyDraft } from "../../utils/replyDraft";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentMark } from "../AgentMark";
 import { FindBar } from "../FindBar";
@@ -8,6 +9,7 @@ import type { QueuedMessage, TaskEvent, TaskMessage, TaskStatus, WorkspaceSnapsh
 import { api } from "../../api/client";
 import { AttachmentButton, AttachmentChips, type AttachmentButtonHandle } from "../AttachmentBar";
 import { handleImageDrop, handleImagePaste } from "../../utils/attachments";
+import { clearDraft, onDraftChanged, readDraft, saveDraft, takeAppended } from "../../utils/composerDraft";
 import { QueuePanel } from "./QueuePanel";
 import { LiveActivity } from "./LiveActivity";
 import { RoleMemoryProposals } from "../RoleMemoryProposals";
@@ -39,6 +41,8 @@ interface Props {
   role: { roleId: string; name: string } | null;
   /** 终端输出事件：运行时在对话里显示「正在做什么」 */
   liveEvents?: TaskEvent[];
+  /** 正在写、还没写完的回复 */
+  drafts?: ReplyDraft[];
   /** 这个任务改过的文件（相对工作区）：回复里用 `代码` 写到它们时可以点开预览 */
   changedFiles?: string[];
   onPreviewFile?: (path: string) => void;
@@ -124,7 +128,7 @@ function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "图片";
 }
 
-export function ChatTab({ taskId, agent = null, messages, queue, status, onMessageSent, onPause, pausing, responseActions, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [], changedFiles = [], onPreviewFile }: Props) {
+export function ChatTab({ taskId, agent = null, messages, queue, status, onMessageSent, onPause, pausing, responseActions, planMode, planModeSince, planEnforced, onSetPlanMode, onApprovePlan, role, liveEvents = [], drafts = [], changedFiles = [], onPreviewFile }: Props) {
   const busy = status === "running" || status === "needs_approval";
   // 这一轮从最后一条消息之后开始（排队消息接着跑时，LiveActivity 会按终端里的启动行重新算）
   const lastMessageAt = messages.length ? Date.parse(messages[messages.length - 1]!.createdAt) : NaN;
@@ -222,8 +226,8 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
       setPlanBusy(false);
     }
   }
-  const [text, setText] = useState("");
-  const [images, setImages] = useState<string[]>([]);
+  const [text, setText] = useState(() => readDraft(taskId).text);
+  const [images, setImages] = useState<string[]>(() => readDraft(taskId).images);
   const [sending, setSending] = useState(false);
   const [listening, setListening] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);
@@ -231,16 +235,32 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
   const listRef = useRef<HTMLDivElement>(null);
   const attachRef = useRef<AttachmentButtonHandle>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  // 选中 Agent 回复里的一段点「引用」：加到输入框里，光标放到最后接着写
-  const quoteIntoComposer = (quoted: string) => {
-    setText((current) => appendQuote(current, quoted));
+  const focusComposerEnd = () => {
     window.setTimeout(() => {
       const box = composerRef.current;
       if (!box) return;
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
+      box.scrollTop = box.scrollHeight;
     }, 0);
   };
+  // 选中 Agent 回复里的一段点「引用」：加到输入框里，光标放到最后接着写
+  const quoteIntoComposer = (quoted: string) => {
+    setText((current) => appendQuote(current, quoted));
+    focusComposerEnd();
+  };
+  // 没发出去的内容随时存着：切到「文件」挑图再回来还在
+  useEffect(() => saveDraft(taskId, { text, images }), [taskId, text, images]);
+  // 「文件」页选好的图片带进来：换成新内容，光标放到最后接着写
+  useEffect(() => {
+    if (takeAppended(taskId)) focusComposerEnd();
+    return onDraftChanged(taskId, () => {
+      const draft = readDraft(taskId);
+      setText(draft.text);
+      setImages(draft.images);
+      if (takeAppended(taskId)) focusComposerEnd();
+    });
+  }, [taskId]);
   const speechRef = useRef<any>(null);
   const speechBaseRef = useRef("");
   const speechFinalRef = useRef("");
@@ -262,6 +282,12 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
     focusedAtLengthRef.current = null;
     list.scrollTop = list.scrollHeight;
   }, [messages.length, status]);
+
+  // 回复一段段长出来时跟着往下滚；你往上翻着看别处就不动
+  useEffect(() => {
+    const list = listRef.current;
+    if (list && drafts.length && list.scrollHeight - list.scrollTop - list.clientHeight < 200) list.scrollTop = list.scrollHeight;
+  }, [drafts]);
 
   // 从搜索结果点进来时，跳到命中的那条消息（放在滚到底部之后执行）。
   useEffect(() => {
@@ -359,8 +385,7 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
     setSending(true);
     try {
       await api.sendMessage(taskId, text.trim(), images);
-      setText("");
-      setImages([]);
+      clearDraft(taskId);
       onMessageSent?.();
     } catch (err) {
       void errorDialog(err);
@@ -388,8 +413,7 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
     setSending(true);
     try {
       await api.enqueueMessage(taskId, text.trim(), images);
-      setText("");
-      setImages([]);
+      clearDraft(taskId);
       onMessageSent?.();
     } catch (err) {
       void errorDialog(err);
@@ -480,7 +504,19 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
           );
         })}
         {lastAgentIndex < 0 && responseActions && <div className="chat-response-fallback">{responseActions}</div>}
-        {status === "running" && <LiveActivity events={liveEvents} since={runSince} />}
+        {drafts.map((draft) => (
+          <div key={draft.key} className="chat-bubble agent streaming">
+            <div className="role-label">
+              <span className="agent-speaker">
+                <AgentMark name={role?.name ?? agent?.name ?? "Agent"} kind={agent?.kind} />
+                {draft.label ?? role?.name ?? agent?.name ?? "Agent"}
+              </span>
+              <span>正在写…</span>
+            </div>
+            <AgentText text={draft.text} resolveLocal={resolveLocalImage} filePreview={filePreview} />
+          </div>
+        ))}
+        {status === "running" && <LiveActivity events={liveEvents} since={runSince} hideOutput={drafts.length > 0} />}
       </div>
 
       <QueuePanel taskId={taskId} items={queue} status={status} canSteer={agent?.kind === "codex"} />

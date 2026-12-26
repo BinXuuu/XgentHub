@@ -4,8 +4,25 @@ import { config } from "../config.ts";
 import type { AgentConfigField } from "../types.ts";
 import { readJsonFile, writeJsonAtomic } from "./jsonStore.ts";
 
-export type CustomAgentMode = "api" | "cli";
+export type CustomAgentMode = "api" | "cli" | "acp";
 export type CustomCliOutputMode = "text" | "json" | "jsonl";
+
+/** 通用 ACP Agent：任何支持 Agent Client Protocol 的命令行 Agent，填启动命令就能用（见 adapters/customAcp.ts）。 */
+export interface CustomAcpSpec {
+  /** 程序名或完整路径，比如 npx、gemini、C:\tools\agent.exe。 */
+  command: string;
+  /** 让它进入 ACP 模式的参数，按空格分，可以用引号；能用 {workspace}、{addDirArgs} 占位。 */
+  args: string;
+  /** 额外的环境变量，一行一个「名字=值」。 */
+  env: string;
+  defaultModel: string;
+  timeoutSec: number;
+  workspacePrompt: boolean;
+  /** 握手后先用这种方式登录（ACP 的 authenticate）；空着就靠它自己已经登好的。 */
+  authMethod?: string;
+}
+
+const DEFAULT_ACP_TIMEOUT_SEC = 3600;
 
 export interface CustomAgentDefinition {
   id: string;
@@ -41,11 +58,18 @@ export interface CustomAgentDefinition {
     timeoutSec: number;
     workspacePrompt: boolean;
   };
+  acp?: CustomAcpSpec;
 }
 
 export interface CreateCustomAgentInput {
-  template: "api" | "cli" | "codex-cli" | "openclaw-cli" | "claude-code-cli" | "antigravity-cli";
+  template: "api" | "cli" | "codex-cli" | "openclaw-cli" | "claude-code-cli" | "antigravity-cli" | "acp";
   name?: string;
+  /** ACP：启动参数。 */
+  args?: string;
+  /** ACP：环境变量，一行一个「名字=值」。 */
+  env?: string;
+  /** ACP：登录方式的 ID。 */
+  authMethod?: string;
   baseUrl?: string;
   apiKey?: string;
   defaultModel?: string;
@@ -89,11 +113,92 @@ function uniqueId(name: string, existing: CustomAgentDefinition[]): string {
   return id;
 }
 
+// ---- ACP Agent 的环境变量：一行一个「名字=值」，# 开头是注释 ----
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** 名字里带这些词的值当成密钥：配置页上只显示 ******。 */
+const SECRET_ENV_NAME = /KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL|COOKIE/i;
+export const MASKED_ENV_VALUE = "******";
+
+function envLines(text: string): Array<{ name: string; value: string } | null> {
+  return text.split(/\r?\n/).map((raw, index) => {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) return null;
+    const eq = line.indexOf("=");
+    const name = eq > 0 ? line.slice(0, eq).trim() : "";
+    if (!ENV_NAME.test(name)) throw new Error(`环境变量第 ${index + 1} 行要写成「名字=值」，比如 GEMINI_API_KEY=xxx`);
+    let value = line.slice(eq + 1).trim();
+    // 习惯加引号的，去掉外面一层
+    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) value = value.slice(1, -1);
+    return { name, value };
+  });
+}
+
+/** 解析成对象；格式不对直接报错（说明是第几行）。 */
+export function parseEnvLines(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const entry of envLines(text)) if (entry) env[entry.name] = entry.value;
+  return env;
+}
+
+function formatEnv(env: Record<string, string>): string {
+  return Object.entries(env).map(([name, value]) => `${name}=${value}`).join("\n");
+}
+
+/** 给配置页看的：密钥类的值换成 ******。 */
+export function maskEnvText(text: string): string {
+  let env: Record<string, string>;
+  try {
+    env = parseEnvLines(text);
+  } catch {
+    return "";
+  }
+  return Object.entries(env).map(([name, value]) => `${name}=${value && SECRET_ENV_NAME.test(name) ? MASKED_ENV_VALUE : value}`).join("\n");
+}
+
+/** 配置页存回来的：没改的 ****** 换回原来的值。 */
+export function mergeMaskedEnv(next: string, previous: string): string {
+  let old: Record<string, string> = {};
+  try {
+    old = parseEnvLines(previous);
+  } catch {
+    // 原来的就坏了：只能用新填的
+  }
+  const env = parseEnvLines(next);
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== MASKED_ENV_VALUE) continue;
+    if (!(name in old)) throw new Error(`环境变量 ${name} 还没填值：把 ${MASKED_ENV_VALUE} 换成真正的值`);
+    env[name] = old[name]!;
+  }
+  return formatEnv(env);
+}
+
+function makeAcpTemplate(input: CreateCustomAgentInput, base: Omit<CustomAgentDefinition, "api" | "cli" | "acp">): CustomAgentDefinition {
+  const command = input.command?.trim() || "";
+  if (!command) throw new Error("请填写启动命令，比如 npx、gemini 或程序的完整路径");
+  return {
+    ...base,
+    mode: "acp",
+    description: "通过 ACP 协议接入的本机 Agent",
+    acp: {
+      command,
+      args: input.args?.trim() || "",
+      env: formatEnv(parseEnvLines(input.env ?? "")),
+      defaultModel: input.defaultModel?.trim() || "",
+      timeoutSec: DEFAULT_ACP_TIMEOUT_SEC,
+      workspacePrompt: true,
+      authMethod: input.authMethod?.trim() || "",
+    },
+  };
+}
+
 function makeTemplate(input: CreateCustomAgentInput, existing: CustomAgentDefinition[]): CustomAgentDefinition {
   const stamp = now();
   const name =
     input.name?.trim() ||
-    (input.template === "api"
+    (input.template === "acp"
+      ? "ACP Agent"
+      : input.template === "api"
       ? "自定义 API"
       : input.template === "codex-cli"
         ? "自定义 Codex CLI"
@@ -105,7 +210,7 @@ function makeTemplate(input: CreateCustomAgentInput, existing: CustomAgentDefini
               ? "自定义 Antigravity CLI"
               : "自定义 CLI");
 
-  const base: Omit<CustomAgentDefinition, "api" | "cli"> = {
+  const base: Omit<CustomAgentDefinition, "api" | "cli" | "acp"> = {
     id: uniqueId(name, existing),
     mode: input.template === "api" ? "api" : "cli",
     name,
@@ -114,6 +219,8 @@ function makeTemplate(input: CreateCustomAgentInput, existing: CustomAgentDefini
     createdAt: stamp,
     updatedAt: stamp,
   };
+
+  if (input.template === "acp") return makeAcpTemplate(input, base);
 
   if (input.template === "api") {
     return {
@@ -219,6 +326,23 @@ export function updateCustomAgent(id: string, values: Record<string, string | un
     }
     if ("CUSTOM_API_MODEL" in values) item.api.defaultModel = String(values.CUSTOM_API_MODEL ?? "").trim();
     if ("CUSTOM_API_SYSTEM_PROMPT" in values) item.api.systemPrompt = String(values.CUSTOM_API_SYSTEM_PROMPT ?? "").trim();
+  } else if (item.mode === "acp") {
+    item.acp ??= { command: "", args: "", env: "", defaultModel: "", timeoutSec: DEFAULT_ACP_TIMEOUT_SEC, workspacePrompt: true };
+    if ("CUSTOM_ACP_COMMAND" in values) {
+      const command = String(values.CUSTOM_ACP_COMMAND ?? "").trim();
+      if (!command) throw new Error("启动命令不能为空");
+      item.acp.command = command;
+    }
+    if ("CUSTOM_ACP_ARGS" in values) item.acp.args = String(values.CUSTOM_ACP_ARGS ?? "").trim();
+    if ("CUSTOM_ACP_ENV" in values) item.acp.env = mergeMaskedEnv(String(values.CUSTOM_ACP_ENV ?? ""), item.acp.env);
+    if ("CUSTOM_ACP_MODEL" in values) item.acp.defaultModel = String(values.CUSTOM_ACP_MODEL ?? "").trim();
+    if ("CUSTOM_ACP_TIMEOUT" in values) {
+      const n = Number(values.CUSTOM_ACP_TIMEOUT || DEFAULT_ACP_TIMEOUT_SEC);
+      if (!Number.isFinite(n) || n <= 0) throw new Error("超时秒数必须是正数");
+      item.acp.timeoutSec = n;
+    }
+    if ("CUSTOM_ACP_WORKSPACE_PROMPT" in values) item.acp.workspacePrompt = String(values.CUSTOM_ACP_WORKSPACE_PROMPT ?? "true") === "true";
+    if ("CUSTOM_ACP_AUTH_METHOD" in values) item.acp.authMethod = String(values.CUSTOM_ACP_AUTH_METHOD ?? "").trim();
   } else {
     item.cli ??= {
       command: "",
@@ -282,6 +406,65 @@ export function customAgentFields(item: CustomAgentDefinition): AgentConfigField
         type: "text",
         value: api.systemPrompt,
         hasValue: Boolean(api.systemPrompt),
+      },
+    ];
+  }
+  if (item.mode === "acp") {
+    const acp = item.acp ?? { command: "", args: "", env: "", defaultModel: "", timeoutSec: DEFAULT_ACP_TIMEOUT_SEC, workspacePrompt: true };
+    return [
+      ...common,
+      {
+        key: "CUSTOM_ACP_COMMAND",
+        label: "启动命令",
+        type: "text",
+        value: acp.command,
+        hasValue: Boolean(acp.command),
+        help: "程序名或完整路径，比如 npx、gemini、C:\\tools\\agent.exe",
+      },
+      {
+        key: "CUSTOM_ACP_ARGS",
+        label: "启动参数",
+        type: "text",
+        value: acp.args,
+        hasValue: Boolean(acp.args),
+        help: "让它进入 ACP 模式的参数，比如 -y @google/gemini-cli --acp。可以用 {workspace}（工作区路径）、{addDirArgs}（额外允许的目录，展开成 --add-dir 路径）",
+      },
+      {
+        key: "CUSTOM_ACP_ENV",
+        label: "环境变量",
+        type: "text",
+        value: maskEnvText(acp.env),
+        hasValue: Boolean(acp.env),
+        placeholder: "可选，一行一个，比如 GEMINI_API_KEY=xxx",
+        help: `可选，一行一个「名字=值」。名字里带 KEY、TOKEN、SECRET 这类词的，值显示成 ${MASKED_ENV_VALUE}，不改就保持原值`,
+      },
+      {
+        key: "CUSTOM_ACP_MODEL",
+        label: "默认模型",
+        type: "text",
+        value: acp.defaultModel,
+        hasValue: Boolean(acp.defaultModel),
+        help: "可选。不填就用它自己的默认模型；它提供的模型在上面「自动探测」里能看到",
+      },
+      {
+        key: "CUSTOM_ACP_AUTH_METHOD",
+        label: "登录方式",
+        type: "text",
+        value: acp.authMethod ?? "",
+        hasValue: Boolean(acp.authMethod),
+        help: "可选。一般先在终端里直接运行它、按提示登录好就行，这里空着。用 API Key 登录的，填它的登录方式 ID（上面「自动探测」里能看到），Key 填进环境变量",
+      },
+      { key: "CUSTOM_ACP_TIMEOUT", label: "超时秒数", type: "number", value: String(acp.timeoutSec), hasValue: true, help: "一轮最长跑多久，到了就停下" },
+      {
+        key: "CUSTOM_ACP_WORKSPACE_PROMPT",
+        label: "注入工作区提示",
+        type: "select",
+        value: String(acp.workspacePrompt),
+        hasValue: true,
+        options: [
+          { value: "true", label: "是" },
+          { value: "false", label: "否" },
+        ],
       },
     ];
   }
