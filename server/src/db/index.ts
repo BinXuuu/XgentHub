@@ -492,6 +492,8 @@ try {
 }
 try { db.exec("ALTER TABLE tasks ADD COLUMN failover_policy TEXT"); } catch { /* Column exists. */ }
 try { db.exec("ALTER TABLE subtasks ADD COLUMN failover_state TEXT"); } catch { /* Column exists. */ }
+// 拍快照时 dist / build / out 里已经有哪些图片（JSON 数组）。老快照没有，是 NULL
+try { db.exec("ALTER TABLE workspace_snapshots ADD COLUMN output_images TEXT"); } catch { /* Column exists. */ }
 try {
   db.exec("ALTER TABLE subtasks ADD COLUMN model TEXT");
 } catch {

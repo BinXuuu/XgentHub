@@ -224,13 +224,13 @@ async function commitCurrentState(workspaceId: string, workspacePath: string, me
   return commit;
 }
 
-async function insertSnapshot(input: Omit<WorkspaceSnapshot, "id" | "createdAt">): Promise<WorkspaceSnapshot> {
+async function insertSnapshot(input: Omit<WorkspaceSnapshot, "id" | "createdAt">, outputImages?: string[]): Promise<WorkspaceSnapshot> {
   const snapshot: WorkspaceSnapshot = { ...input, id: nanoid(), createdAt: new Date().toISOString() };
   const ref = await runGit(["--git-dir", repoPath(snapshot.workspaceId), "update-ref", snapshotRefName(snapshot.id), snapshot.commitId], snapshotRoot());
   if (ref.code !== 0) throw new Error(`记录快照失败：${ref.stderr.trim()}`);
   db.prepare(
-    "INSERT INTO workspace_snapshots (id, workspace_id, task_id, run_id, message_id, kind, commit_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-  ).run(snapshot.id, snapshot.workspaceId, snapshot.taskId, snapshot.runId, snapshot.messageId, snapshot.kind, snapshot.commitId, snapshot.createdAt);
+    "INSERT INTO workspace_snapshots (id, workspace_id, task_id, run_id, message_id, kind, commit_id, created_at, output_images) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run(snapshot.id, snapshot.workspaceId, snapshot.taskId, snapshot.runId, snapshot.messageId, snapshot.kind, snapshot.commitId, snapshot.createdAt, outputImages ? JSON.stringify(outputImages) : null);
   return snapshot;
 }
 
@@ -255,6 +255,11 @@ export function createSnapshot(input: {
       );
     }
     const commitId = await commitCurrentState(input.workspaceId, input.workspacePath, `${input.kind} task=${input.taskId}`);
+    // 这几个文件夹不进快照，另外记下现在有哪些图片，这一轮结束时才分得清"新增"和"修改"
+    const outputImages = await listOutputImages(input.workspaceId, input.workspacePath).catch((err) => {
+      console.warn(`[snapshots] 记录 dist / build / out 里的图片失败：${(err as Error).message}`);
+      return undefined;
+    });
     return insertSnapshot({
       workspaceId: input.workspaceId,
       taskId: input.taskId,
@@ -262,7 +267,7 @@ export function createSnapshot(input: {
       messageId: input.messageId ?? null,
       kind: input.kind,
       commitId,
-    });
+    }, outputImages);
   });
 }
 
@@ -344,8 +349,8 @@ function lastTouched(stat: fs.Stats): number {
   return Math.floor(Math.max(stat.birthtimeMs, stat.mtimeMs, stat.ctimeMs));
 }
 
-/** dist / build / out 里在 since 到 until 之间新出现或改过的图片。项目自己的 .gitignore 忽略掉的是打包结果，不算。 */
-async function outputImagesBetween(workspaceId: string, workspacePath: string, since: number, until: number): Promise<SnapshotFileChange[]> {
+/** dist / build / out 里现在有哪些图片。项目自己的 .gitignore 忽略掉的是打包结果，不算。 */
+async function listOutputImages(workspaceId: string, workspacePath: string): Promise<string[]> {
   const output = await shadowGit(workspaceId, workspacePath)([
     "ls-files",
     "--others",
@@ -355,13 +360,27 @@ async function outputImagesBetween(workspaceId: string, workspacePath: string, s
     "--",
     ...OUTPUT_IMAGE_SPECS,
   ]);
+  return output.split("\0").filter(Boolean);
+}
+
+function outputImagesAtSnapshot(snapshotId: string): Set<string> | null {
+  const row = db.prepare("SELECT output_images FROM workspace_snapshots WHERE id = ?").get(snapshotId) as { output_images: string | null } | undefined;
+  return row?.output_images ? new Set(JSON.parse(row.output_images) as string[]) : null;
+}
+
+/** dist / build / out 里在这个快照之后、until 之前新出现或改过的图片。 */
+async function outputImagesBetween(snapshot: WorkspaceSnapshot, workspacePath: string, until: number): Promise<SnapshotFileChange[]> {
+  const since = Date.parse(snapshot.createdAt);
+  const existed = outputImagesAtSnapshot(snapshot.id);
   const changes: SnapshotFileChange[] = [];
-  for (const file of output.split("\0")) {
-    const stat = file ? await fs.promises.stat(path.join(workspacePath, file)).catch(() => null) : null;
+  for (const file of await listOutputImages(snapshot.workspaceId, workspacePath)) {
+    const stat = await fs.promises.stat(path.join(workspacePath, file)).catch(() => null);
     if (!stat) continue;
     const changedAt = lastTouched(stat);
     if (changedAt < since || changedAt >= until) continue;
-    changes.push({ path: file, action: stat.birthtimeMs < since && stat.mtimeMs >= since ? "modified" : "created", changedAt });
+    // 文件时间分不清新增和修改（macOS 复制出来的文件，创建时间可能还是原来那个），以快照时的清单为准；老快照没有清单才看时间
+    const modified = existed ? existed.has(file) : stat.birthtimeMs < since && stat.mtimeMs >= since;
+    changes.push({ path: file, action: modified ? "modified" : "created", changedAt });
   }
   return changes;
 }
@@ -400,7 +419,7 @@ export function diffSinceSnapshot(
       changes.push({ ...change, diff: diff.trim() ? diff : undefined });
     }
     // 找这些图片出了错，不能连累上面已经算好的改动
-    const images = await outputImagesBetween(snapshot.workspaceId, workspacePath, Date.parse(snapshot.createdAt), until ? seenUntil : Infinity).catch((err) => {
+    const images = await outputImagesBetween(snapshot, workspacePath, until ? seenUntil : Infinity).catch((err) => {
       console.warn(`[snapshots] 找 dist / build / out 里的图片失败：${(err as Error).message}`);
       return [];
     });
