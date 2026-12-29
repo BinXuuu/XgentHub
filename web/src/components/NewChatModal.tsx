@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { ModelPicker } from "./ModelPicker";
 import { api, ApiError } from "../api/client";
-import type { AgentDescriptor, McpServerDefinition, ModelOption } from "../api/types";
+import type { AgentDescriptor, ChatConversation, McpServerDefinition, ModelOption } from "../api/types";
 import { confirmDialog } from "../utils/dialog";
+import { loginIssue } from "../utils/agentAccount";
 import { useModalKeyboard } from "../hooks/useModalKeyboard";
 
 interface Props {
   agents: AgentDescriptor[];
   onClose: () => void;
-  onCreated: (chatId: string) => void;
+  onCreated: (chat: ChatConversation) => void;
 }
 
 export function NewChatModal({ agents, onClose, onCreated }: Props) {
@@ -65,8 +66,8 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
   }, [agentId]);
 
   async function submit() {
-    if (!agentId || !title.trim()) {
-      setError("请选择 Agent，并填写聊天名称");
+    if (!agentId) {
+      setError("请选择 Agent");
       return;
     }
     setSubmitting(true);
@@ -74,11 +75,11 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
     try {
       const chat = await api.createChat({
         agentId,
-        title: title.trim(),
+        title: title.trim() || undefined,
         model: model.trim() || undefined,
         mcpServerIds: selectedAgent?.supportsMcp && mcpServerIds.length > 0 ? mcpServerIds : undefined,
       });
-      onCreated(chat.id);
+      onCreated(chat);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "创建失败");
     } finally {
@@ -102,6 +103,7 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
               {availableAgents.map((agent) => (
                 <option key={agent.id} value={agent.id}>
                   {agent.role ? `${agent.role.icon ? `${agent.role.icon} ` : ""}${agent.name}（角色 · ${agent.role.baseAgentName}）` : agent.name}
+                  {loginIssue(agent, agents) ? `（${loginIssue(agent, agents)}）` : ""}
                 </option>
               ))}
             </select>
@@ -112,7 +114,8 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
               className="field"
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              placeholder="例如：讨论模型配置"
+              placeholder="可以不填：用你发的第一句话起名"
+              onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && !submitting) void submit(); }}
               autoFocus
             />
           </label>

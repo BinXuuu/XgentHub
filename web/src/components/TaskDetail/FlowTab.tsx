@@ -4,22 +4,15 @@ import { Maximize2, Minimize2 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 import type { AgentDescriptor, ModelOption, Subtask, TaskFlowSnapshot, TaskRun } from "../../api/types";
 import { api } from "../../api/client";
-import { buildFlowGraph, latestRunForSubtask, visibleSubtasks, type AgentInfo, type FlowGraph, TASK_NODE_ID } from "./flowLayout";
+import { agentNameOf, type AgentNames } from "../../utils/agentLabels";
+import { buildFlowGraph, type AgentInfo, type FlowGraph, TASK_NODE_ID } from "./flowLayout";
+import { latestRunForSubtask, latestRunForTask, visibleSubtasks } from "./flowRuns";
 import { flowEdgeTypes, flowNodeTypes } from "./FlowNodes";
 import { buildFlowTimeline, TIMELINE_TASK_LANE } from "./flowTimeline";
 import { FlowTimelineView } from "./FlowTimelineView";
 import { ArtifactRow, CheckpointList, DomainEventRow, RecoveryRow, ReviewDecisionRow, StatusPill, clip, duration, fmtTokens, sumRunTokens } from "./flowShared";
 
-function latestPrimaryRun(snapshot: TaskFlowSnapshot): TaskRun | null {
-  let latest: TaskRun | null = null;
-  for (const run of snapshot.runs) {
-    if (run.subtaskId) continue;
-    if (!latest || new Date(run.startedAt).getTime() > new Date(latest.startedAt).getTime()) latest = run;
-  }
-  return latest;
-}
-
-function RunDetail({ snapshot, run }: { snapshot: TaskFlowSnapshot; run: TaskRun }) {
+function RunDetail({ snapshot, run, agentNames }: { snapshot: TaskFlowSnapshot; run: TaskRun; agentNames: AgentNames }) {
   const events = snapshot.domainEvents.filter((event) => event.runId === run.id);
   const terminalText = events
     .filter((event) => event.name === "task.terminal.chunk")
@@ -34,7 +27,7 @@ function RunDetail({ snapshot, run }: { snapshot: TaskFlowSnapshot; run: TaskRun
   return (
     <div className="flow-detail-body">
       <div className="flow-node-meta">
-        <span>{run.agentId}</span>
+        <span>{agentNameOf(agentNames, run)}</span>
         {run.model && <span>{run.model}</span>}
         <span>{run.runtimeKind}</span>
         <span>{duration(run)}</span>
@@ -105,7 +98,7 @@ function redoFollowers(snapshot: TaskFlowSnapshot, target: Subtask): Subtask[] {
   return planned.filter((item) => item.id !== target.id && (affected.has(item.id) || item.plannedPrompt === SUMMARY_PROMPT));
 }
 
-function RedoForm({ snapshot, subtask, agents }: { snapshot: TaskFlowSnapshot; subtask: Subtask; agents: AgentDescriptor[] }) {
+function RedoForm({ snapshot, subtask, agents, agentNames }: { snapshot: TaskFlowSnapshot; subtask: Subtask; agents: AgentDescriptor[]; agentNames: AgentNames }) {
   const [note, setNote] = useState("");
   const [agentId, setAgentId] = useState(subtask.assignedAgentId ?? "");
   const previousRun = latestRunForSubtask(snapshot, subtask.id);
@@ -157,7 +150,7 @@ function RedoForm({ snapshot, subtask, agents }: { snapshot: TaskFlowSnapshot; s
   return (
     <div className="flow-detail-section flow-redo">
       <div className="flow-detail-section-title">{isSummary ? "重新汇总" : "重做这一步"}</div>
-      {subtask.status === "failed" && <p className="flow-redo-hint" role="status">这一步未完成。可以选择其他 Agent / 模型接续，成功后会继续依赖步骤并汇总。请先解决平台提示的额度或账号问题。</p>}
+      {subtask.status === "failed" && <p className="flow-redo-hint" role="status">这一步没做完。对方忙或断网的会自动重试；额度、登录这类问题要先解决，或者选别的 Agent / 模型接着做，成功后会继续后面的步骤并汇总。</p>}
       {!isSummary && (
         <>
           <textarea className="field" rows={3} placeholder="修改要求（可选），比如：配色改成深色，按钮再大一点" value={note} onChange={(event) => setNote(event.target.value)} />
@@ -166,7 +159,7 @@ function RedoForm({ snapshot, subtask, agents }: { snapshot: TaskFlowSnapshot; s
       <label className="flow-redo-agent">
         <span>交给</span>
         <select className="field" value={agentId} disabled={busy || running} onChange={(event) => { setAgentId(event.target.value); setModel(""); setModelAttempt(0); }}>
-          {!usable.some((agent) => agent.id === agentId) && agentId && <option value={agentId}>{agentId}</option>}
+          {!usable.some((agent) => agent.id === agentId) && agentId && <option value={agentId}>{agentNames.get(agentId) ?? agentId}</option>}
           {usable.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
       </label>
@@ -198,10 +191,10 @@ function RedoForm({ snapshot, subtask, agents }: { snapshot: TaskFlowSnapshot; s
   );
 }
 
-function FlowDetailPanel({ snapshot, selectedId, agents, onClose }: { snapshot: TaskFlowSnapshot; selectedId: string; agents: AgentDescriptor[]; onClose: () => void }) {
+function FlowDetailPanel({ snapshot, selectedId, agents, agentNames, onClose }: { snapshot: TaskFlowSnapshot; selectedId: string; agents: AgentDescriptor[]; agentNames: AgentNames; onClose: () => void }) {
   const isTask = selectedId === TASK_NODE_ID;
   const subtask = isTask ? null : snapshot.subtasks.find((item) => item.id === selectedId) ?? null;
-  const run = isTask ? latestPrimaryRun(snapshot) : subtask ? latestRunForSubtask(snapshot, subtask.id) : null;
+  const run = isTask ? latestRunForTask(snapshot) : subtask ? latestRunForSubtask(snapshot, subtask.id) : null;
   const title = isTask ? snapshot.task.title : subtask?.title ?? "未知节点";
   const status = isTask ? snapshot.task.status : subtask?.status;
 
@@ -218,9 +211,9 @@ function FlowDetailPanel({ snapshot, selectedId, agents, onClose }: { snapshot: 
       </div>
       {status && <StatusPill status={status} />}
       {isTask && <p className="flow-detail-prompt">{clip(snapshot.task.prompt, 400)}</p>}
-      {subtask?.parentSubtaskId && <RedoForm snapshot={snapshot} subtask={subtask} agents={agents} />}
+      {subtask?.parentSubtaskId && <RedoForm snapshot={snapshot} subtask={subtask} agents={agents} agentNames={agentNames} />}
       {run ? (
-        <RunDetail snapshot={snapshot} run={run} />
+        <RunDetail snapshot={snapshot} run={run} agentNames={agentNames} />
       ) : (
         <div className="flow-empty-column">{isTask ? "还没有运行记录" : "这个子任务还没有被派发运行"}</div>
       )}
@@ -250,17 +243,21 @@ function storedView(): FlowView | null {
   }
 }
 
-export function FlowTab({ snapshot, agents = [], actions }: { snapshot: TaskFlowSnapshot | null; agents?: AgentDescriptor[]; actions?: React.ReactNode }) {
+export function FlowTab({ snapshot, agents, agentNames, actions }: { snapshot: TaskFlowSnapshot | null; agents: AgentDescriptor[]; agentNames: AgentNames; actions?: React.ReactNode }) {
   const [selectedId, setSelectedId] = useState<string | null>(() => snapshot?.subtasks.find(item => item.parentSubtaskId && item.status === "failed")?.id ?? null);
   // 默认：记住上次选的；没选过时运行中看时间线，其它时候看结构。
   const [view, setView] = useState<FlowView | null>(storedView);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showTokens, setShowTokens] = useState(storedShowTokens);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
-  const agentInfo = useMemo(
-    () => new Map<string, AgentInfo>(agents.map((agent) => [agent.id, { name: agent.name, defaultModel: agent.defaultModel ?? null }])),
-    [agents]
-  );
+  const agentInfo = useMemo(() => {
+    const models = new Map(agents.map((agent) => [agent.id, agent.defaultModel ?? null]));
+    const info = new Map<string, AgentInfo>();
+    for (const [id, name] of agentNames) info.set(id, { name, defaultModel: models.get(id) ?? null });
+    // Agent 已经删掉了，它跑过的记录还在
+    for (const run of snapshot?.runs ?? []) if (!info.has(run.agentId)) info.set(run.agentId, { name: agentNameOf(agentNames, run), defaultModel: null });
+    return info;
+  }, [agents, agentNames, snapshot]);
   const { nodes, edges } = useMemo<FlowGraph>(
     () => (snapshot ? buildFlowGraph(snapshot, agentInfo, showTokens) : { nodes: [], edges: [] }),
     [snapshot, agentInfo, showTokens]
@@ -368,7 +365,7 @@ export function FlowTab({ snapshot, agents = [], actions }: { snapshot: TaskFlow
       {activeView === "timeline" && timeline ? (
         <div className="flow-canvas-wrap flow-timeline-wrap">
           <FlowTimelineView timeline={timeline} running={running} tokensByRunEnd={tokensByRunEnd} onSelectLane={(laneId) => setSelectedId(laneId === TIMELINE_TASK_LANE ? TASK_NODE_ID : laneId)} />
-          {selectedId && <FlowDetailPanel snapshot={snapshot} selectedId={selectedId} agents={agents} onClose={() => setSelectedId(null)} />}
+          {selectedId && <FlowDetailPanel snapshot={snapshot} selectedId={selectedId} agents={agents} agentNames={agentNames} onClose={() => setSelectedId(null)} />}
         </div>
       ) : (
       <div className={`flow-canvas-wrap ${isFullscreen ? "flow-canvas-fullscreen" : ""}`} ref={canvasWrapRef}>
@@ -392,7 +389,7 @@ export function FlowTab({ snapshot, agents = [], actions }: { snapshot: TaskFlow
             </ControlButton>
           </Controls>
         </ReactFlow>
-        {selectedId && <FlowDetailPanel snapshot={snapshot} selectedId={selectedId} agents={agents} onClose={() => setSelectedId(null)} />}
+        {selectedId && <FlowDetailPanel snapshot={snapshot} selectedId={selectedId} agents={agents} agentNames={agentNames} onClose={() => setSelectedId(null)} />}
         {visibleSubtasks(snapshot).length === 0 && (
           <div className="flow-canvas-hint">这个任务还没有拆分子任务，图上只有任务节点本身。</div>
         )}

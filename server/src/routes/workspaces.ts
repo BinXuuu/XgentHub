@@ -4,6 +4,7 @@ import { requireAuth } from "../auth.ts";
 import {
   createWorkspace,
   deleteWorkspace,
+  existingFolder,
   getWorkspacePrompt,
   listHosts,
   listWorkspaces,
@@ -85,8 +86,15 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
       reply.code(400);
       return { error: "path 为必填项" };
     }
-    const finalName = name?.trim() || defaultNameFromPath(wsPath.trim());
-    const ws = createWorkspace({ name: finalName, path: wsPath.trim(), allowedAgentKinds: allowedAgentKinds ?? [], accessPaths: accessPaths ?? [] });
+    let folder: string;
+    try {
+      folder = existingFolder(wsPath);
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+    const finalName = name?.trim() || defaultNameFromPath(folder);
+    const ws = createWorkspace({ name: finalName, path: folder, allowedAgentKinds: allowedAgentKinds ?? [], accessPaths: accessPaths ?? [] });
     recordAudit({ actor: "admin", agentId: null, taskId: null, action: "create_workspace", detail: ws });
     reply.code(201);
     return ws;

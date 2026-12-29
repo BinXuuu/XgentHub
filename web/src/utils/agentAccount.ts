@@ -33,6 +33,18 @@ export function authModeLabel(account: AgentAccountInfo): string {
   }
 }
 
+/**
+ * 装好了但账号还用不了：新建任务 / 聊天时标出来，说法和 Agent 页一致；能用就返回空。
+ * 角色看它底座的账号；还在核对、读不准登录状态的（Antigravity）不标。
+ */
+export function loginIssue(agent: AgentDescriptor, agents: AgentDescriptor[]): "未登录" | "账号需处理" | null {
+  const target = agent.role ? agents.find((item) => item.id === agent.role!.baseAgentId) : agent;
+  const account = target?.account;
+  if (!target?.configured || !account || account.loggedIn || account.checking) return null;
+  if (account.statusMessage) return "账号需处理";
+  return account.supportsMultiple || target.kind === "grok-build" || target.kind === "grok-bot" || target.kind === "doubao-cli" ? "未登录" : null;
+}
+
 /** 多账号靠「每个账号一个独立目录」实现、只能用账号登录（没有 API Key 选项）的几种。 */
 export const CLI_ACCOUNT_KINDS: AgentDescriptor["kind"][] = ["codebuddy", "deepseek-harness", "ark-cli"];
 

@@ -312,6 +312,8 @@ export function AccountSection({ agent, onAgentsChanged, onAgentCreated, onLogin
     ? kind === "grok-bot"
       ? "与 Grok Bot 桌面版共用账号。请先在桌面版登录并创建 Bot，然后回到这里刷新；任务在云电脑执行，本机工作区不会自动同步。"
       : "与终端里的 grok 共用账号。在这里登录或退出，终端也会随之变化。"
+    : kind === "doubao-cli"
+    ? "和终端里的 doubao 命令共用登录，一台电脑只能登录一个账号。在这里登录或退出，终端里也会跟着变。"
     : !account.supportsMultiple
     ? `Antigravity 的登录保存在系统凭据里，${sharedNote ? `${sharedNote}，` : ""}一台电脑只能登录一个账号。要换账号，点下面的按钮打开 agy，在里面退出后重新登录。`
     : account.isDefault
@@ -362,15 +364,15 @@ export function AccountSection({ agent, onAgentsChanged, onAgentCreated, onLogin
       <div className="codex-account-grid">
         <span>状态</span>
         <strong>
-          <span className={`config-state ${account.loggedIn && !account.accessIssue ? "ok" : "warn"}`}>
-            {needsCli ? "未登录（还没装 CLI）" : account.accessIssue ? account.accessIssue.code === "VALIDATION_REQUIRED" ? "已登录 · 需账号验证" : "已登录 · 连接异常" : account.loggedIn ? "已登录" : account.statusMessage ? "需处理" : statusKnown ? "未登录" : "读不到"}
+          <span className={`config-state ${account.checking ? "" : account.loggedIn && !account.accessIssue ? "ok" : "warn"}`}>
+            {needsCli ? "未登录（还没装 CLI）" : account.checking ? "正在核对…" : account.accessIssue ? account.accessIssue.code === "VALIDATION_REQUIRED" ? "已登录 · 需账号验证" : "已登录 · 连接异常" : account.loggedIn ? "已登录" : account.statusMessage ? "需处理" : statusKnown ? "未登录" : "读不到"}
           </span>
           {waitingSince !== null && <span className="meta codex-account-waiting">等待登录…</span>}
         </strong>
         <span>账号</span>
         <strong>{account.loggedIn ? accountLabel(account) : "—"}</strong>
         <span>登录方式</span>
-        <strong>{authModeLabel(account)}</strong>
+        <strong>{account.checking ? "—" : authModeLabel(account)}</strong>
         {account.baseUrl && (
           <>
             <span>中转站</span>
@@ -432,7 +434,7 @@ export function AccountSection({ agent, onAgentsChanged, onAgentCreated, onLogin
           </button>
         ) : (
           <>
-            {(kind !== "doubao-cli" || !account.loggedIn) && <button className="btn btn-primary btn-sm" onClick={() => void loginWithBrowser()} disabled={Boolean(busy)}>
+            {(kind !== "doubao-cli" || !account.loggedIn) && <button className="btn btn-primary btn-sm" onClick={() => void loginWithBrowser()} disabled={Boolean(busy) || account.checking}>
               {busy === "browser"
                 ? "正在打开…"
                 : account.loggedIn && account.authMode !== "apikey"

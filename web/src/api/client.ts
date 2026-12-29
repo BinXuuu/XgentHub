@@ -137,7 +137,8 @@ export const api = {
   login: (token: string) => request<{ ok: boolean; error?: string }>("/login", { method: "POST", body: JSON.stringify({ token }) }),
   logout: () => request<{ ok: boolean }>("/logout", { method: "POST" }),
 
-  listAgents: () => request<AgentDescriptor[]>("/agents"),
+  /** quick：不等豆包、Grok 联网核对登录，先给上次的结果 */
+  listAgents: (options: { quick?: boolean } = {}) => request<AgentDescriptor[]>(`/agents${options.quick ? "?quick=1" : ""}`),
   listHiddenAgents: () => request<AgentDescriptor[]>("/agents/hidden"),
   restoreAgent: (agentId: string) => request<AgentDescriptor>(`/agents/${agentPath(agentId)}/restore`, { method: "POST" }),
   createCustomAgent: (input: CreateCustomAgentInput) =>
@@ -327,7 +328,7 @@ export const api = {
   listChats: () => request<ChatConversation[]>("/chats"),
   searchTaskMessages: (q: string) => request<MessageSearchHit[]>(`/tasks/search?q=${encodeURIComponent(q)}`),
   searchChatMessages: (q: string) => request<MessageSearchHit[]>(`/chats/search?q=${encodeURIComponent(q)}`),
-  createChat: (input: { agentId: string; title: string; model?: string; mcpServerIds?: string[] }) =>
+  createChat: (input: { agentId: string; title?: string; model?: string; mcpServerIds?: string[] }) =>
     request<ChatConversation>("/chats", { method: "POST", body: JSON.stringify(input) }),
   getChat: (id: string) => request<ChatConversation>(`/chats/${id}`),
   renameChat: (id: string, title: string) =>
@@ -351,6 +352,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ message, images }),
     }),
+  stopChatReply: (chatId: string) => request<{ stopped: boolean }>(`/chats/${chatId}/stop`, { method: "POST" }),
   planSubtasks: (prompt: string) => request<SubtaskPlan>("/tasks/plan-subtasks", { method: "POST", body: JSON.stringify({ prompt }) }),
   planMultiAgentTask: (input: { prompt: string; workspaceId?: string | null; plannerAgentId: string }) =>
     request<MultiAgentPlan>("/tasks/plan-multi-agent", { method: "POST", body: JSON.stringify(input) }),

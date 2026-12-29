@@ -1,11 +1,9 @@
-import os from "node:os";
-import { randomUUID } from "node:crypto";
 import { config } from "../config.ts";
 import { cliAvailable } from "./winSpawn.ts";
-import { dispatchViaAcp, type AcpRun } from "./antigravityAcp.ts";
+import { askOverAcp, dispatchViaAcp, type AcpRun } from "./antigravityAcp.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { grokAccount, grokJson, grokLoggedIn, grokLoginIssue, refreshGrokLogin, runGrokCli } from "./grokCli.ts";
-import { runtimeKeyOf, type AgentAdapter, type TaskRuntimeContext, type TurnInput } from "./types.ts";
+import { runtimeKeyOf, type AgentAdapter, type AskOptions, type TaskRuntimeContext, type TurnInput } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 
 const running = new Map<string, AcpRun>();
@@ -98,19 +96,7 @@ export class GrokBuildAdapter implements AgentAdapter {
   async run(ctx: TaskRuntimeContext, input: TurnInput) { await this.dispatch(ctx, input); }
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput) { await this.dispatch(ctx, input); }
   async stop(ctx: TaskRuntimeContext) { running.get(runtimeKeyOf(ctx))?.stop("用户停止"); ctx.setStatus("stopped"); }
-  async ask(prompt: string, options?: { model?: string | null }) {
-    const messages: string[] = [];
-    let status = "running";
-    const ctx = {
-      taskId: randomUUID(), runtimeKey: randomUUID(), workspacePath: os.tmpdir(), workspaceAccessPaths: [],
-      permissionMode: "supervised", planMode: true, model: options?.model ?? null, sessionKey: null,
-      workspacePrompt: "只回答问题，不修改文件或执行命令。", workspaceKnowledge: [], mcpServers: [],
-      agentMessage: (text: string) => messages.push(text), log: () => {}, terminal: () => {}, fileChange: () => {},
-      setSessionKey: () => {}, setStatus: (value: string) => { status = value; },
-      requestApproval: async () => ({ decision: "deny", note: "一次性问答不允许执行工具操作" }),
-    } as unknown as TaskRuntimeContext;
-    await this.dispatch(ctx, { text: prompt, images: [] });
-    if (status === "failed") throw new Error(messages.join("\n"));
-    return messages.join("\n") || null;
+  async ask(prompt: string, options?: AskOptions) {
+    return askOverAcp((ctx, input) => this.dispatch(ctx, input), (ctx) => this.stop(ctx), prompt, options, { planMode: true, workspacePrompt: "只回答问题，不修改文件或执行命令。" });
   }
 }

@@ -80,6 +80,41 @@ test("a shim for a node script runs node with the script", { skip: process.platf
   assert.deepEqual(target?.args, [path.normalize(script)]);
 });
 
+// Node 安装包自带的 npx.ps1（节选）：用 $PSScriptRoot，不是 cmd-shim 的写法。
+const nodeInstallerShim = `#!/usr/bin/env pwsh
+$NODE_EXE="$PSScriptRoot/node.exe"
+$NPX_CLI_JS="$PSScriptRoot/node_modules/npm/bin/npx-cli.js"
+if ($MyInvocation.ExpectingInput) {
+  $input | & $NODE_EXE $NPX_CLI_JS $args
+} else {
+  & $NODE_EXE $NPX_CLI_JS $args
+}
+exit $LASTEXITCODE
+`;
+
+test("Node's own npx.ps1 runs npx-cli.js with node.exe instead of going through PowerShell", { skip: process.platform !== "win32" }, (t) => {
+  const dir = path.join(root, "nodejs");
+  const globalPrefix = path.join(root, "appdata");
+  const cliIn = (base: string) => path.join(base, "node_modules", "npm", "bin", "npx-cli.js");
+  const write = (file: string, content = "") => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  };
+  write(cliIn(dir));
+  write(path.join(dir, "node.exe"));
+  write(path.join(dir, "npx.ps1"), nodeInstallerShim);
+  // 本机自己升级过的全局 npm 不能影响结果
+  const saved = { APPDATA: process.env.APPDATA, npm_config_prefix: process.env.npm_config_prefix };
+  t.after(() => Object.assign(process.env, Object.fromEntries(Object.entries(saved).filter(([, value]) => value !== undefined))));
+  process.env.APPDATA = globalPrefix;
+  delete process.env.npm_config_prefix;
+
+  const target = () => npmShimTarget(path.join(dir, "npx.ps1"));
+  assert.deepEqual(target(), { command: path.join(dir, "node.exe"), args: [cliIn(dir)] });
+  write(cliIn(path.join(globalPrefix, "npm")));
+  assert.deepEqual(target()?.args, [cliIn(path.join(globalPrefix, "npm"))], "an npm upgraded with `npm i -g npm` wins, like the script itself does");
+});
+
 test("scripts that are not npm shims are left alone", () => {
   const shim = path.join(root, "custom.ps1");
   fs.writeFileSync(shim, "Write-Host hello\n");

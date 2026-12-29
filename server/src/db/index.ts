@@ -740,7 +740,9 @@ SELECT
   CASE WHEN status IN ('review', 'done', 'failed', 'stopped') THEN updated_at ELSE NULL END,
   NULL
 FROM tasks
-WHERE NOT EXISTS (SELECT 1 FROM task_runs existing WHERE existing.task_id = tasks.id);
+WHERE NOT EXISTS (SELECT 1 FROM task_runs existing WHERE existing.task_id = tasks.id)
+  -- 建好还没说过话的任务没跑过，别给它补一条「已停止」的运行
+  AND (prompt <> '' OR EXISTS (SELECT 1 FROM task_messages message WHERE message.task_id = tasks.id));
 `);
 }
 

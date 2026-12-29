@@ -5,7 +5,7 @@ import { config } from "../config.ts";
 import { cliAvailable } from "./winSpawn.ts";
 import { grokAccount, grokBots, grokJson, grokLoggedIn, grokLoginIssue, refreshGrokLogin } from "./grokCli.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { runtimeKeyOf, type AgentAdapter, type TaskRuntimeContext, type TurnInput } from "./types.ts";
+import { runtimeKeyOf, type AgentAdapter, type AskOptions, type TaskRuntimeContext, type TurnInput } from "./types.ts";
 
 interface BotSession { botId: string; rootId: string; }
 const running = new Map<string, AbortController>();
@@ -141,7 +141,7 @@ export class GrokBotAdapter implements AgentAdapter {
     ctx.agentMessage("已停止本平台等待。云端 Grok Bot 可能仍在工作，需要停止云端任务时请打开 Grok Bot 桌面版操作。");
     ctx.setStatus("stopped");
   }
-  async ask(prompt: string) {
+  async ask(prompt: string, options?: AskOptions) {
     const messages: string[] = [];
     const ctx = {
       taskId: randomUUID(), runtimeKey: randomUUID(), workspacePath: os.tmpdir(), workspaceAccessPaths: [],
@@ -150,6 +150,8 @@ export class GrokBotAdapter implements AgentAdapter {
       agentMessage: (text: string) => messages.push(text), log: () => {}, terminal: () => {},
       setSessionKey: () => {}, setStatus: () => {}, requestApproval: async () => ({ decision: "deny", note: null }),
     } as unknown as TaskRuntimeContext;
+    // 只是不再等，云端的 Bot 可能还在干
+    options?.signal?.addEventListener("abort", () => running.get(runtimeKeyOf(ctx))?.abort(), { once: true });
     await this.dispatch(ctx, { text: prompt, images: [] });
     return messages.join("\n") || null;
   }

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { config } from "../config.ts";
 import { db } from "../db/index.ts";
+import { OUTPUT_MERGE_ID } from "./eventService.ts";
 import { writeTextAtomic } from "./jsonStore.ts";
 
 // 数据备份：数据库 + JSON 配置（MCP / 工具库 / 自定义 Agent 等）。代码备份（backup-version.ps1）和 git
@@ -152,6 +153,8 @@ export function restoreDataBackup(name: string, backupDir = defaultDataBackupDir
         }
         tables += 1;
       }
+      // 恢复回来的可能是合并以前的碎记录：下次启动再合并一次
+      db.prepare("DELETE FROM main.app_migrations WHERE id = ?").run(OUTPUT_MERGE_ID);
       db.exec("COMMIT");
     } catch (err) {
       db.exec("ROLLBACK");
@@ -173,17 +176,21 @@ export function restoreDataBackup(name: string, backupDir = defaultDataBackupDir
   return { restored: target, safety, tables, files };
 }
 
-/** 服务启动时备份一次，之后每 24 小时一次。失败只记日志，不影响服务。 */
-export function startDataBackupSchedule(log: (message: string) => void): () => void {
-  const run = (reason: string) => {
+/** 服务启动时备份一次，之后每 24 小时一次。失败只记日志，不影响服务。afterStartup：启动这次备份成功了才接着做的事。 */
+export function startDataBackupSchedule(log: (message: string) => void, afterStartup?: () => void): () => void {
+  const run = (reason: string): boolean => {
     try {
       const backup = backupData(reason);
       log(`数据备份完成：${backup.name}（${(backup.sizeBytes / 1024 / 1024).toFixed(1)} MB）`);
+      return true;
     } catch (err) {
       log(`数据备份失败：${(err as Error).message}`);
+      return false;
     }
   };
-  const startup = setTimeout(() => run("startup"), 5_000);
+  const startup = setTimeout(() => {
+    if (run("startup")) afterStartup?.();
+  }, 5_000);
   const daily = setInterval(() => run("daily"), BACKUP_INTERVAL_MS);
   startup.unref();
   daily.unref();

@@ -84,7 +84,7 @@ function resourceCopy(mode: Props["mode"]) {
     return {
       kicker: "知识库",
       title: "统一知识库",
-      desc: "知识按组管理。在工作区里勾选要用的知识组，小组（总共不超过 3000 字）每一轮整组带给 Agent，大组按消息挑最相关的几条。",
+      desc: "知识按组管理。在工作区或角色里勾选要用的知识组：小组（总共不超过 3000 字）每一轮整组带给 Agent，大组按消息挑最相关的几条。聊天里可以直接勾具体条目。",
     };
   }
   if (mode === "skills") {
@@ -98,13 +98,13 @@ function resourceCopy(mode: Props["mode"]) {
     return {
       kicker: "MCP",
       title: "MCP 管理",
-      desc: "统一注册 MCP server，在工作区里勾选要用的几个，Claude Code / Codex / OpenClaw 都能接上。",
+      desc: "MCP server 在这里加一次，之后在工作区、角色或聊天里勾选要用的，支持 MCP 的 Agent 都能接上。",
     };
   }
   return {
     kicker: "工具",
     title: "工具管理",
-    desc: "记录常用命令、脚本入口、服务地址和排障工具。当前先做统一管理，不自动执行命令。",
+    desc: "记录常用命令、脚本入口、服务地址和排障工具。在工作区、角色或聊天里勾上后，每一轮会把名称和命令告诉 Agent，用不用由它判断；Xgent 自己不会去执行。",
   };
 }
 
@@ -709,7 +709,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
             <div className="workspace-section-head">
               <div>
                 <h3>知识组</h3>
-                <span>{groups.length} 个组。在工作区里勾选要用的组，一个组可以给多个工作区共用。</span>
+                <span>{groups.length} 个组。在工作区或角色里勾选要用的组，一个组可以给多处共用。</span>
               </div>
             </div>
             <div className="knowledge-group-list">
@@ -799,7 +799,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
                 <span>
                   {editingKnowledgeId
                     ? "改完点「保存修改」；换知识组就是把这条移到别的组。"
-                    : "条目放进哪个组，就会被用这个组的工作区里的任务检索到。"}
+                    : "条目放进哪个组，勾了这个组的工作区和角色就能用到它。"}
                 </span>
               </div>
             </div>
@@ -929,7 +929,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
             <div className="workspace-section-head">
               <div>
                 <h3>{mcpEditingId ? "编辑 MCP server" : "添加 MCP server"}</h3>
-                <span>统一注册一次，在工作区里勾选要用的几个，Claude Code / Codex / OpenClaw 都能接上。</span>
+                <span>填好先点「测试连接」，通了再保存；之后去工作区、角色或聊天里勾选。</span>
               </div>
               <button className="btn btn-ghost" type="button" onClick={() => setMcpImportOpen((open) => !open)}>
                 {mcpImportOpen ? "收起导入" : "粘贴 JSON 导入"}
@@ -968,7 +968,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
               <p className="mcp-transport-hint">
                 {mcpTransport === "stdio"
                   ? "在本机启动一个程序，通过标准输入输出说 MCP。也包括把 HTTP 服务转成 MCP 的「桥接」程序：这里填桥接的启动命令，服务地址、令牌文件路径放进环境变量（不要把令牌本身写进参数）。"
-                  : "直接连对方提供的 MCP 地址。注意 Codex 不支持自定义请求头：需要令牌认证的服务给 Codex 用时，请改用对方提供的 stdio 桥接。"}
+                  : "直接连对方提供的 MCP 地址。有两个例外：豆包 CLI 接不了这一种；Codex 在聊天里带不上下面填的请求头（任务里可以），要令牌的服务请改用对方提供的 stdio 桥接。"}
               </p>
               {mcpTransport === "stdio" ? (
                 <>

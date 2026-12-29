@@ -18,7 +18,7 @@ import { confirmDialog } from "../utils/dialog";
 import { useModalKeyboard } from "../hooks/useModalKeyboard";
 import { useAgentOrder } from "../hooks/useAgentOrder";
 import { orderAgents } from "../utils/agentOrder";
-import { agentDisplayName } from "../utils/agentAccount";
+import { agentDisplayName, loginIssue } from "../utils/agentAccount";
 
 interface Props {
   agents: AgentDescriptor[];
@@ -63,6 +63,19 @@ function saveAutoPickChoice(on: boolean) {
   try { window.localStorage.setItem(AUTO_PICK_KEY, on ? "1" : "0"); } catch { /* 存不了就只管这一次 */ }
 }
 
+/** 上次建任务用的 Agent、工作区和权限，下次打开直接选好；只记在这台设备的浏览器里。 */
+const LAST_CHOICE_KEY = "xgent.newTask.lastChoice";
+interface LastChoice { agentId?: string; workspaceId?: string; permissionMode?: PermissionMode }
+function readLastChoice(): LastChoice {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(LAST_CHOICE_KEY) ?? "{}");
+    return value && typeof value === "object" ? value as LastChoice : {};
+  } catch { return {}; }
+}
+function saveLastChoice(choice: LastChoice) {
+  try { window.localStorage.setItem(LAST_CHOICE_KEY, JSON.stringify(choice)); } catch { /* 存不了就只管这一次 */ }
+}
+
 function resourceSummary(label: string, ids: string[], names: Map<string, string>): string {
   const known = ids.map((id) => names.get(id)).filter((name): name is string => Boolean(name));
   if (known.length === 0) return `${label} 无`;
@@ -72,19 +85,22 @@ function resourceSummary(label: string, ids: string[], names: Map<string, string
 
 export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWorkspace }: Props) {
   const [agentOrder] = useAgentOrder();
-  // 默认选左边栏排在最前面、已经配好的那个 Agent。
+  const [lastChoice] = useState(readLastChoice);
+  // 默认选上次用的 Agent；没有（或者删了、没配好）就选左边栏排在最前面、已经配好的那个。
   const [agentId, setAgentId] = useState(() => {
     const ordered = orderAgents(agents, agentOrder);
-    return (ordered.find((agent) => agent.configured) ?? ordered[0] ?? agents[0])?.id ?? "";
+    return (ordered.find((agent) => agent.configured && agent.id === lastChoice.agentId) ?? ordered.find((agent) => agent.configured) ?? ordered[0] ?? agents[0])?.id ?? "";
   });
   const [autoPick, setAutoPick] = useState(readAutoPickChoice);
   const [autoPickResult, setAutoPickResult] = useState<AutoPickResult | null>(null);
   const [autoPickLoading, setAutoPickLoading] = useState(false);
   const [autoPickError, setAutoPickError] = useState<string | null>(null);
-  const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? "");
+  const [workspaceId, setWorkspaceId] = useState((workspaces.find((workspace) => workspace.id === lastChoice.workspaceId) ?? workspaces[0])?.id ?? "");
   const [title, setTitle] = useState("");
   const [model, setModel] = useState("");
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>("supervised");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(
+    PERMISSION_OPTIONS.find((option) => option.key === lastChoice.permissionMode)?.key ?? "supervised"
+  );
   const [planMode, setPlanMode] = useState(false);
   const [useWorktree, setUseWorktree] = useState(false);
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
@@ -346,6 +362,8 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
             : undefined,
         useWorktree: useWorktree || undefined,
       });
+      // 自动挑选的账号是系统定的，不算「上次选的」
+      saveLastChoice({ agentId: autoPick ? lastChoice.agentId : agentId, workspaceId, permissionMode });
       onCreated(task.id);
     } catch (err) {
       setError((err as Error).message);
@@ -394,6 +412,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
               </div>
               <div className="agent-desc">{a.description}</div>
               {!a.configured && <div className="not-configured">未配置 · {a.configHint}</div>}
+              {loginIssue(a, agents) && <div className="not-configured">{loginIssue(a, agents)} · 先到 Agent 页看账号</div>}
             </button>
           ))}
         </div>
@@ -626,7 +645,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         <label className="plan-mode-check">
           <input type="checkbox" checked={failoverOn} onChange={(e) => setFailoverOn(e.target.checked)} />
           <span>
-            <strong>{smartSplit ? "总管家失败时自动换人" : "失败时自动换人"}</strong>：上面选的 Agent 额度用完、限流或要重新登录时，自动换成下面勾的 Agent / 模型接着做（会带上之前的对话）
+            <strong>{smartSplit ? "总管家失败时自动换人" : "失败时自动换人"}</strong>：上面选的 Agent 额度用完、限流、要重新登录，或者对方忙、断网重试后还不行时，自动换成下面勾的 Agent / 模型接着做（会带上之前的对话）
             {smartSplit ? "；这份名单和上面子 Agent 的分开" : ""}
           </span>
         </label>

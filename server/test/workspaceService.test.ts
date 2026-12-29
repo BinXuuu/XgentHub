@@ -40,6 +40,12 @@ test("the main workspace folder can be moved: missing folders are flagged, the n
   assert.throws(() => workspaceService.updateWorkspacePath(workspace.id, path.join(env.root, "nowhere")), /找不到这个目录/);
   assert.throws(() => workspaceService.updateWorkspacePath(workspace.id, "  "), /请填写/);
   assert.throws(() => workspaceService.updateWorkspacePath("nope", newDir), /未知 workspace/);
+  assert.throws(() => workspaceService.existingFolder("some-folder"), /完整路径/);
+  assert.throws(() => workspaceService.existingFolder(path.join(env.root, "nowhere")), /找不到这个目录/);
+  fs.writeFileSync(path.join(env.root, "a.txt"), "x");
+  assert.throws(() => workspaceService.existingFolder(path.join(env.root, "a.txt")), /不是文件夹/);
+  assert.equal(workspaceService.existingFolder(` "${newDir}" `), newDir, "复制文件地址带的引号去掉");
+  if (process.platform === "win32") assert.equal(workspaceService.existingFolder("C:\\"), "C:\\", "盘符根目录的斜杠留着");
 
   const moved = workspaceService.updateWorkspacePath(workspace.id, `${newDir}\\`);
   assert.equal(moved.path, newDir, "末尾的斜杠去掉");

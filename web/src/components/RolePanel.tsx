@@ -3,6 +3,7 @@ import { ModelPicker } from "./ModelPicker";
 import { api, ApiError } from "../api/client";
 import type { AgentDescriptor, AgentRole, AgentRoleInput, KnowledgeGroup, McpServerDefinition, ModelOption, ResourceLibraryItem, RoleMemory, SkillGroup } from "../api/types";
 import { confirmDialog } from "../utils/dialog";
+import { useUnsavedChanges } from "../hooks/useUnsavedChanges";
 import { SkillPicker } from "./SkillPicker";
 
 interface Props {
@@ -155,7 +156,13 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
   const baseOptions = useMemo(() => agents.filter((agent) => agent.supportsMcp && !agent.role), [agents]);
   const base = baseOptions.find((agent) => agent.id === form.baseAgentId) ?? null;
 
-  useEffect(() => setForm(toInput(role)), [role?.id]);
+  // 上次保存（或刚打开）时的样子，用来看有没有改过没保存
+  const [savedForm, setSavedForm] = useState(form);
+  useEffect(() => {
+    setForm(toInput(role));
+    setSavedForm(toInput(role));
+  }, [role?.id]);
+  useUnsavedChanges(JSON.stringify(form) !== JSON.stringify(savedForm), role ? `角色「${role.name}」` : "新建的角色");
 
   useEffect(() => {
     let cancelled = false;
@@ -202,10 +209,11 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
     setMessage(null);
     try {
       const saved = role ? await api.updateRole(role.id, form) : await api.createRole(form);
+      setSavedForm(form);
       setMessage({
         ok: true,
         text: role
-          ? "已保存。提示词、知识组、MCP / 工具 / Skill 下一轮对话就生效；换底座只影响之后新建的任务。"
+          ? "已保存，下一轮对话就生效。如果换了底座：已经建好的任务还用原来的，聊天和之后新建的任务用新的。"
           : "角色已创建，新建任务时可以直接选它。",
       });
       onSaved(saved);
@@ -246,7 +254,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
           {role && <span className={`config-state ${role.enabled ? "ok" : "warn"}`}>{role.enabled ? "已启用" : "已停用"}</span>}
         </div>
         <div className="meta-row">
-          <span>角色 = 一个真实 Agent（底座）+ 固定的身份提示词 + 自带的知识组 / MCP / 工具 / Skill。新建任务、聊天、转交、AI 智能拆分里都能直接选它。</span>
+          <span>角色 = 一个真实 Agent（底座）+ 固定的身份提示词 + 自带的知识组 / MCP / 工具 / Skill，还有它自己的记忆。新建任务、聊天、定时、转交、AI 智能拆分里都能直接选它。</span>
         </div>
       </div>
 
@@ -294,7 +302,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
           <div className="config-section-head">
             <div>
               <h3>底座</h3>
-              <p>真正干活的 Agent。只能选支持 MCP 的；MCP 按任务隔离的只有 Claude Code，其余几个是整台电脑共用的。</p>
+              <p>真正干活的 Agent，支持 MCP 的都能选。多数只在当次对话里接上角色带的 MCP；OpenClaw 会存进它自己的设置（Codex、Antigravity 有时也会），平时单独用这几个 Agent 也看得到。</p>
             </div>
           </div>
           <div className="config-form">
@@ -343,7 +351,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
             <div>
               <h3>自带的知识组 / MCP / 工具 / Skill</h3>
               <p>
-                任务里：叠加在工作区配置之上，每一轮按角色当前设置生效。聊天里：知识组每一轮带上；MCP / 工具 / Skill 在新建聊天时自动勾上，之后在聊天里调整。
+                任务里：和工作区里勾的合在一起用。聊天里：知识组、MCP、Skill 每一轮都带上；工具在新建聊天时勾好，之后在聊天里调整。
               </p>
             </div>
           </div>
@@ -353,21 +361,21 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
               items={knowledgeGroups.map((group) => ({ id: group.id, label: `${group.name}（${group.entryCount} 条）` }))}
               selected={form.knowledgeGroupIds}
               onToggle={(id) => toggle("knowledgeGroupIds", id)}
-              empty="还没有知识组，去左侧「知识库」页新建。"
+              empty="还没有知识组，去「资源」的「知识库」页新建。"
             />
             <span className="config-field-help">MCP</span>
             <ChipList
               items={mcpServers.map((server) => ({ id: server.id, label: server.name }))}
               selected={form.mcpServerIds}
               onToggle={(id) => toggle("mcpServerIds", id)}
-              empty="还没有注册 MCP server，去左侧「MCP」页添加。"
+              empty="还没有注册 MCP server，去「资源」的「MCP」页添加。"
             />
             <span className="config-field-help">工具</span>
             <ChipList
               items={tools.map((tool) => ({ id: tool.id, label: tool.title }))}
               selected={form.toolIds}
               onToggle={(id) => toggle("toolIds", id)}
-              empty="工具库是空的。"
+              empty="工具库是空的，去「资源」的「工具」页添加。"
             />
             <span className="config-field-help">Skill</span>
             <SkillPicker skills={skills} groups={skillGroups} selectedIds={form.skillIds} onChange={(ids) => set("skillIds", ids)} />

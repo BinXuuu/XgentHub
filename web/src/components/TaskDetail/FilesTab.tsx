@@ -1,7 +1,7 @@
 import { Eye } from "lucide-react";
 import type { FileChange } from "../../api/types";
 import type { ImageLinks } from "../../hooks/useImageLinks";
-import type { ImageBackdrop } from "../../hooks/useImageBackdrop";
+import type { ImageBackdrop } from "../../utils/imageBackdrop";
 import type { WallGroup } from "../../utils/imageWall";
 import { ImageBackdropToggle } from "../ImageBackdropToggle";
 import { ImageWall } from "./ImageWall";
@@ -38,7 +38,7 @@ export function FilesTab({ view, onView, files, groups, wall, picked, backdrop, 
   // 图都不在了的时候，换底色和勾选都用不上
   const wallTools = view === "images" && wall.links?.size !== 0;
   return (
-    <div className="files-tab" data-backdrop={backdrop}>
+    <div className="files-tab">
       <div className="files-toolbar">
         <div className="files-switch" role="group" aria-label="看哪些文件">
           <button type="button" className={view === "images" ? "active" : ""} aria-pressed={view === "images"} onClick={() => onView("images")}>
@@ -98,7 +98,7 @@ export function FilesTab({ view, onView, files, groups, wall, picked, backdrop, 
               </button>
             </p>
           )}
-          <ImageWall groups={groups} links={wall.links} brokenUrls={wall.brokenUrls} picked={picked} onOpen={onPreview} onTogglePick={onTogglePick} onBroken={wall.reportBroken} />
+          <ImageWall groups={groups} links={wall.links} brokenUrls={wall.brokenUrls} picked={picked} backdrop={backdrop} onOpen={onPreview} onTogglePick={onTogglePick} onBroken={wall.reportBroken} />
           {wall.missing.length > 0 && <p className="image-wall-missing">另外 {wall.missing.length} 张现在不在工作区里了（可能被移走、改名或删掉了），没有显示。</p>}
         </>
       )}

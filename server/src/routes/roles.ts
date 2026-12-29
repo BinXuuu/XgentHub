@@ -25,7 +25,7 @@ function resolveBase(body: RoleBody | undefined): AgentRoleInput {
   if (roleIdFromAgentId(baseAgentId)) throw new Error("底座不能是另一个角色");
   const base = baseAgentId ? getAdapter(baseAgentId) : undefined;
   if (!base) throw new Error("请选择一个存在的底座 Agent");
-  if (!base.supportsMcp) throw new Error(`${base.name} 不支持 MCP，不能作为角色底座（可选 Claude Code / Codex / OpenClaw / Antigravity）`);
+  if (!base.supportsMcp) throw new Error(`${base.name} 不支持 MCP，不能作为角色底座，请换一个支持 MCP 的 Agent`);
   return { ...(body as RoleBody), baseAgentId, baseAgentKind: base.kind };
 }
 

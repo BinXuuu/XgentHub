@@ -1,4 +1,4 @@
-// 任务输入框里还没发出去的内容。切到「文件」「流程」再回来还在，不用重写；只留在这个页面里，刷新或关掉就没了。
+// 任务、聊天输入框里还没发出去的内容（聊天的 id 前面带 chat:）。切到「文件」「流程」再回来还在，不用重写；只留在这个页面里，刷新或关掉就没了。
 // 「文件」页选好图片点「带进输入框」也是往这里加。
 
 export interface ComposerDraft {
@@ -26,6 +26,12 @@ export function appendToDraft(taskId: string, block: string): void {
   const current = readDraft(taskId);
   saveDraft(taskId, { ...current, text: current.text.trim() ? `${current.text.trimEnd()}\n\n${block}` : block });
   appended.add(taskId);
+  notify(taskId);
+}
+
+/** 没发成功，放回输入框。 */
+export function restoreDraft(taskId: string, draft: ComposerDraft): void {
+  saveDraft(taskId, draft);
   notify(taskId);
 }
 

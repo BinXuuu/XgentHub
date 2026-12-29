@@ -4,6 +4,7 @@ import { config } from "../config.ts";
 import { codexEnvForHome } from "../services/codexAccountService.ts";
 import { probeHttpMcpServer } from "../services/mcpServerService.ts";
 import { scanRisk } from "./riskPolicy.ts";
+import { safeMcpName } from "./mcpNames.ts";
 import { killProcessTree, spawnCli } from "./winSpawn.ts";
 import { StdioRpc } from "./jsonRpcStdio.ts";
 import { workspaceRelative } from "./workspacePath.ts";
@@ -65,16 +66,30 @@ export function codexAppServerPolicy(permissionMode: TaskRuntimeContext["permiss
 }
 
 /**
+ * Codex 默认只等约 1 秒，那时还没启动完的 MCP，这一轮直接不带、也不报错（exec 和 app-server 一样，0.162.1 实测）。
+ * 所以勾上的 MCP 标成 required，让 Codex 等到它启动完（默认最多 30 秒）。代价是其中一个起不来时整个对话建不起来，
+ * 要把报错里点到名的那几个去掉 required 再来一次：这一轮照常进行，只是用不到它们。返回值就是这几个名字。
+ */
+export function codexFailedRequiredMcp(error: string, required: string[]): string[] {
+  if (!/required MCP servers failed to initialize/i.test(error)) return [];
+  return required.filter((name) => new RegExp(`(?:failed to initialize:|;) ${name}: `).test(error));
+}
+
+/** 上面那种情况记一句说明：哪个没起来、Codex 给的原因。 */
+export function codexMcpFailureNote(error: string, failed: string[], label: (name: string) => string): string {
+  let reason = error.split(/failed to initialize: /i).pop()!.split("\n")[0].replace(/\s*\(code -?\d+\)\s*$/, "").trim();
+  for (const name of failed) reason = reason.replaceAll(`${name}: `, `${label(name)}: `); // 中文名的 MCP 在 Codex 里是英文代号
+  return `MCP ${failed.map((name) => `「${label(name)}」`).join("")}没启动起来，这一轮 Codex 用不到它：${reason.slice(0, 300)}`;
+}
+
+/**
  * 这一轮要带上的 MCP，写成 thread 的 config 覆盖（`mcp_servers.<名字>.xxx`），只在这个对话里生效，不写进 config.toml。
  * 用带点的键而不是整张 mcp_servers 表：整张表会把用户自己配的 MCP 全部顶掉。
  */
 export async function codexMcpConfigOverrides(servers: McpServerSpec[], log: (message: string) => void): Promise<Record<string, JsonValue>> {
   const overrides: Record<string, JsonValue> = {};
   for (const server of servers) {
-    if (!/^[A-Za-z0-9_-]+$/.test(server.name)) {
-      log(`[mcp] 「${server.name}」的名字里有 Codex 配置键不支持的字符，这一轮 Codex 用不到它`);
-      continue;
-    }
+    const name = safeMcpName(server.name);
     if (server.transport === "http") {
       if (!server.url) continue;
       // 要 OAuth 登录的 HTTP MCP，Codex 会自己去开浏览器授权然后干等，先握手问一下，要登录的跳过。
@@ -82,19 +97,21 @@ export async function codexMcpConfigOverrides(servers: McpServerSpec[], log: (me
       if (probe.authRequired) {
         log(
           `[mcp] 「${server.name}」要先登录授权（${probe.message}），这一轮 Codex 用不到它。` +
-            `确实要在 Codex 里用的话，在终端运行 codex mcp add ${server.name} --url ${server.url}，在弹出的页面里完成授权`
+            `确实要在 Codex 里用的话，在终端运行 codex mcp add ${name} --url ${server.url}，在弹出的页面里完成授权`
         );
         continue;
       }
-      overrides[`mcp_servers.${server.name}`] = {
+      overrides[`mcp_servers.${name}`] = {
         url: server.url,
+        required: true,
         ...(server.headers && Object.keys(server.headers).length ? { http_headers: server.headers } : {}),
       };
     } else {
       if (!server.command) continue;
-      overrides[`mcp_servers.${server.name}`] = {
+      overrides[`mcp_servers.${name}`] = {
         command: server.command,
         args: server.args ?? [],
+        required: true,
         ...(server.env && Object.keys(server.env).length ? { env: server.env } : {}),
       };
     }
@@ -128,6 +145,8 @@ const toCodexDecision = (decision: ApprovalDecision) =>
 
 export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Promise<AppServerOutcome> {
   const { ctx, home } = opts;
+  const originalNames = new Map(ctx.mcpServers.map((server) => [safeMcpName(server.name), server.name]));
+  const mcpLabel = (name: string | undefined) => originalNames.get(name ?? "") ?? name;
   let child: ChildProcess;
   try {
     child = spawnCli(config.codex.bin, ["app-server"], { cwd: ctx.workspacePath, preferCmdShim: true, env: codexEnvForHome(home) });
@@ -247,19 +266,19 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
       case "mcpServer/elicitation/request": {
         // Codex 把「要不要让这个 MCP 工具跑」也做成了 elicitation，带 codex_approval_kind=mcp_tool_call。
         if (params._meta?.codex_approval_kind === "mcp_tool_call") {
-          const command = `${params.serverName ?? "MCP"} · ${String(params.message ?? "").replace(/^Allow the .+? MCP server to run tool /, "调用工具 ").slice(0, 200)}`;
+          const command = `${mcpLabel(params.serverName) ?? "MCP"} · ${String(params.message ?? "").replace(/^Allow the .+? MCP server to run tool /, "调用工具 ").slice(0, 200)}`;
           const decision = await approve({ command, riskLevel: "medium", reason: `Codex 请求调用 MCP 工具` });
           return { action: decision === "deny" ? "decline" : "accept", content: {}, _meta: null };
         }
         // MCP 要你填表单或打开网页：在任务页弹出问答卡片，等你回答。
-        const form = ctx.askUser ? fromMcpElicitation(params) : null;
+        const form = ctx.askUser ? fromMcpElicitation({ ...params, serverName: mcpLabel(params.serverName) }) : null;
         if (!form) {
-          ctx.log(`[codex] MCP「${params.serverName ?? ""}」要你填写信息（${String(params.message ?? "").slice(0, 200)}），格式看不懂，已取消`);
+          ctx.log(`[codex] MCP「${mcpLabel(params.serverName) ?? ""}」要你填写信息（${String(params.message ?? "").slice(0, 200)}），格式看不懂，已取消`);
           return { action: "cancel", content: null, _meta: null };
         }
         const answers = await ask(form);
         if (!answers) {
-          ctx.log(`[codex] MCP「${params.serverName ?? ""}」的请求你跳过了`);
+          ctx.log(`[codex] MCP「${mcpLabel(params.serverName) ?? ""}」的请求你跳过了`);
           return { action: "decline", content: null, _meta: null };
         }
         return { action: "accept", content: form.toContent(answers), _meta: null };
@@ -316,7 +335,7 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
           }
         } else if (item.type === "mcpToolCall") {
           const result = item.error ? `失败：${item.error.message ?? JSON.stringify(item.error)}` : JSON.stringify(item.result?.content ?? item.result ?? "").slice(0, 2000);
-          ctx.terminal(`$ [mcp] ${item.server}.${item.tool} ${JSON.stringify(item.arguments ?? {}).slice(0, 300)}\n${result}\n`);
+          ctx.terminal(`$ [mcp] ${mcpLabel(item.server)}.${item.tool} ${JSON.stringify(item.arguments ?? {}).slice(0, 300)}\n${result}\n`);
         }
         break;
       }
@@ -343,14 +362,19 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
   };
 
   const policy = codexAppServerPolicy(ctx.permissionMode, ctx.planMode);
+  const reportTimeout = () => {
+    ctx.agentMessage(`Codex 运行超时（${config.codex.timeoutSec}s），已终止。做到一半的改动可能已经写进工作区。`);
+    ctx.setStatus("failed");
+  };
+  let timedOut = false;
   const timeout = setTimeout(() => {
-    ctx.log(`codex 运行超时（${config.codex.timeoutSec}s），已终止`);
+    timedOut = !stoppedReason; // 用户刚点了停止的算停止
     stop("超时");
   }, config.codex.timeoutSec * 1000);
 
   try {
     const mcp = ctx.mcpServers.length ? await codexMcpConfigOverrides(ctx.mcpServers, ctx.log) : {};
-    if (Object.keys(mcp).length) ctx.log(`已挂载 MCP（只在这个对话里生效）: ${Object.keys(mcp).map((k) => k.slice("mcp_servers.".length)).join(", ")}`);
+    if (Object.keys(mcp).length) ctx.log(`已挂载 MCP（只在这个对话里生效）: ${Object.keys(mcp).map((k) => mcpLabel(k.slice("mcp_servers.".length))).join(", ")}`);
     const threadParams = {
       cwd: ctx.workspacePath,
       approvalPolicy: policy.approvalPolicy,
@@ -366,9 +390,21 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
       `$ codex app-server  (${opts.resumeThreadId ? `续接 ${opts.resumeThreadId}` : "新对话"}，审批=${policy.approvalPolicy}${policy.approvalsReviewer === "auto_review" ? "/自动审核" : ""}，沙箱=${policy.sandbox})\n`
     );
     ctx.setStatus("running");
-    const started = opts.resumeThreadId
-      ? await rpc.request("thread/resume", { threadId: opts.resumeThreadId, ...threadParams, excludeTurns: true }, INIT_TIMEOUT_MS)
-      : await rpc.request("thread/start", threadParams, INIT_TIMEOUT_MS);
+    const startThread = () =>
+      opts.resumeThreadId
+        ? rpc.request("thread/resume", { threadId: opts.resumeThreadId, ...threadParams, excludeTurns: true }, INIT_TIMEOUT_MS)
+        : rpc.request("thread/start", threadParams, INIT_TIMEOUT_MS);
+    let started;
+    try {
+      started = await startThread();
+    } catch (err) {
+      const message = (err as Error).message;
+      const failed = codexFailedRequiredMcp(message, Object.keys(mcp).map((key) => key.slice("mcp_servers.".length)));
+      if (!failed.length || stoppedReason) throw err;
+      ctx.log(codexMcpFailureNote(message, failed, (name) => mcpLabel(name) ?? name));
+      for (const name of failed) delete (mcp[`mcp_servers.${name}`] as Record<string, JsonValue>).required; // threadParams.config 里是同一个对象
+      started = await startThread();
+    }
     threadId = String(started.thread?.id ?? opts.resumeThreadId);
     ctx.setSessionKey(threadId);
     if (!ctx.model && typeof started.model === "string" && started.model) ctx.reportModel?.(started.model);
@@ -390,7 +426,8 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
     const completed = await Promise.race([turnDone, exitedPromise.then(() => null)]);
     finished = true;
     if (sawUsage) ctx.reportUsage?.(usage);
-    if (stoppedReason) {
+    if (timedOut) reportTimeout();
+    else if (stoppedReason) {
       ctx.log(`codex 已停止：${stoppedReason}`);
     } else if (!completed) {
       const detail = stderr.trim().split("\n").slice(-5).join("\n") || "（没有输出）";
@@ -409,7 +446,8 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
     }
   } catch (err) {
     finished = true;
-    if (!stoppedReason) {
+    if (timedOut) reportTimeout();
+    else if (!stoppedReason) {
       const detail = stderr.trim().split("\n").slice(-3).join("\n");
       ctx.agentMessage(`调用 Codex 失败：${(err as Error).message}${detail ? `\n\n${detail}` : ""}`);
       ctx.setStatus("failed");

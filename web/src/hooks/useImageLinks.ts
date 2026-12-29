@@ -23,10 +23,10 @@ export interface ImageLinks {
 }
 
 /**
- * 图片墙和大图用的临时地址，一次取一批。每次打开（enabled 变成 true）或图片又改过时重新取，
+ * 图片墙和大图用的临时地址，一次取一批。每次打开（enabled 变成 true）、图片又改过或任务换了工作区时重新取，
  * 平时不看图就不请求。
  */
-export function useImageLinks(taskId: string, images: WallImage[], enabled: boolean): ImageLinks {
+export function useImageLinks(taskId: string, workspaceId: string | undefined, images: WallImage[], enabled: boolean): ImageLinks {
   const [links, setLinks] = useState<ReadonlyMap<string, PreviewLink> | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +76,7 @@ export function useImageLinks(taskId: string, images: WallImage[], enabled: bool
     };
     // signature 已经包含 images 的内容；直接依赖 images 会在每次收到无关消息时重新请求
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [taskId, signature, enabled, generation]);
+  }, [taskId, workspaceId, signature, enabled, generation]);
 
   const retry = useCallback(() => {
     failuresRef.current.clear();

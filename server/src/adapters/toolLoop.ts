@@ -13,7 +13,7 @@ import { connectMcp, mcpHttpDispatcher, type McpCallResult, type McpSession, typ
 
 /** 任务：做一个小项目要写很多文件，给够；要中途打断可以按暂停。 */
 export const MAX_TOOL_STEPS = 100;
-/** 聊天没有暂停按钮，上限小一些。 */
+/** 聊天是随口问答，上限小一些。 */
 export const CHAT_TOOL_STEPS = 20;
 const CONNECT_TIMEOUT_MS = 30_000;
 const TOOL_TIMEOUT_MS = 120_000;
@@ -446,7 +446,8 @@ export async function askOpenAiWithTools(
   mcpServers: McpServerSpec[],
   prompt: OpenAiChatMessage["content"],
   stream: (messages: OpenAiLoopMessage[], tools: OpenAiToolDef[] | undefined, host: OpenAiStreamOptions["host"]) => Promise<ModelTurn>,
-  onDelta?: TaskRuntimeContext["replyDelta"]
+  onDelta?: TaskRuntimeContext["replyDelta"],
+  stop?: AbortSignal
 ): Promise<string | null> {
   const host: ToolHost & OpenAiStreamOptions["host"] = { log: (message) => console.warn(`[聊天工具] ${message}`), terminal: () => {}, replyDelta: onDelta };
   const toolSet = await openToolSet(host, mcpServers);
@@ -457,7 +458,7 @@ export async function askOpenAiWithTools(
       host,
       toolSet,
       messages,
-      signal: new AbortController().signal,
+      signal: stop ?? new AbortController().signal,
       maxSteps: CHAT_TOOL_STEPS,
       stream: (loopMessages, tools) => stream(loopMessages, tools, host),
     });

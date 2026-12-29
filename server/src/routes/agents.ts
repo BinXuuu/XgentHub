@@ -60,8 +60,9 @@ export function registerAgentRoutes(app: FastifyInstance) {
       return { agentId: req.params.id, autoPick: saved.autoPick, subscriptionExpiresOn: saved.expiresOn };
     } catch (err) { return reply.code(400).send({ error: (err as Error).message }); }
   });
-  app.get("/api/agents", { preHandler: requireAuth }, async () => {
-    await Promise.all([ensureDoubaoLoginChecked(), ensureGrokLoginsChecked()]);
+  // 豆包 CLI、Grok 的登录要联网核对，得等几秒。quick=1 不等：先给上次核对的结果，核对在后台接着做。
+  app.get<{ Querystring: { quick?: string } }>("/api/agents", { preHandler: requireAuth }, async (req) => {
+    if (req.query.quick !== "1") await Promise.all([ensureDoubaoLoginChecked(), ensureGrokLoginsChecked()]);
     return taskManager.listAgents();
   });
 

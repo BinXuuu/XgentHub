@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, UNAUTHORIZED_EVENT } from "./api/client";
 import { Login } from "./pages/Login";
 import { NavRail, BottomNav, isResourceView, type NavView } from "./components/NavRail";
@@ -23,6 +23,9 @@ import { OnboardingPanel } from "./components/OnboardingPanel";
 import { WorkspaceDetailPanel } from "./components/WorkspaceDetailPanel";
 import { ResourceCenter } from "./components/ResourceCenter";
 import { useSSE } from "./hooks/useSSE";
+import { useThemePreference } from "./hooks/useTheme";
+import { agentNameMap } from "./utils/agentLabels";
+import { leavePage } from "./utils/unsavedChanges";
 import { RolePanel } from "./components/RolePanel";
 import { AutomationsView } from "./components/AutomationsView";
 import { UsageView } from "./components/UsageView";
@@ -84,6 +87,8 @@ function clearOnboardingDeepLink(): void {
 }
 
 export default function App() {
+  // 开着哪一页都跟着系统换亮暗，不用先进设置页
+  useThemePreference();
   const [sessionChecked, setSessionChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [requiresToken, setRequiresToken] = useState(true);
@@ -114,6 +119,7 @@ export default function App() {
 function DashboardShell() {
   const [agents, setAgents] = useState<AgentDescriptor[]>([]);
   const [roles, setRoles] = useState<AgentRole[]>([]);
+  const agentNames = useMemo(() => agentNameMap(agents, roles), [agents, roles]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [hosts, setHosts] = useState<Host[]>([]);
   const [chats, setChats] = useState<ChatConversation[]>([]);
@@ -159,6 +165,8 @@ function DashboardShell() {
   }, []);
 
   useEffect(() => {
+    // 登录要联网核对几秒：先用上次的结果把页面画出来，核对完的到了再换上
+    api.listAgents({ quick: true }).then((list) => setAgents((current) => (current.length ? current : list))).catch(() => {});
     Promise.all([
       refreshAgents(),
       api.listHosts().then(setHosts).catch(console.error),
@@ -207,6 +215,10 @@ function DashboardShell() {
     `/api/dashboard/stream`,
     "dashboard_event",
     (event: { kind?: string }) => {
+      if (event?.kind === "chat_changed") {
+        refreshChats();
+        return;
+      }
       if (event?.kind === "automation_changed") {
         refreshAutomationUnread();
         setAutomationVersion((value) => value + 1);
@@ -242,7 +254,12 @@ function DashboardShell() {
       .catch(() => undefined);
   }, [selectedTaskId]);
 
+  // 切走之前都经过 leavePage：角色、工作区改了没保存时先问一句。点的就是正开着的那一项则不用问。
   function selectTask(id: string) {
+    leavePage(() => showTask(id));
+  }
+
+  function showTask(id: string) {
     setSelectedTaskId(id);
     setSelectedChatId(null);
     setSelectedAgentId(null);
@@ -254,6 +271,10 @@ function DashboardShell() {
   }
 
   function selectChat(id: string) {
+    leavePage(() => showChat(id));
+  }
+
+  function showChat(id: string) {
     setSelectedChatId(id);
     setSelectedTaskId(null);
     setSelectedAgentId(null);
@@ -270,6 +291,11 @@ function DashboardShell() {
   }
 
   function changeNavView(view: NavView) {
+    if (view === navView) return showNavView(view);
+    leavePage(() => showNavView(view));
+  }
+
+  function showNavView(view: NavView) {
     setNavView(view);
     if (view !== "chats") setSelectedChatId(null);
     if (view !== "tasks") setSelectedTaskId(null);
@@ -283,6 +309,11 @@ function DashboardShell() {
   }
 
   function selectAgent(id: string) {
+    if (id === selectedAgentId) return showAgent(id);
+    leavePage(() => showAgent(id));
+  }
+
+  function showAgent(id: string) {
     setSelectedAgentId(id);
     setSelectedWorkspaceId(null);
     setSelectedChatId(null);
@@ -294,6 +325,10 @@ function DashboardShell() {
   }
 
   function createAgent() {
+    leavePage(showAgentCreate);
+  }
+
+  function showAgentCreate() {
     setSelectedAgentId(null);
     setSelectedWorkspaceId(null);
     setSelectedChatId(null);
@@ -305,6 +340,10 @@ function DashboardShell() {
   }
 
   function openOnboarding(step: OnboardingStepId = "doctor") {
+    leavePage(() => showOnboardingPage(step));
+  }
+
+  function showOnboardingPage(step: OnboardingStepId) {
     markOnboardingSeen();
     setOnboardingInitialStep(step);
     setShowSetupPrompt(false);
@@ -345,14 +384,8 @@ function DashboardShell() {
   }
 
   function selectWorkspace(id: string) {
-    setSelectedWorkspaceId(id);
-    setSelectedAgentId(null);
-    setSelectedChatId(null);
-    setSelectedTaskId(null);
-    setShowAgentCreator(false);
-    setShowOnboarding(false);
-    setShowSetupPrompt(false);
-    setNavView("agents");
+    if (id === selectedWorkspaceId) return openWorkspaceFromResource(id);
+    leavePage(() => openWorkspaceFromResource(id));
   }
 
   function openWorkspaceFromResource(id: string) {
@@ -368,8 +401,10 @@ function DashboardShell() {
 
   // 任务/新建任务里点"去工作区修改"：打开工作区详情并滚到"可用资源"那一节。
   function openWorkspaceResources(id: string) {
-    openWorkspaceFromResource(id);
-    window.setTimeout(() => document.getElementById("workspace-resources")?.scrollIntoView({ block: "start" }), 120);
+    leavePage(() => {
+      openWorkspaceFromResource(id);
+      window.setTimeout(() => document.getElementById("workspace-resources")?.scrollIntoView({ block: "start" }), 120);
+    });
   }
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
@@ -437,7 +472,6 @@ function DashboardShell() {
             <AgentCreatePanel
               onBack={() => {
                 setShowAgentCreator(false);
-                if (!selectedAgentId) setNavView("dashboard");
               }}
               onCreated={(agent) => {
                 setShowAgentCreator(false);
@@ -450,10 +484,7 @@ function DashboardShell() {
               key={roleEditorId}
               role={editingRole}
               agents={agents}
-              onBack={() => {
-                setSelectedAgentId(null);
-                setNavView("dashboard");
-              }}
+              onBack={() => leavePage(() => setSelectedAgentId(null))}
               onSaved={(role) => {
                 void refreshAgents().then(() => setSelectedAgentId(`${ROLE_EDITOR_PREFIX}${role.id}`));
               }}
@@ -463,10 +494,7 @@ function DashboardShell() {
             <AgentConfigPanel
               key={selectedAgent.id}
               agent={selectedAgent}
-              onBack={() => {
-                setSelectedAgentId(null);
-                setNavView("dashboard");
-              }}
+              onBack={() => setSelectedAgentId(null)}
               onAgentsChanged={refreshAgents}
               onAgentCreated={(agent) => {
                 void refreshAgents().then(() => selectAgent(agent.id));
@@ -477,12 +505,9 @@ function DashboardShell() {
             <WorkspaceDetailPanel
               key={selectedWorkspace.id}
               workspace={selectedWorkspace}
-              onBack={() => {
-                setSelectedWorkspaceId(null);
-                setNavView("dashboard");
-              }}
+              onBack={() => leavePage(() => setSelectedWorkspaceId(null))}
               onWorkspacesChanged={refreshWorkspaces}
-              onOpenResources={() => setNavView("knowledge")}
+              onOpenResources={() => leavePage(() => setNavView("knowledge"))}
             />
           ) : (
             <div className="main-area-empty">
@@ -516,6 +541,7 @@ function DashboardShell() {
         <div className="secondary-sidebar">
           <ChatList
             chats={chats}
+            agentNames={agentNames}
             selectedChatId={selectedChatId}
             onSelect={selectChat}
             onNewChat={() => setShowNewChat(true)}
@@ -529,6 +555,7 @@ function DashboardShell() {
               key={selectedChatId}
               chatId={selectedChatId}
               agents={agents}
+              agentNames={agentNames}
               onBack={() => {
                 setSelectedChatId(null);
               }}
@@ -574,6 +601,7 @@ function DashboardShell() {
               key={selectedTaskId}
               taskId={selectedTaskId}
               agents={agents}
+              agentNames={agentNames}
               workspaces={workspaces}
               onBack={() => {
                 setSelectedTaskId(null);
@@ -664,11 +692,12 @@ function DashboardShell() {
         automationUnread={automationUnread}
       />
 
-      <ApprovalAlerts tasks={tasks} agents={agents} selectedTaskId={selectedTaskId} onOpenTask={selectTask} />
+      <ApprovalAlerts tasks={tasks} agentNames={agentNames} selectedTaskId={selectedTaskId} onOpenTask={selectTask} />
       <CommandPalette
         tasks={tasks}
         chats={chats}
         agents={agents}
+        agentNames={agentNames}
         workspaces={workspaces}
         onNavigate={changeNavView}
         onOpenTask={selectTask}
@@ -684,10 +713,11 @@ function DashboardShell() {
         <NewChatModal
           agents={agents}
           onClose={() => setShowNewChat(false)}
-          onCreated={(chatId) => {
+          onCreated={(chat) => {
             setShowNewChat(false);
-            refreshChats();
-            selectChat(chatId);
+            // 先放进列表再打开：列表里没有的聊天会被当成「已删除」自动关掉
+            setChats((current) => [chat, ...current.filter((item) => item.id !== chat.id)]);
+            selectChat(chat.id);
           }}
         />
       )}

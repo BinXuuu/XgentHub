@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { config } from "../config.ts";
 import { parseEnvLines, type CustomAcpSpec, type CustomAgentDefinition } from "../services/customAgentService.ts";
 import type { ModelOption } from "../types.ts";
 import {
+  askOverAcp,
   ACP_INITIALIZE_PARAMS,
   acpAuthHint,
   acpModelChoices,
@@ -21,7 +22,7 @@ import {
 } from "./antigravityAcp.ts";
 import { additionalWorkspaceDirs, splitTemplateArgs } from "./custom.ts";
 import { StdioRpc, stderrTail } from "./jsonRpcStdio.ts";
-import { runtimeKeyOf, type AgentAdapter, type TaskRuntimeContext, type TurnInput } from "./types.ts";
+import { runtimeKeyOf, type AgentAdapter, type AskOptions, type TaskRuntimeContext, type TurnInput } from "./types.ts";
 import { cliAvailable, killProcessTree } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 
@@ -368,34 +369,8 @@ export class CustomAcpAdapter implements AgentAdapter {
     ctx.setStatus("stopped");
   }
 
-  /** 聊天用的一次性问答：在临时目录里开个新对话，不许它动文件、跑命令。 */
-  async ask(prompt: string, options?: { model?: string | null }) {
-    const messages: string[] = [];
-    let status = "running";
-    const ctx = {
-      taskId: randomUUID(),
-      runtimeKey: randomUUID(),
-      workspacePath: os.tmpdir(),
-      workspaceAccessPaths: [],
-      permissionMode: "supervised",
-      planMode: true,
-      model: options?.model ?? null,
-      sessionKey: null,
-      workspacePrompt: "只回答问题，不修改文件或执行命令。",
-      workspaceKnowledge: [],
-      mcpServers: [],
-      agentMessage: (text: string) => messages.push(text),
-      log: () => {},
-      terminal: () => {},
-      fileChange: () => {},
-      setSessionKey: () => {},
-      setStatus: (value: string) => {
-        status = value;
-      },
-      requestApproval: async () => ({ decision: "deny", note: "一次性问答不允许执行工具操作" }),
-    } as unknown as TaskRuntimeContext;
-    await this.dispatch(ctx, { text: prompt, images: [] });
-    if (status === "failed") throw new Error(messages.join("\n"));
-    return messages.join("\n") || null;
+  /** 聊天用的一次性问答：在临时目录里开个新对话，只能用勾上的 MCP，不许它动文件、跑命令。 */
+  async ask(prompt: string, options?: AskOptions) {
+    return askOverAcp((ctx, input) => this.dispatch(ctx, input), (ctx) => this.stop(ctx), prompt, options, { planMode: true, workspacePrompt: "只回答问题，不修改文件或执行命令。" });
   }
 }

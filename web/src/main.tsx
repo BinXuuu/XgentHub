@@ -8,7 +8,7 @@ import "./styles/ui-polish.css";
 import "./styles/redesign.css";
 import { applyTheme, readStoredTheme } from "./utils/theme";
 
-applyTheme(readStoredTheme("light"));
+applyTheme(readStoredTheme());
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

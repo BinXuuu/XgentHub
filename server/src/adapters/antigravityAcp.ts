@@ -1,6 +1,8 @@
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { config } from "../config.ts";
 import { tailAgyLogFile } from "./agyRunLog.ts";
 import { spawnOnHiddenDesktop } from "./hiddenDesktop.ts";
@@ -9,7 +11,7 @@ import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { killProcessTree, npmShimTarget, resolveCliBinary, spawnCli } from "./winSpawn.ts";
 import { workspaceRelative } from "./workspacePath.ts";
 import { verificationFailure } from "./verificationFailure.ts";
-import type { McpServerSpec, TaskRuntimeContext } from "./types.ts";
+import type { AskOptions, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import type { ApprovalDecision, RiskLevel } from "../types.ts";
 
 // Antigravity 的 ACP 模式（Agent Client Protocol，`agy acp`）：一行一条 JSON-RPC。2026-11-28 对着 agy 1.5.14 实测：
@@ -94,6 +96,81 @@ export function toAcpMcpServers(servers: McpServerSpec[], http = false) {
       args: server.args ?? [],
       env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
     }));
+}
+
+// 启动 MCP 一般要继承的基本环境变量（不含任何密钥）。
+const BASE_ENV_KEYS = process.platform === "win32"
+  ? ["APPDATA", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERNAME", "USERPROFILE", "WINDIR"]
+  : ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"];
+
+/**
+ * 豆包 CLI 起 MCP 进程时只带我们传给它的环境变量，命令还必须是完整路径（2026-12-27 实测 2.40.2）：
+ * Windows 上缺 SystemRoot，node 一启动就退出，整轮报「MCP server startup failed」。
+ * 所以补上基本的那几个变量（自己配的优先），npx 这类命令换成完整路径。
+ */
+export function doubaoMcpServers(servers: McpServerSpec[]): McpServerSpec[] {
+  return servers.map((server) => {
+    if (server.transport === "http" || !server.command) return server;
+    const given = new Set(Object.keys(server.env ?? {}).map((key) => key.toUpperCase()));
+    const base = Object.fromEntries(BASE_ENV_KEYS.flatMap((key) => (!given.has(key) && process.env[key] ? [[key, process.env[key]!]] : [])));
+    return { ...server, command: resolveCliBinary(server.command, { preferCmdShim: true }) ?? server.command, env: { ...base, ...server.env } };
+  });
+}
+
+/**
+ * 这次要权限是不是在调这一轮挂上的某个 MCP，是就返回它的名字。只认把服务名写全的几种写法，执行命令、改文件永远不算：
+ * 豆包 CLI「服务名 / 工具名」、Grok「服务名__工具名」（2026-12-27 实测），Claude 系的 ACP 是「mcp__服务名__工具名」。
+ */
+export function attachedMcpCall(toolCall: AcpToolCall, servers: McpServerSpec[]): string | null {
+  if (["execute", "edit", "delete", "move"].includes(toolCall.kind ?? "")) return null;
+  const input = toolCall.rawInput ?? toolCall.args ?? {};
+  const names = [toolCall.name, input.tool_name, toolCall.title].filter((value): value is string => typeof value === "string");
+  const match = servers.find((server) =>
+    names.some((name) => [`${server.name}__`, `mcp__${server.name}__`, `${server.name} / `].some((prefix) => name.startsWith(prefix)))
+  );
+  return match?.name ?? null;
+}
+
+/**
+ * 豆包 CLI、Grok、通用 ACP Agent 的纯聊天：借任务那一套跑一轮。勾上的 MCP（含角色自带的、Skill 只读工具）照样挂上，
+ * 它们要权限时放行；执行命令、改文件等别的请求一律拒绝。
+ */
+export async function askOverAcp(
+  dispatch: (ctx: TaskRuntimeContext, input: TurnInput) => Promise<unknown>,
+  stop: (ctx: TaskRuntimeContext) => unknown,
+  prompt: string,
+  options: AskOptions | undefined,
+  overrides: { planMode?: boolean; workspacePrompt?: string } = {}
+): Promise<string | null> {
+  const messages: string[] = [];
+  let status = "running";
+  const ctx = {
+    taskId: randomUUID(), runtimeKey: randomUUID(), workspacePath: os.tmpdir(), workspaceAccessPaths: [],
+    permissionMode: "supervised", planMode: false, model: options?.model ?? null, sessionKey: null,
+    workspacePrompt: "", workspaceKnowledge: [], mcpServers: options?.mcpServers ?? [],
+    agentMessage: (text: string) => messages.push(text), log: () => {}, terminal: () => {}, fileChange: () => {},
+    setSessionKey: () => {}, setStatus: (value: string) => { status = value; },
+    requestApproval: async (request: { mcpServer?: string }) =>
+      request.mcpServer ? { decision: "approve_once", note: null } : { decision: "deny", note: "一次性问答不允许执行工具操作" },
+    ...overrides,
+  } as unknown as TaskRuntimeContext;
+  const signal = options?.signal;
+  // 点停止时它可能还在核对登录、没真正启动，停不到；隔一会儿再停一次，直到结束
+  let again: ReturnType<typeof setInterval> | undefined;
+  const onStop = () => {
+    stop(ctx);
+    again = setInterval(() => stop(ctx), 500);
+  };
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", onStop, { once: true });
+  try {
+    await dispatch(ctx, { text: prompt, images: [] });
+  } finally {
+    signal?.removeEventListener("abort", onStop);
+    clearInterval(again);
+  }
+  if (status === "failed") throw new Error(messages.join("\n"));
+  return messages.join("\n") || null;
 }
 
 // ---- 握手时 Agent 报的能力（通用 ACP Agent 按这个来） ----
@@ -276,10 +353,15 @@ async function switchPlanMode(
  * 而且每出一次计划都要为它自己的计划文件弹两次审批。
  */
 export function acpPlanApprovalOnlyInOwnUi(caps: Pick<AcpAgentCaps, "agentName">): boolean {
+  return isDoubaoAgent(caps);
+}
+
+/** 按握手时报的名字认豆包（内置的豆包 CLI 和「通用接入」里填的豆包都算）。 */
+function isDoubaoAgent(caps: Pick<AcpAgentCaps, "agentName">): boolean {
   return /doubao|豆包/i.test(caps.agentName ?? "");
 }
 
-/** 这条命令在 Windows 上会不会经过 PowerShell 转一手：npm 生成的 .ps1 能直接跑它指向的程序，别的 .ps1（比如 Node 自带的 npx.ps1）
+/** 这条命令在 Windows 上会不会经过 PowerShell 转一手：npm 生成的和 Node 自带的 .ps1 能直接跑它们背后的程序，别的 .ps1
  * 要经 PowerShell，来回不停的 stdin 会被它截住、改编码，改用同名的 .cmd。 */
 export function acpPrefersCmdShim(bin: string): boolean {
   if (process.platform !== "win32") return false;
@@ -497,7 +579,8 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
       try {
         ctx.log(`${reason}，等待审批：${command}`);
         ctx.setStatus("needs_approval");
-        const result = await ctx.requestApproval({ command, cwd: ctx.workspacePath, riskLevel, reason, onceOnly: vague });
+        const mcpServer = attachedMcpCall(toolCall, opts.mcpServers) ?? undefined;
+        const result = await ctx.requestApproval({ command, cwd: ctx.workspacePath, riskLevel, reason, onceOnly: vague, mcpServer });
         decision = result.decision;
         ctx.log(`审批结果：${decision === "deny" ? "拒绝" : "允许"} ${command}${result.note ? `（${result.note}）` : ""}`);
       } finally {
@@ -555,13 +638,19 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
     }
   };
 
+  const reportTimeout = () => {
+    ctx.agentMessage(`${label} 运行超时（${timeoutSec}s），已终止。做到一半的改动可能已经写进工作区。`);
+    ctx.setStatus("failed");
+  };
+  let timedOut = false;
   const timeout = setTimeout(() => {
-    ctx.log(`${label} 运行超时（${timeoutSec}s），已终止`);
+    timedOut = !stoppedReason; // 用户刚点了停止的算停止
     stop("超时");
   }, timeoutSec * 1000);
 
   try {
-    const mcpServers = toAcpMcpServers(opts.mcpServers, generic ? caps.httpMcp : opts.runtime?.httpMcp);
+    const specs = isDoubaoAgent(caps) ? doubaoMcpServers(opts.mcpServers) : opts.mcpServers;
+    const mcpServers = toAcpMcpServers(specs, generic ? caps.httpMcp : opts.runtime?.httpMcp);
     if (generic && !caps.httpMcp) {
       const skipped = opts.mcpServers.filter((server) => server.transport === "http" && server.url).map((server) => server.name);
       if (skipped.length) ctx.log(`[${tag}] 它不支持 HTTP 类型的 MCP，这些这一轮没挂上：${skipped.join(", ")}`);
@@ -696,7 +785,8 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
       });
     }
     const stopReason = String(result?.stopReason ?? "");
-    if (stoppedReason || stopReason === "cancelled") {
+    if (timedOut) reportTimeout();
+    else if (stoppedReason || stopReason === "cancelled") {
       ctx.log(`${label} 已停止：${stoppedReason ?? "已取消"}`);
     } else {
       if (stopReason && stopReason !== "end_turn") ctx.log(`[${tag}] 这一轮结束原因：${stopReason}`);
@@ -718,7 +808,8 @@ export async function dispatchViaAcp(opts: AcpDispatchOptions): Promise<AcpOutco
   } catch (err) {
     finished = true;
     flushText();
-    if (stoppedReason) {
+    if (timedOut) reportTimeout();
+    else if (stoppedReason) {
       ctx.log(`${label} 已停止：${stoppedReason}`);
     } else {
       const message = (err as Error).message;

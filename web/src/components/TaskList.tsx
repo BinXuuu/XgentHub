@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { copyText } from "../utils/clipboard";
-import type { Task, TaskStatus, Workspace } from "../api/types";
+import type { Task, Workspace } from "../api/types";
 import { StatusBadge } from "./StatusBadge";
 import { useRowMenu } from "./useRowMenu";
 import { confirmDialog } from "../utils/dialog";
 import { useMessageSearch } from "../hooks/useMessageSearch";
 import { requestMessageFocus } from "../utils/messageFocus";
+import { agentKindLabel } from "../utils/agentLabels";
 import { SearchSnippet } from "./SearchSnippet";
 
 type Filter = "all" | "running" | "needs_approval" | "review" | "done" | "failed";
@@ -20,9 +21,11 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "failed", label: "失败" },
 ];
 
-function matchesFilter(status: TaskStatus, filter: Filter): boolean {
+function matchesFilter({ status, notStarted, autoRetry }: Task, filter: Filter): boolean {
   if (filter === "all") return true;
-  if (filter === "failed") return status === "failed" || status === "stopped";
+  // 等着自动重试的还没完，算在「运行中」
+  if (autoRetry) return filter === "running";
+  if (filter === "failed") return status === "failed" || (status === "stopped" && !notStarted);
   return status === filter;
 }
 
@@ -34,26 +37,6 @@ const DATE_SECTION_LABELS: Record<DateSection, string> = {
   yesterday: "昨天",
   earlier: "更早",
   archived: "已归档",
-};
-
-const AGENT_LABELS: Partial<Record<Task["agentKind"], string>> = {
-  "claude-code": "Claude Code",
-  codebuddy: "WorkBuddy",
-  "deepseek-harness": "DeepSeek",
-  codex: "Codex",
-  antigravity: "Antigravity",
-  openclaw: "OpenClaw",
-  "ark-cli": "Ark CLI",
-  hermes: "Hermes",
-  ollama: "Ollama",
-  strata: "Strata",
-  tokenezgo: "Tokenezgo",
-  "doubao-cli": "豆包 CLI",
-  doubao: "Doubao",
-  mock: "Mock",
-  "custom-api": "Custom API",
-  "custom-cli": "Custom CLI",
-  "custom-acp": "ACP Agent",
 };
 
 function isSameDay(a: Date, b: Date): boolean {
@@ -93,10 +76,6 @@ function formatTaskTime(iso: string): string {
   if (section === "today") return formatClock(date);
   if (section === "yesterday") return `昨天 ${formatClock(date)}`;
   return `${date.getMonth() + 1}月${date.getDate()}日`;
-}
-
-function formatAgent(kind: Task["agentKind"]): string {
-  return AGENT_LABELS[kind] ?? kind;
 }
 
 interface Props {
@@ -157,11 +136,12 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
     failed: 0,
   };
   for (const t of activeTasks) {
-    if (t.status === "failed" || t.status === "stopped") counts.failed++;
+    if (t.autoRetry) counts.running++;
+    else if (matchesFilter(t, "failed")) counts.failed++;
     else if (t.status in counts) (counts as any)[t.status]++;
   }
 
-  const filtered = baseFiltered.filter((t) => matchesFilter(t.status, filter) && (!t.archivedAt || showArchived || Boolean(normalizedKeyword)));
+  const filtered = baseFiltered.filter((t) => matchesFilter(t, filter) && (!t.archivedAt || showArchived || Boolean(normalizedKeyword)));
   const sections = (Object.keys(DATE_SECTION_LABELS) as DateSection[])
     .map((section) => ({
       section,
@@ -263,7 +243,7 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
       return;
     }
     const worktreeNote = task.worktreeBranch ? `单独分支目录会删掉，分支 ${task.worktreeBranch} 保留；目录里还有没提交的改动时，目录也会留着。` : "";
-    if (!(await confirmDialog(`只删除 AgentHub 里的记录，不会撤销工作区文件改动。${worktreeNote}`, { title: `删除任务「${task.title}」？`, danger: true }))) return;
+    if (!(await confirmDialog(`只删除 Xgent 里的记录，不会撤销工作区文件改动。${worktreeNote}`, { title: `删除任务「${task.title}」？`, danger: true }))) return;
     busyTaskRef.current = task.id;
     setBusyTaskId(task.id);
     setRowMessage(null);
@@ -389,7 +369,7 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
                   )}
                   {rowMessage?.id === t.id && <span className="task-row-inline-message">{rowMessage.text}</span>}
                   <span className="sub">
-                    <span>{formatAgent(t.agentKind)}</span>
+                    <span>{agentKindLabel(t.agentKind)}</span>
                     <span aria-hidden="true">·</span>
                     <span className="workspace-tag" title={t.workspaceId}>
                       {workspaceName(t.workspaceId)}
@@ -398,7 +378,7 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
                 </div>
                 <div className="task-row-aside">
                   <span className="task-row-time">{formatTaskTime(t.updatedAt)}</span>
-                  <StatusBadge status={t.status} />
+                  <StatusBadge status={t.status} notStarted={t.notStarted} autoRetry={t.autoRetry} />
                 </div>
                 <div className="task-row-actions" onClick={(event) => event.stopPropagation()}>
                   <button

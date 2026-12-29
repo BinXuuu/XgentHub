@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { cliAvailable, killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
+import { cliAvailable, killOnAbort, killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
 import { spawnOnHiddenDesktop } from "./hiddenDesktop.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { askWorkDir } from "./askWorkDir.ts";
@@ -90,7 +90,7 @@ function spawnAgy(args: string[], cwd: string): ChildProcess {
   return (exe && spawnOnHiddenDesktop(exe, args, { cwd })) || spawnCli(config.antigravity.bin, args, { cwd });
 }
 
-function runAgy(args: string[], cwd: string, timeoutMs: number, onStdout?: (chunk: string) => void): Promise<CliResult> {
+function runAgy(args: string[], cwd: string, timeoutMs: number, onStdout?: (chunk: string) => void, signal?: AbortSignal): Promise<CliResult> {
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
@@ -101,6 +101,7 @@ function runAgy(args: string[], cwd: string, timeoutMs: number, onStdout?: (chun
     }
     // 不关 stdin 的话，经 npm 的 .ps1 启动脚本跑的 CLI 会一直等输入，直到超时（实测 arkcli auth status 1.8 秒 → 卡满 20 秒）。
     child.stdin?.end();
+    killOnAbort(signal, child);
 
     let stdout = "";
     let stderr = "";
@@ -767,6 +768,7 @@ export class AntigravityAdapter implements AgentAdapter {
     if (!executableExists(config.antigravity.bin)) throw new Error(`找不到 Antigravity CLI：${config.antigravity.bin}`);
     if (options?.mcpServers?.length) {
       await ensureAgyMcpServersRegistered(options.mcpServers, (message) => console.warn(`[antigravity ask mcp] ${message}`));
+      options.signal?.throwIfAborted();
     }
     const args = ["--output-format", "stream-json", "--print-timeout", `${ASK_TIMEOUT_SEC}s`];
     const model = options?.model || config.antigravity.defaultModel;
@@ -790,7 +792,7 @@ export class AntigravityAdapter implements AgentAdapter {
           // 忽略非 JSON 行
         }
       }
-    }));
+    }), options?.signal);
     if (result.error) throw new Error(`启动 Antigravity 失败：${result.error.message}`);
     let reply: string | null = null;
     let failure: string | null = null;

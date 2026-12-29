@@ -130,6 +130,18 @@ export interface PreviewLink {
   kind: PreviewKind;
   size: number;
   modifiedAt: string;
+  /** 文件不在任务现在的文件夹里时（换过工作区）才有：完整路径 */
+  fullPath?: string;
+}
+
+/** 一个任务的文件可能在哪。换过工作区的任务，之前做的文件还留在原来的文件夹里。 */
+export interface PreviewFolders {
+  /** 任务现在干活的文件夹 */
+  current: string;
+  /** 以前待过的，最近的在前 */
+  earlier: string[];
+  /** 这个文件最后一次改动时，任务在哪个文件夹；没有记录就是 undefined */
+  madeIn: (file: string) => string | undefined;
 }
 
 function pruneGrants(now = Date.now()): void {
@@ -167,11 +179,24 @@ function linkFor(root: string, token: string, file: string): PreviewLink {
   };
 }
 
-/** 登录后调用：检查文件、发一个临时地址。 */
-export function createPreviewLink(workspacePath: string, requested: string): PreviewLink {
-  const root = realRoot(workspacePath);
-  const file = resolvePreviewFile(root, requested);
-  return linkFor(root, grantTokenFor(root), file);
+const asFolders = (folders: string | PreviewFolders): PreviewFolders =>
+  typeof folders === "string" ? { current: folders, earlier: [], madeIn: () => undefined } : folders;
+
+/** 登录后调用：检查文件、发一个临时地址。不同工作区里可能有同名文件，所以先去做它的那个文件夹找，再找现在的（整个文件夹搬过去了）。 */
+export function createPreviewLink(folders: string | PreviewFolders, requested: string): PreviewLink {
+  const { current, earlier, madeIn } = asFolders(folders);
+  let reason: unknown;
+  for (const folder of new Set([madeIn(requested) ?? current, current, ...earlier])) {
+    try {
+      const root = realRoot(folder);
+      const file = resolvePreviewFile(root, requested);
+      const link = linkFor(root, grantTokenFor(root), file);
+      return folder === current ? link : { ...link, fullPath: file };
+    } catch (err) {
+      reason ??= err;
+    }
+  }
+  throw reason;
 }
 
 /** 一次最多要这么多个文件的地址，再多由网页分几次要。 */
@@ -185,13 +210,14 @@ export interface PreviewLinkBatch {
 }
 
 /** 图片墙用：一次要一批文件的临时地址。每个文件的检查和单个预览完全一样。 */
-export function createPreviewLinks(workspacePath: string, requested: string[]): PreviewLinkBatch {
-  const root = realRoot(workspacePath);
-  const token = grantTokenFor(root);
+export function createPreviewLinks(folders: string | PreviewFolders, requested: string[]): PreviewLinkBatch {
+  const { current, earlier } = asFolders(folders);
+  // 文件夹一个都不在了：说清楚是哪个，别说成图片没了
+  if (![current, ...earlier].some((folder) => fs.existsSync(folder))) realRoot(current);
   const batch: PreviewLinkBatch = { links: [], missing: [] };
   for (const item of new Set(requested)) {
     try {
-      batch.links.push({ ...linkFor(root, token, resolvePreviewFile(root, item)), requested: item });
+      batch.links.push({ ...createPreviewLink(folders, item), requested: item });
     } catch (err) {
       batch.missing.push({ path: item, reason: (err as Error).message });
     }

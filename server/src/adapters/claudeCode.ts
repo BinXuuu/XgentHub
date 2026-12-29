@@ -3,11 +3,12 @@ import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { cliAvailable, killProcessTree, spawnCli } from "./winSpawn.ts";
+import { cliAvailable, killOnAbort, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { askWorkDir } from "./askWorkDir.ts";
 import { workspaceRelative } from "./workspacePath.ts";
 import { cleanupTempMcpConfigFile, writeTempMcpConfigFile } from "./mcpConfigFile.ts";
+import { restoreMcpNames, safeMcpName } from "./mcpNames.ts";
 import { ASK_TIMEOUT_MS } from "./askErrors.ts";
 import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
@@ -288,7 +289,7 @@ function createLineHandler(ctx: TaskRuntimeContext, cli: StreamJsonCli, state: {
               say(block.text);
               sawAssistantText = true;
             } else if (block?.type === "tool_use") {
-              ctx.terminal(`$ [tool_use] ${block.name} ${JSON.stringify(block.input ?? {})}\n`);
+              ctx.terminal(`$ [tool_use] ${restoreMcpNames(String(block.name), ctx.mcpServers)} ${JSON.stringify(block.input ?? {})}\n`);
             }
           }
         } else if (typeof content === "string") {
@@ -342,20 +343,32 @@ function runUsageCommand(env: NodeJS.ProcessEnv | undefined): Promise<string | n
   });
 }
 
+// 聊天、拆分规划这类一次性问答只让看和查：不给跑命令、改文件的工具，用户自己设置里的放行规则也不能让它们回来。
+// ToolSearch 用来加载 MCP 工具；CodeBuddy 加载后还要靠 DeferExecuteTool 去调（Claude Code 没有这个工具，写了也不影响）。
+const ASK_BUILTIN_TOOLS = "Read,Glob,Grep,WebSearch,WebFetch,ToolSearch,DeferExecuteTool";
+
+/** 这类问答没人能点审批，所以要用到的提前放行，其余一律拒绝（dontAsk）。图片在工作目录外面，要单独让它能读。 */
+export function askPermissionArgs(mcpServers: McpServerSpec[] | undefined, images: string[] = []): string[] {
+  const args: string[] = [];
+  const imageDirs = [...new Set(images.map((image) => path.dirname(image)))];
+  if (imageDirs.length) args.push("--add-dir", ...imageDirs);
+  args.push("--tools", ASK_BUILTIN_TOOLS, "--permission-mode", "dontAsk");
+  if (mcpServers?.length) {
+    // 一项一个参数：CodeBuddy 不会把逗号连起来的名单拆开
+    args.push("--allowedTools", ...mcpServers.map((server) => `mcp__${safeMcpName(server.name)}`), "DeferExecuteTool", "WebSearch", "WebFetch");
+  }
+  return args;
+}
+
 // 一次性问答用：同样走 claude -p "<prompt>" --output-format json，不计入真实对话 session，不绑定 Task。
 // 失败（启动不了、超时、退出码非 0、返回报错）直接抛出带原因的错误，聊天据此显示"失败"而不是"没有返回内容"。
 export function runAskCommand(
   prompt: string,
-  model: string | null | undefined,
-  mcpServers: McpServerSpec[] | undefined,
   cli: StreamJsonCli,
-  onDelta?: AskOptions["onDelta"]
+  { model, mcpServers, onDelta, images, signal }: AskOptions = {}
 ): Promise<string | null> {
   return new Promise((resolve, reject) => {
     let child;
-    // ask() 没有 Task 那套审批队列，MCP 工具调用要能真的跑起来就只能跳过权限确认——
-    // 跟 Task 的 permissionMode=full 是同一个风险等级，这里只在真的带了 MCP 时才加，
-    // 没有 MCP 的普通一次性问答维持原来的行为不变。
     let mcpConfigPath: string | null = null;
     try {
       // 走 .cmd 启动时，cmd.exe 在第一个换行处就把整行命令截断了（后面的参数也一起丢）；多行的问题改从 stdin 送。
@@ -364,11 +377,13 @@ export function runAskCommand(
       const args = ["-p", ...(promptViaStdin ? [] : [prompt]), "--output-format", ...(stream ? ["stream-json", "--verbose", "--include-partial-messages"] : ["json"])];
       if (model) args.push("--model", model);
       if (mcpServers?.length) {
-        mcpConfigPath = writeTempMcpConfigFile(`ask-${Date.now()}`, mcpServers);
-        args.push("--mcp-config", mcpConfigPath, "--dangerously-skip-permissions");
+        mcpConfigPath = writeTempMcpConfigFile(`ask-${Date.now()}`, mcpServers, safeMcpName);
+        args.push("--mcp-config", mcpConfigPath);
       }
+      args.push(...askPermissionArgs(mcpServers, images));
       child = spawnCli(cli.bin, args, { cwd: askWorkDir(), env: cli.env, preferCmdShim: cli.preferCmdShim });
       child.stdin?.end(promptViaStdin ? prompt : undefined);
+      killOnAbort(signal, child);
     } catch (err) {
       cleanupTempMcpConfigFile(mcpConfigPath);
       reject(new Error(`启动 ${cli.label} 失败：${(err as Error).message}`));
@@ -414,7 +429,7 @@ export function runAskCommand(
     // 带 MCP 工具调用的一次性问答比纯文本慢得多（工具本身的启动/调用耗时），给够余量。
     const timeoutMs = ASK_TIMEOUT_MS;
     const timeout = setTimeout(() => {
-      child.kill();
+      killProcessTree(child);
       finish(() => reject(new Error(`${cli.label} ${timeoutMs / 1000} 秒内没有回复，已超时`)));
     }, timeoutMs);
     child.on("close", (code) => {
@@ -479,7 +494,12 @@ export function describeToolPermission(request: CanUseToolRequest, cliLabel = "C
     command = `${label} ${workspacePath ? workspaceRelative(workspacePath, file) : file}`.trim();
   }
   else if (tool === "WebFetch") command = `WebFetch ${str(input.url)}`.trim();
-  else command = `${label} ${JSON.stringify(input).slice(0, 300)}`;
+  else {
+    // Claude Code 给 MCP 工具的显示名不带是哪个 MCP，从工具全名里取出来放前面
+    const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
+    const name = mcp ? `${mcp[1].replace(/^agenthub-/, "")} · ${request.display_name || mcp[2]}` : label;
+    command = `${name} ${JSON.stringify(input).slice(0, 300)}`;
+  }
   const risk = scanRisk(command);
   const detail = [
     request.description && request.description !== command ? request.description : null,
@@ -558,7 +578,7 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
   }
   let mcpConfigPath: string | null = null;
   if (ctx.mcpServers.length) {
-    mcpConfigPath = writeTempMcpConfigFile(runtimeKeyOf(ctx), ctx.mcpServers);
+    mcpConfigPath = writeTempMcpConfigFile(runtimeKeyOf(ctx), ctx.mcpServers, safeMcpName);
     args.push("--mcp-config", mcpConfigPath);
     ctx.log(`已挂载 MCP: ${ctx.mcpServers.map((s) => s.name).join(", ")}`);
   }
@@ -582,7 +602,9 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
     };
 
     const answerPermission = async (requestId: string, request: CanUseToolRequest) => {
-      const { command, reason, riskLevel } = describeToolPermission(request, cli.label, ctx.workspacePath);
+      const named = (value: string | undefined) => (value === undefined ? value : restoreMcpNames(value, ctx.mcpServers));
+      const shown = { ...request, tool_name: named(request.tool_name), display_name: named(request.display_name) };
+      const { command, reason, riskLevel } = describeToolPermission(shown, cli.label, ctx.workspacePath);
       ctx.log(`${reason}，等待审批：${command}`);
       waitingApprovals += 1;
       let decision: Awaited<ReturnType<TaskRuntimeContext["requestApproval"]>>;
@@ -691,7 +713,7 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
       } else if (code !== 0) {
         ctx.log(`${cli.label} 进程退出码 ${code}`);
         if (!sawOutput) ctx.agentMessage(`${cli.label} 调用失败（exit code ${code}）：\n${stderr.trim()}`);
-        ctx.setStatus("failed");
+        ctx.setStatus("failed", stderr.trim() || undefined);
       } else {
         ctx.setStatus("review");
       }
@@ -814,7 +836,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const notLoggedIn = this.notLoggedInMessage();
     if (notLoggedIn) throw new Error(notLoggedIn);
-    return runAskCommand(prompt, options?.model, options?.mcpServers, claudeCli(this.env()), options?.onDelta);
+    return runAskCommand(prompt, claudeCli(this.env()), options);
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

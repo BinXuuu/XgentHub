@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { db } from "../db/index.ts";
 import { getMaintenanceSettings } from "./maintenanceSettings.ts";
+import { PENDING_AUTO_RETRY_SQL } from "./taskFailoverService.ts";
 
 // Agent 干活时不让电脑自动睡眠：有任务在跑（或等审批）就起一个小进程向系统申请「别睡」，没有了就关掉。
 // 放在服务端做，不管是应用版、本地桌面壳还是自己启动的服务都管用。
@@ -33,9 +34,9 @@ export function inhibitorCommand(platform: NodeJS.Platform = process.platform, p
   return null;
 }
 
-/** 正在干活的任务数：运行中、等审批。 */
+/** 正在干活的任务数：运行中、等审批、等着自动重试。 */
 export function busyTaskCount(): number {
-  return (db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status IN ('running', 'needs_approval')").get() as { c: number }).c;
+  return (db.prepare(`SELECT COUNT(*) AS c FROM tasks WHERE status IN ('running', 'needs_approval') OR id IN (SELECT task_id FROM subtasks WHERE ${PENDING_AUTO_RETRY_SQL})`).get() as { c: number }).c;
 }
 
 export class KeepAwake {

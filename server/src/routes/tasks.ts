@@ -411,7 +411,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
     }
   });
 
-  // 产出文件预览：先登录换一个临时地址（只能读这个任务工作区里的文件），页面再按地址加载。
+  // 产出文件预览：先登录换一个临时地址（只能读这个任务的工作区里的文件，换过工作区的包括以前的），页面再按地址加载。
   app.post<{ Params: { id: string }; Body: { path?: string } }>("/api/tasks/:id/preview-link", { preHandler: requireAuth }, async (req, reply) => {
     const task = taskManager.getTask(req.params.id);
     const workspace = task ? getWorkspace(task.workspaceId) : null;
@@ -420,7 +420,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
       return { error: "找不到这个任务的工作区" };
     }
     try {
-      return createPreviewLink(taskManager.getTaskWorkDir(task.id), String(req.body?.path ?? ""));
+      return createPreviewLink(taskManager.getTaskFolders(task.id), String(req.body?.path ?? ""));
     } catch (err) {
       reply.code(400);
       return { error: (err as Error).message };
@@ -441,7 +441,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
       return { error: `paths 要是文件路径的列表，一次最多 ${PREVIEW_BATCH_LIMIT} 个` };
     }
     try {
-      return createPreviewLinks(taskManager.getTaskWorkDir(task.id), paths as string[]);
+      return createPreviewLinks(taskManager.getTaskFolders(task.id), paths as string[]);
     } catch (err) {
       reply.code(400);
       return { error: (err as Error).message };

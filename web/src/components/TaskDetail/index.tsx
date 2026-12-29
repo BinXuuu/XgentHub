@@ -1,4 +1,4 @@
-import { RotateCcw, UserRound } from "lucide-react";
+import { CircleCheck, RotateCcw, UserRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CoordinatorAgentPanel, CoordinatorModelPanel, coordinatorSummary, Dropdown, TaskPoolChips } from "../AgentPool";
 import { DEFAULT_FAILOVER_POLICY } from "../FailoverPolicyEditor";
@@ -23,6 +23,7 @@ import type {
 import { api, ApiError } from "../../api/client";
 import { useSSE } from "../../hooks/useSSE";
 import { applyReplyDraft, type ReplyDraft } from "../../utils/replyDraft";
+import { agentNameOf, type AgentNames } from "../../utils/agentLabels";
 import { StatusBadge } from "../StatusBadge";
 import { ChatTab } from "./ChatTab";
 import { EventsTab } from "./EventsTab";
@@ -52,6 +53,7 @@ type LiveRefreshScope = "light" | "deep";
 interface Props {
   taskId: string;
   agents: AgentDescriptor[];
+  agentNames: AgentNames;
   workspaces: Workspace[];
   onBack: () => void;
   onTaskChanged: () => void;
@@ -62,7 +64,7 @@ interface Props {
 /** 图片地址还没取到时用 */
 const NO_LINKS: ReadonlyMap<string, PreviewLink> = new Map();
 
-export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, onDeleted, onOpenWorkspace }: Props) {
+export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onTaskChanged, onDeleted, onOpenWorkspace }: Props) {
   const [task, setTask] = useState<Task | null>(null);
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [events, setEvents] = useState<TaskEvent[]>([]);
@@ -87,7 +89,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   // 图片墙和看大图共用：有哪些图、地址、选了哪几张。放在这里，切标签、看大图时选中的不会丢。
   const images = useMemo(() => collectImages(files), [files]);
   const imageGroups = useMemo(() => groupImagesByRequest(images, messages), [images, messages]);
-  const wall = useImageLinks(taskId, images, tab === "files" || Boolean(previewPath && isImagePath(previewPath)));
+  const wall = useImageLinks(taskId, task?.workspaceId, images, tab === "files" || Boolean(previewPath && isImagePath(previewPath)));
   const wallPaths = useMemo(() => imageGroups.flatMap((group) => group.images.map((image) => image.path)).filter((path) => wall.links?.has(path)), [imageGroups, wall.links]);
   const [filesView, setFilesView] = useState<FilesView>("images");
   const [backdrop, setBackdrop] = useImageBackdrop();
@@ -96,11 +98,12 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   const picked = useMemo(() => picks.filter((path) => wall.links?.has(path)), [picks, wall.links]);
   const togglePicked = useCallback((path: string) => setPicks((current) => togglePick(current, path)), []);
   const bringIntoComposer = useCallback((paths: string[]) => {
-    appendToDraft(taskId, formatImagePicks(paths));
+    // 图还在换工作区之前的文件夹里时写完整路径，不然 Agent 在现在的工作区里找不到
+    appendToDraft(taskId, formatImagePicks(paths.map((path) => wall.links?.get(path)?.fullPath ?? path)));
     setPicks([]);
     setPreviewPath(null);
     setTab("chat");
-  }, [taskId]);
+  }, [taskId, wall.links]);
   const [stopping, setStopping] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [handoffing, setHandoffing] = useState(false);
@@ -276,7 +279,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         setEvents((prev) => [...prev, event]);
         break;
       case "status":
-        setTask((prev) => (prev ? { ...prev, status: event.payload.status } : prev));
+        setTask((prev) => (prev ? { ...prev, status: event.payload.status, notStarted: false } : prev));
         refreshLiveState("deep");
         break;
       case "file":
@@ -359,9 +362,11 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
   const pendingApprovalList = approvals.filter((a) => a.status === "pending").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const pendingApprovals = pendingApprovalList.length;
   const isBusy = task.status === "running" || task.status === "needs_approval";
-  const canRetry = task.status === "failed" || task.status === "stopped" || task.status === "review";
-  const canHandoff = !isBusy;
+  const canRetry = task.status === "failed" || (task.status === "stopped" && !task.notStarted) || task.status === "review";
+  const canHandoff = !isBusy && !task.notStarted;
   const canReview = task.status === "review";
+  const autoRetry = task.status === "failed" ? task.autoRetry : null;
+  const failureReason = task.status === "failed" ? flow?.runs.findLast((run) => run.status === "failed")?.error : null;
   const supportsUsageTab = task.agentId === "tokenezgo" || task.agentKind === "tokenezgo";
   const workspace = workspaces.find((w) => w.id === task.workspaceId) ?? null;
   const workspaceCandidates = workspaces.filter((w) => w.allowedAgentKinds.length === 0 || w.allowedAgentKinds.includes(task.agentKind));
@@ -401,9 +406,10 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
     setTask(updated);
     onTaskChanged();
   }
+  const agentName = agentNameOf(agentNames, task);
   const agentChipName = agentDescriptor?.role
     ? `${agentDescriptor.role.icon ? `${agentDescriptor.role.icon} ` : ""}${agentDescriptor.name}（${agentDescriptor.role.baseAgentName}）`
-    : agentDescriptor?.name ?? task.agentKind;
+    : agentName;
   const supportsMcp = Boolean(agentDescriptor?.supportsMcp);
   const handoffTarget = agents.find((agent) => agent.id === agentHandoffAgentId) ?? null;
 
@@ -628,7 +634,8 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
       void refreshFlow();
       void refreshMemories();
       void refreshReviewDecisions();
-      setTab("review");
+      // 在对话页点的就留在对话页，上面的状态会变成「已完成」
+      if (tab !== "chat") setTab("review");
     } catch (err) {
       void errorDialog(err);
     } finally {
@@ -809,7 +816,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
           )}
         </div>
         <div className="meta-row">
-          <StatusBadge status={task.status} />
+          <StatusBadge status={task.status} notStarted={task.notStarted} autoRetry={task.autoRetry} />
           {/* 点一下在下面展开下拉，不弹新窗口 */}
           {handoffCandidates.length > 0 ? (
             <Dropdown
@@ -1066,7 +1073,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         <section className="approval-popup" role="alert">
           <div className="approval-popup-head">
             <strong>
-              {agentDescriptor?.name ?? task.agentKind} {pendingApprovalList[0].questions?.length ? "在问你问题" : "在等你批准"}
+              {agentName} {pendingApprovalList[0].questions?.length ? "在问你问题" : "在等你批准"}
               {pendingApprovalList.length > 1 ? `（还有 ${pendingApprovalList.length - 1} 条排队）` : ""}
             </strong>
             <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("approvals")}>
@@ -1081,7 +1088,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
         {tab === "chat" && (
           <ChatTab
             taskId={taskId}
-            agent={{ name: agentDescriptor?.name ?? task.agentId, kind: agentDescriptor?.kind ?? task.agentKind }}
+            agent={{ name: agentName, kind: agentDescriptor?.kind ?? task.agentKind }}
             messages={messages}
             queue={queue}
             status={task.status}
@@ -1089,9 +1096,20 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
             onPause={stop}
             pausing={stopping}
             responseActions={(canRetry || canHandoff) ? <>
+              {autoRetry
+                ? <p className="chat-failure-note" role="status">
+                    没做完：{autoRetry.reason}。{new Date(autoRetry.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 左右自动重试（第 {autoRetry.attempt}/{autoRetry.max} 次）
+                  </p>
+                : failureReason && <p className="chat-failure-note failed" role="status">没做完：{failureReason}</p>}
               <div className="chat-response-actions" role="group" aria-label="任务回复操作">
+                {canReview && <button className="chat-response-action approve" type="button" onClick={() => openTaskAction("approve")} disabled={actionSubmitting} title="结果没问题，把任务标成已完成">
+                  <CircleCheck size={15} aria-hidden="true" />{approvingReview ? "提交中…" : "验收通过"}
+                </button>}
                 {canRetry && <button className="chat-response-action" type="button" onClick={() => void retry()} disabled={actionSubmitting} title="马上按上面的对话重试，不用填说明">
-                  <RotateCcw size={15} aria-hidden="true" />{retrying ? "重试中…" : "重试"}
+                  <RotateCcw size={15} aria-hidden="true" />{retrying ? "重试中…" : autoRetry ? "马上重试" : "重试"}
+                </button>}
+                {autoRetry && <button className="chat-response-action" type="button" onClick={() => void stop()} disabled={stopping || actionSubmitting} title="不再自动重试，这个任务算失败">
+                  <X size={15} aria-hidden="true" />{stopping ? "取消中…" : "取消自动重试"}
                 </button>}
                 {task.status === "failed" && <button className="chat-response-action" type="button" onClick={() => setTab("flow")}>
                   <RotateCcw size={15} aria-hidden="true" />改用其他 Agent / 模型
@@ -1100,7 +1118,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
                   <UserRound size={15} aria-hidden="true" />{handoffing ? "处理中…" : "转人工"}
                 </button>}
               </div>
-              {activeTaskAction === "human" && taskActionPanel}
+              {(activeTaskAction === "human" || (activeTaskAction === "approve" && canReview)) && taskActionPanel}
             </> : null}
             planMode={task.planMode}
             planModeSince={task.planModeSince}
@@ -1127,13 +1145,13 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
             resources={resources}
             error={resourcesError}
             supportsMcp={supportsMcp}
-            agentName={agentDescriptor?.name ?? task.agentKind}
+            agentName={agentName}
             onOpenWorkspace={onOpenWorkspace}
           />
         )}
         {tab === "flow" && (
           <Suspense fallback={<div className="workspace-loading">正在加载流程图…</div>}>
-            <FlowTab snapshot={flow} agents={agents} actions={(canReview || canDispatchNextSubtask) ? <>
+            <FlowTab snapshot={flow} agents={agents} agentNames={agentNames} actions={(canReview || canDispatchNextSubtask) ? <>
               {canReview && <button className="btn btn-primary btn-sm" onClick={() => openTaskAction("approve")} disabled={approvingReview}>
                 验收通过
               </button>}
@@ -1167,7 +1185,7 @@ export function TaskDetail({ taskId, agents, workspaces, onBack, onTaskChanged, 
           />
         )}
         {tab === "diff" && <DiffTab taskId={taskId} files={files} status={task.status} onSend={sendDiffComments} />}
-        {tab === "approvals" && <ApprovalsTab approvals={approvals} />}
+        {tab === "approvals" && <ApprovalsTab approvals={approvals} agentNames={agentNames} workspaces={workspaces} />}
         {tab === "usage" && <UsageTab taskId={taskId} />}
       </div>
       {previewPath && (

@@ -17,7 +17,7 @@ export function McpTab({ scope, agentName, supportsMcp, selectedIds, onSave }: S
     <SelectTab
       title={`这个${scope}能用的 MCP server`}
       hint="勾选后下一轮对话生效，不影响正在跑的这次。"
-      emptyText="还没有注册任何 MCP server，去左侧「MCP」页添加。"
+      emptyText="还没有注册任何 MCP server，去「资源」的「MCP」页添加。"
       unsupportedText={supportsMcp ? null : `当前 Agent（${agentName}）还不支持 MCP。`}
       loadOptions={async () =>
         (await api.listMcpServers())
@@ -34,8 +34,8 @@ export function ToolsTab({ scope, selectedIds, onSave }: SelectionProps) {
   return (
     <SelectTab
       title={`这个${scope}能用的工具`}
-      hint="勾选的工具（名称、命令和说明）会在每一轮带给 Agent，下一轮生效。增删工具在左侧「工具」页。"
-      emptyText="工具库还是空的，去左侧「工具」页添加。"
+      hint="勾选的工具每一轮都会把名称和命令告诉 Agent，和当次消息有关的再带上说明，下一轮生效。增删工具在「资源」的「工具」页。"
+      emptyText="工具库还是空的，去「资源」的「工具」页添加。"
       loadOptions={async () =>
         (await api.listResourceLibraryItems("tool")).map((tool) => ({
           id: tool.id,
@@ -86,8 +86,8 @@ export function ChatKnowledgeTab({ selectedIds, onSave }: Omit<SelectionProps, "
   return (
     <SelectTab
       title="这个聊天要参考的知识库"
-      hint="聊天不属于工作区，在这里按知识组挑具体条目；勾选的条目会在每一轮带给 Agent。增删条目在左侧「知识库」页。"
-      emptyText="还没有任何知识库条目，去左侧「知识库」页添加。"
+      hint="聊天不属于工作区，在这里按知识组挑具体条目；勾选的条目会在每一轮带给 Agent。增删条目在「资源」的「知识库」页。"
+      emptyText="还没有任何知识库条目，去「资源」的「知识库」页添加。"
       loadOptions={async () => {
         const [groups, entries] = await Promise.all([api.listKnowledgeGroups(), api.listKnowledge({ limit: 300 })]);
         const groupName = new Map(groups.map((group) => [group.id, group.name]));
@@ -109,8 +109,8 @@ export function KnowledgeGroupsTab({ selectedIds, onSave }: Omit<SelectionProps,
   return (
     <SelectTab
       title="这个工作区使用的知识组"
-      hint="小组（总共不超过 3000 字）每一轮整组带给 Agent；大组按消息挑最相关的 5 条。增删组和条目在左侧「知识库」页。"
-      emptyText="还没有知识组，去左侧「知识库」页新建。"
+      hint="小组（总共不超过 3000 字）每一轮整组带给 Agent；大组按消息挑最相关的 5 条。增删组和条目在「资源」的「知识库」页。"
+      emptyText="还没有知识组，去「资源」的「知识库」页新建。"
       loadOptions={async () =>
         (await api.listKnowledgeGroups()).map((group) => ({
           id: group.id,

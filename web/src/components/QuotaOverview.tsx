@@ -6,6 +6,7 @@ import { isQuotaAccountEligible } from "../utils/quotaAccounts";
 import { orderAgents } from "../utils/agentOrder";
 import { useAgentOrder } from "../hooks/useAgentOrder";
 import { parseQuotaBalance } from "../utils/quotaBalance";
+import { takeTurns } from "../utils/takeTurns";
 
 // 工作台上「账号额度」这一行：每个能查用量的 Agent 账号一张卡片，每项额度画一个圆环，显示还剩多少。
 // 数据就是左边栏「剩余用量」那段文字（服务端拼好的「xxx：剩余 N%，… 重置」），这里只解析出百分比来画。
@@ -24,6 +25,17 @@ interface Parsed {
 
 const CACHE_MS = 2 * 60 * 1000;
 const cache = new Map<string, { text: string | null; at: number; authenticated?: boolean | null }>();
+
+/** 打开页面时 Agent 列表会先后到两次（第二次才有核对过的登录），还没问完的账号不再问一遍 */
+const asking = new Map<string, ReturnType<typeof api.getAgentUsage>>();
+/** 同时最多查两个：浏览器对一个网站只开 6 条连接，查用量有的要好几秒，全部一起发会把连接占满，点开任务也得等它们 */
+const inTurn = takeTurns(2);
+function askUsage(id: string, force: boolean) {
+  const key = `${id}:${force}`;
+  const answer = asking.get(key) ?? inTurn(() => api.getAgentUsage(id, force)).finally(() => asking.delete(key));
+  asking.set(key, answer);
+  return answer;
+}
 
 export function parseUsageGauges(text: string | null): Parsed {
   const gauges: Gauge[] = [];
@@ -126,7 +138,7 @@ export function QuotaOverview({ agents, colors }: { agents: AgentDescriptor[]; c
         return;
       }
       try {
-        const { text, authenticated } = await api.getAgentUsage(id, force);
+        const { text, authenticated } = await askUsage(id, force);
         cache.set(id, { text, at: Date.now(), authenticated });
         setAuthStates((current) => ({ ...current, [id]: authenticated }));
         setTexts((current) => ({ ...current, [id]: text }));

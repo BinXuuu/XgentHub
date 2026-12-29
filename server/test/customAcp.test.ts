@@ -461,6 +461,14 @@ test("stopping sends session/cancel and the task ends as stopped", async () => {
   await waitDone(task.id, "stopped");
 });
 
+test("running past the time limit ends as failed with the reason, not stuck on running", async () => {
+  const agent = makeAgent([]);
+  updateCustomAgent(agent.id, { CUSTOM_ACP_TIMEOUT: "3" });
+  const task = newTask(agent.id, "time-limit", "慢一点 跑很久");
+  await waitDone(task.id, "failed");
+  assert.match(listTaskRuns(task.id).at(-1)!.error!, /跑满了单次时限（3 秒）/);
+});
+
 test("one-off questions (chat) run in plan mode and come back as text", async () => {
   const agent = makeAgent(["FAKE_ACP_MODES=plan"]);
   const answer = await getAdapter(agent.id)!.ask!("你好", { model: null });
@@ -517,7 +525,7 @@ test("permission text understands the different ways agents describe a command o
   assert.equal(given.vague, false);
 });
 
-test("on Windows a non-npm .ps1 launcher (like Node's own npx.ps1) is run through its .cmd twin instead of PowerShell", { skip: process.platform !== "win32" }, () => {
+test("on Windows a .ps1 launcher that cannot be run directly goes through its .cmd twin instead of PowerShell", { skip: process.platform !== "win32" }, () => {
   const dir = path.join(env.root, "bin");
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "plainps.ps1"), "Write-Output hi\r\n");

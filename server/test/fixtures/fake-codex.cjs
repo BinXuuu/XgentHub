@@ -7,6 +7,9 @@ if (process.env.FAKE_CODEX_LOG) {
   fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ args, codexHome: process.env.CODEX_HOME ?? null }) + "\n");
 }
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
+// 名字里带 broken 的 MCP 装成起不来：标了 required 时和真 codex 0.162 一样，整个对话建不起来。
+const requiredFailure = (names) =>
+  `error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: ${names.map((n) => `${n}: program not found`).join("; ")}`;
 
 if (args[0] === "app-server") {
   // 按真实 `codex app-server`（0.162 实测）的 JSON-RPC 格式应答。FAKE_CODEX_NO_APP_SERVER=1 时装成老版本：没有这个命令。
@@ -95,7 +98,13 @@ if (args[0] === "app-server") {
       logRpc({ rpc: msg.method, params: msg.params, codexHome: process.env.CODEX_HOME ?? null });
       const reply = (result) => out({ jsonrpc: "2.0", id: msg.id, result });
       if (msg.method === "initialize") reply({ userAgent: "fake" });
-      else if (msg.method === "thread/start" || msg.method === "thread/resume") reply({ thread: { id: msg.params.threadId ?? "fake-thread" }, model: "gpt-fake" });
+      else if (msg.method === "thread/start" || msg.method === "thread/resume") {
+        const broken = Object.entries(msg.params.config ?? {})
+          .filter(([key, value]) => key.startsWith("mcp_servers.") && key.includes("broken") && value.required)
+          .map(([key]) => key.slice("mcp_servers.".length));
+        if (broken.length) out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: requiredFailure(broken) } });
+        else reply({ thread: { id: msg.params.threadId ?? "fake-thread" }, model: "gpt-fake" });
+      }
       else if (msg.method === "turn/start") {
         reply({ turn: { id: "fake-turn", status: "inProgress", items: [] } });
         const text = (msg.params.input ?? []).map((part) => part.text ?? "").join("\n");
@@ -120,6 +129,17 @@ if (args[0] === "app-server") {
   let input = "";
   process.stdin.on("data", (chunk) => (input += chunk.toString("utf8")));
   process.stdin.on("end", () => {
+    const broken = args.map((arg) => /^mcp_servers\.([^.]*broken[^.]*)\.required=true$/.exec(arg)?.[1]).filter(Boolean);
+    if (broken.length) {
+      process.stderr.write(`Error: thread/start: thread/start failed: ${requiredFailure(broken)} (code -32603)\n`, () => process.exit(1));
+      return;
+    }
+    // 像真 codex 一样：退出后还留着一个占住管道的后台进程（真的那个是启动时同步插件库的 git）。
+    if (process.env.FAKE_CODEX_LINGER) {
+      const lingering = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", detached: true });
+      fs.writeFileSync(process.env.FAKE_CODEX_LINGER, String(lingering.pid));
+      lingering.unref();
+    }
     out({ type: "thread.started", thread_id: "fake-thread" });
     out({ type: "turn.started" });
     out({ type: "item.completed", item: { type: "agent_message", text: `来自 ${process.env.CODEX_HOME ?? "默认目录"}` } });

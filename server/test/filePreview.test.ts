@@ -15,6 +15,7 @@ const Fastify = (await import("fastify")).default;
 const cookie = (await import("@fastify/cookie")).default;
 const { registerAuthRoutes } = await import("../src/routes/auth.ts");
 const { registerTaskRoutes } = await import("../src/routes/tasks.ts");
+const { taskManager } = await import("../src/services/taskManager.ts");
 
 const app = Fastify();
 await app.register(cookie);
@@ -219,4 +220,55 @@ test("the batch endpoint needs a login, a task and a sensible list, and its link
   const image = await app.inject({ method: "GET", url: `${body.links[0].url}?v=${Date.parse(body.links[0].modifiedAt)}` });
   assert.equal(image.statusCode, 200);
   assert.equal(image.headers["content-type"], "image/png");
+});
+
+test("a task that moved to another workspace still shows the files it made before, each from the folder it was made in", async () => {
+  resetPreviewGrantsForTest();
+  const folder = (name: string, files: Record<string, string>) => {
+    const dir = path.join(env.root, name);
+    fs.mkdirSync(dir);
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), text);
+    return { dir, id: createWorkspace({ name, path: dir, allowedAgentKinds: [] }).id };
+  };
+  const before = folder("以前的", { "old.svg": "以前的", "same.svg": "以前的", "again.svg": "以前的", "talked.svg": "以前的" });
+  const after = folder("现在的", { "same.svg": "别人的", "again.svg": "现在的", "carried.svg": "搬过来的" });
+  const stamp = new Date(Date.now() - 60_000).toISOString();
+  db.prepare(
+    `INSERT INTO tasks (id, agent_id, agent_kind, workspace_id, title, prompt, status, permission_mode, created_at, updated_at)
+     VALUES ('moved-task', 'mock', 'mock', ?, '画图标', 'prompt', 'review', 'full', ?, ?)`
+  ).run(before.id, stamp, stamp);
+  const changed = (file: string, at: string) =>
+    db.prepare("INSERT INTO file_changes (id, task_id, path, action, created_at) VALUES (?, 'moved-task', ?, 'created', ?)").run(`${file}-${at}`, file, at);
+  for (const file of ["old.svg", "same.svg", "again.svg", "carried.svg", "gone.svg"]) changed(file, stamp);
+  taskManager.changeTaskWorkspace("moved-task", after.id, true, "test");
+  changed("again.svg", new Date(Date.now() + 1000).toISOString());
+
+  const login = await app.inject({ method: "POST", url: "/api/login", payload: { token: "test-token" } });
+  const headers = { cookie: String(login.headers["set-cookie"]).split(";")[0] };
+  const ask = async () => {
+    const res = await app.inject({ method: "POST", url: "/api/tasks/moved-task/preview-links", payload: { paths: ["old.svg", "same.svg", "again.svg", "carried.svg", "gone.svg"] }, headers });
+    const seen: Record<string, unknown> = {};
+    for (const link of res.json().links) seen[link.requested] = [(await app.inject({ method: "GET", url: link.url })).body, link.fullPath];
+    return { seen, missing: res.json().missing };
+  };
+  const full = (file: string) => path.join(fs.realpathSync.native(before.dir), file);
+  const first = await ask();
+  assert.deepEqual(first.seen, {
+    "old.svg": ["以前的", full("old.svg")],
+    "same.svg": ["以前的", full("same.svg")], // 现在的工作区里有个同名的，但不是这个任务做的
+    "again.svg": ["现在的", undefined], // 换过来以后又改过
+    "carried.svg": ["搬过来的", undefined],
+  });
+  assert.deepEqual(first.missing, [{ path: "gone.svg", reason: "文件不存在，可能已经被删除或改名" }]);
+  // 单个预览也一样；对话里提到、没有改动记录的也找得到
+  for (const file of ["old.svg", "talked.svg"]) {
+    const res = await app.inject({ method: "POST", url: "/api/tasks/moved-task/preview-link", payload: { path: file }, headers });
+    assert.equal(res.json().fullPath, full(file));
+  }
+
+  // 以前的文件夹没了：现在工作区里的照样能看
+  fs.renameSync(before.dir, `${before.dir}-挪走了`);
+  const second = await ask();
+  assert.deepEqual(Object.keys(second.seen), ["same.svg", "again.svg", "carried.svg"]);
+  assert.match(second.missing[0].reason, /工作区文件夹找不到了：.*以前的/);
 });

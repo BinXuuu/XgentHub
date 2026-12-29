@@ -150,7 +150,8 @@ export const IMAGES_DROPPED_NOTICE = "> 这个模型看不了图片，这次只�
 export async function askWithImages(
   paths: string[] | undefined,
   label: string,
-  call: (images: ChatImage[]) => Promise<string | null>
+  call: (images: ChatImage[]) => Promise<string | null>,
+  signal?: AbortSignal
 ): Promise<string | null> {
   const images = paths?.length ? readChatImages(paths, (message) => console.warn(`[聊天图片] ${message}`), label) : [];
   if (!images.length) return call([]);
@@ -158,7 +159,7 @@ export async function askWithImages(
     return await call(images);
   } catch (err) {
     const message = (err as Error).message ?? "";
-    if (!looksLikeImageRejection(message) && !/HTTP (400|413|415|422)\b/.test(message)) throw err;
+    if (signal?.aborted || (!looksLikeImageRejection(message) && !/HTTP (400|413|415|422)\b/.test(message))) throw err;
     console.warn(`[聊天图片] ${label} 没收下图片（${message.slice(0, 200)}），只发文字再问一次`);
     const answer = await call([]);
     return answer == null ? null : `${IMAGES_DROPPED_NOTICE}${answer}`;

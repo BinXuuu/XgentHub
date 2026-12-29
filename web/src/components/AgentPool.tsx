@@ -325,7 +325,7 @@ export function FailoverModeFields({ policy, onChange, disabled = false }: { pol
   return (
     <div className="failover-mode-fields">
       <label>
-        <span>额度用完、限流、要登录时</span>
+        <span>额度用完、限流、要登录，或重试后还不行时</span>
         <select className="field" value={policy.mode} disabled={disabled} onChange={(event) => onChange({ ...policy, mode: event.target.value as "manual" | "auto" })}>
           <option value="auto">自动换名单里的下一个</option>
           <option value="manual">先问我</option>
@@ -479,7 +479,7 @@ export function CoordinatorAgentPanel({ policy, agents, currentAgentId, onSave }
       />
       <div className="failover-mode-fields">
         <MaxSwitchesField policy={draft} disabled={saving} label="连续最多换" onChange={(next) => void apply(next)} />
-        <p className="config-field-help">额度用完、限流、要重新登录时，按顺序换成勾上的 Agent 接着做（会带上之前的对话）；不勾就不自动换。模型在旁边的模型下拉里选（可多选）。和子 Agent 的名单互不影响。</p>
+        <p className="config-field-help">额度用完、限流、要重新登录，或者对方忙、断网重试后还不行时，按顺序换成勾上的 Agent 接着做（会带上之前的对话）；不勾就不自动换。模型在旁边的模型下拉里选（可多选）。和子 Agent 的名单互不影响。</p>
       </div>
       {status}
     </div>

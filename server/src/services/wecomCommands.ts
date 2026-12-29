@@ -41,7 +41,7 @@ function lastAgentReply(taskId: string): string {
 }
 
 function taskLine(task: Task): string {
-  return `#${taskNumber(task.id, false)} ${STATUS_LABEL[task.status] ?? task.status} · ${task.title}`;
+  return `#${taskNumber(task.id, false)} ${task.notStarted ? "未开始" : task.autoRetry ? "失败，稍后自动重试" : STATUS_LABEL[task.status] ?? task.status} · ${task.title}`;
 }
 
 function describeTask(task: Task): string {

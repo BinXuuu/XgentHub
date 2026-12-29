@@ -1,7 +1,7 @@
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
 import { createTaskRunForAgent, listSubtasks, rowToUsage, syncRunStatus } from "../services/coreModelService.ts";
-import { emitTaskStatusChanged, recordDomainEvent } from "../services/eventService.ts";
+import { emitTaskStatusChanged, flushTaskOutput, recordDomainEvent } from "../services/eventService.ts";
 import {
   canRetryRun,
   isRunTimedOut,
@@ -228,6 +228,8 @@ export function startRun(input: {
 }
 
 export function updateRunStatus(input: { taskId: string; runId?: string; status: CoreStatus; error?: string | null }): void {
+  // 先写掉这一轮攒着的输出，不然流程图里会排到「完成」后面
+  flushTaskOutput(input.taskId);
   const run = input.runId ? getRun(input.runId) : latestRun(input.taskId);
   syncRunStatus({ taskId: input.taskId, runId: run?.id, status: input.status, error: input.error });
   if (!run) return;

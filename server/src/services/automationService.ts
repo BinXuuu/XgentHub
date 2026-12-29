@@ -53,7 +53,7 @@ function publishChanged(automationId: string) {
 function rowToRun(row: any): AutomationRun {
   const task = row.task_id ? taskManager.getTask(row.task_id) : null;
   const taskStatus = task?.status ?? null;
-  const settled = row.status === "skipped" || row.status === "failed" || (taskStatus !== null && ATTENTION_STATUSES.includes(taskStatus));
+  const settled = row.status === "skipped" || row.status === "failed" || (taskStatus !== null && !task?.autoRetry && ATTENTION_STATUSES.includes(taskStatus));
   return {
     id: row.id,
     automationId: row.automation_id,

@@ -20,6 +20,7 @@ else fs.writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript
 process.env.CODEX_BIN = shim;
 process.env.FAKE_CODEX_LOG = logFile;
 
+const { config } = await import("../src/config.ts");
 const { db } = await import("../src/db/index.ts");
 const { createWorkspace } = await import("../src/services/workspaceService.ts");
 const { taskManager } = await import("../src/services/taskManager.ts");
@@ -112,6 +113,19 @@ test("stopping sends turn/interrupt and the task ends as stopped", async () => {
   await taskManager.stopTask(task.id, "test");
   await waitFor(() => (rpcCalls().some((c) => c.rpc === "turn/interrupt") ? true : null), { timeoutMs: 10_000, description: "turn/interrupt sent" });
   await waitDone(task.id, "stopped");
+});
+
+test("running past the time limit ends as failed with the reason, not stuck on running, and is not retried", async () => {
+  const before = config.codex.timeoutSec;
+  config.codex.timeoutSec = 3;
+  try {
+    const { task } = newTask("time-limit", "慢一点 跑很久");
+    await waitDone(task.id, "failed");
+    assert.match(listTaskRuns(task.id).at(-1)!.error!, /跑满了单次时限（3 秒）/);
+    assert.equal(taskManager.getTask(task.id)!.autoRetry, null);
+  } finally {
+    config.codex.timeoutSec = before;
+  }
 });
 
 test("排队消息：干活时能改文字；点马上发就用 turn/steer 插进正在跑的这一轮，不打断", async () => {

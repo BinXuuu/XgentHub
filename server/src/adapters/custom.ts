@@ -1,17 +1,17 @@
 import { deepSeekQuota } from "./providerQuota.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { killProcessTree, spawnCli } from "./winSpawn.ts";
+import { killOnAbort, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { ApiConversationStore, apiSystemPrompt, openAiCodec } from "./apiConversation.ts";
 import { cleanupTempMcpConfigFile, writeTempMcpConfigFile } from "./mcpConfigFile.ts";
 // customAcp.ts 也从这里拿 splitTemplateArgs / additionalWorkspaceDirs：互相引用，但都只在函数里用，加载顺序没关系
 import { CustomAcpAdapter } from "./customAcp.ts";
 import type { ChildProcess } from "node:child_process";
-import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AskOptions, AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { CustomAgentDefinition } from "../services/customAgentService.ts";
 import type { ModelOption } from "../types.ts";
-import { httpBodyAskError, ASK_TIMEOUT_SEC, cliAskError, httpAskError, networkAskError } from "./askErrors.ts";
+import { httpBodyAskError, ASK_TIMEOUT_SEC, askSignal, cliAskError, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import { askWithImages, countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
 import type { OpenAiChatMessage } from "./chatImages.ts";
 import { askOpenAiWithTools, openToolSet, runOpenAiTurn, streamOpenAiChat, toolsPrompt, usedToolsNote, type OpenAiLoopMessage, type OpenAiStreamOptions, type OpenAiToolDef } from "./toolLoop.ts";
@@ -192,7 +192,7 @@ function runCommand(
   cwd: string,
   timeoutSec: number,
   stdinText = "",
-  /** 只有真正绑定到一个 Task 的长时间调用（dispatch）才需要传——让调用方能注册可中止的 kill 回调。 */
+  /** 要能中途停下的调用（任务、聊天）才需要传。 */
   onSpawn?: (child: ChildProcess, kill: (reason: string) => void) => void
 ): Promise<{ code: number | null; stdout: string; stderr: string; stoppedReason: string | null }> {
   return new Promise((resolve, reject) => {
@@ -339,7 +339,7 @@ export class CustomApiAdapter implements AgentAdapter {
       ctx.setStatus("review");
     } catch (err) {
       if (controller.signal.aborted) return;
-      ctx.agentMessage(`自定义 API Agent 调用失败：${(err as Error).message}`);
+      ctx.agentMessage(`自定义 API Agent 调用失败：${streamAskError(this.name, err).message}`);
       ctx.setStatus("failed");
     } finally {
       toolSet.close();
@@ -389,11 +389,12 @@ export class CustomApiAdapter implements AgentAdapter {
             options.mcpServers ?? [],
             content,
             (messages, tools, host) =>
-              this.stream(host, model, messages, tools, AbortSignal.timeout(ASK_TIMEOUT_SEC * 1000), (status, body) => httpBodyAskError(this.agent.name, status, body)),
-            options.onDelta
+              this.stream(host, model, messages, tools, askSignal(options.signal), (status, body) => httpBodyAskError(this.agent.name, status, body)),
+            options.onDelta,
+            options.signal
           );
         } catch (err) {
-          throw (err as Error).message === "fetch failed" ? networkAskError(this.agent.name, err) : err;
+          throw streamAskError(this.agent.name, err);
         }
       }
       let res: Response;
@@ -402,6 +403,7 @@ export class CustomApiAdapter implements AgentAdapter {
           method: "POST",
           headers: { "content-type": "application/json", ...authHeaders(this.agent) },
           body: JSON.stringify({ model, messages: [{ role: "user", content }], stream: false }),
+          signal: askSignal(options?.signal),
         });
       } catch (err) {
         throw networkAskError(this.agent.name, err);
@@ -410,7 +412,7 @@ export class CustomApiAdapter implements AgentAdapter {
       const json = (await res.json()) as any;
       const text = json?.choices?.[0]?.message?.content;
       return typeof text === "string" && text.trim() ? text : null;
-    });
+    }, options?.signal);
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {
@@ -595,7 +597,7 @@ export class CustomCliAdapter implements AgentAdapter {
   }
 
   /** 一次性问答用：直接拿命令输出文本，不走工作区提示词注入。失败时抛出带原因的错误。 */
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const spec = this.agent.cli;
     if (!spec?.command || !spec.argsTemplate) throw new Error(`${this.agent.name} 还没有配置启动命令和参数模板`);
     const mcpConfigPath =
@@ -622,7 +624,9 @@ export class CustomCliAdapter implements AgentAdapter {
         args.push(...splitTemplateArgs(spec.mcpArgTemplate, templateValues));
       }
       const stdinText = spec.stdinTemplate?.trim() ? renderTemplate(spec.stdinTemplate, templateValues) : "";
-      const { code, stdout, stderr } = await runCommand(spec.command, args, process.cwd(), Math.min(spec.timeoutSec || 900, ASK_TIMEOUT_SEC), stdinText);
+      const { code, stdout, stderr } = await runCommand(spec.command, args, process.cwd(), Math.min(spec.timeoutSec || 900, ASK_TIMEOUT_SEC), stdinText, (child) =>
+        killOnAbort(options?.signal, child)
+      );
       // 超时：runCommand 会把 code 置为 null 并在 stderr 里写明。
       if ((code === null || code !== 0) && !stdout.trim()) throw cliAskError(this.agent.name, code, stderr);
       const text = parseCliOutput(stdout, "", spec.outputMode);

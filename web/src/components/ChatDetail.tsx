@@ -4,7 +4,7 @@ import { ModelPicker } from "./ModelPicker";
 import { FindBar } from "./FindBar";
 import { scrollToMessage, takeMessageFocus } from "../utils/messageFocus";
 import type { ClipboardEvent, FormEvent } from "react";
-import { ChevronDown, Image, Mic, Paperclip, SendHorizontal } from "lucide-react";
+import { ChevronDown, Image, Mic, Paperclip, SendHorizontal, Square } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { AgentDescriptor, ChatConversation, ChatMessage, ModelOption } from "../api/types";
 import { ChatKnowledgeTab, McpTab, SkillsTab, ToolsTab } from "./SelectionTabs";
@@ -14,11 +14,14 @@ import { handleImageDrop, handleImagePaste } from "../utils/attachments";
 import { alertDialog } from "../utils/dialog";
 import { AgentText } from "./AgentText";
 import { useSSE } from "../hooks/useSSE";
+import { clearDraft, onDraftChanged, readDraft, restoreDraft, saveDraft } from "../utils/composerDraft";
 import { applyReplyDraft, type ReplyDraft, type ReplyDraftPayload } from "../utils/replyDraft";
 import { QuoteSelection, appendQuote } from "./QuoteSelection";
 import { UserText } from "./UserText";
 import { handleLongTextPaste } from "../utils/pastedText";
 import { speechErrorMessage, speechUnavailableReason } from "../utils/speechInput";
+import { agentNameOf, type AgentNames } from "../utils/agentLabels";
+import { LOAD_NOW } from "../utils/imagePriority";
 
 /** "正在回复"旁边显示已经等了多久：复杂问题可能要想好几分钟（超时是 10 分钟），让人知道它没卡住。 */
 function ChatWaitingChip({ since }: { since: string }) {
@@ -35,6 +38,7 @@ function ChatWaitingChip({ since }: { since: string }) {
 interface Props {
   chatId: string;
   agents: AgentDescriptor[];
+  agentNames: AgentNames;
   onBack: () => void;
   onChanged: () => void;
 }
@@ -56,11 +60,23 @@ function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "图片";
 }
 
-export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
+export function ChatDetail({ chatId, agents, agentNames, onBack, onChanged }: Props) {
   const [chat, setChat] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [draft, setDraft] = useState("");
-  const [images, setImages] = useState<string[]>([]);
+  // 没发出去的内容和任务页一样留着：看一眼别的聊天、别的页面再回来还在
+  const draftKey = `chat:${chatId}`;
+  const [draft, setDraft] = useState(() => readDraft(draftKey).text);
+  const [images, setImages] = useState<string[]>(() => readDraft(draftKey).images);
+  useEffect(() => saveDraft(draftKey, { text: draft, images }), [draftKey, draft, images]);
+  useEffect(
+    () =>
+      onDraftChanged(draftKey, () => {
+        const saved = readDraft(draftKey);
+        setDraft(saved.text);
+        setImages(saved.images);
+      }),
+    [draftKey]
+  );
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [showAgentSwitch, setShowAgentSwitch] = useState(false);
@@ -73,6 +89,8 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
   const [savingModel, setSavingModel] = useState(false);
   const [tab, setTab] = useState<"chat" | "mcp" | "tools" | "skills" | "knowledge">("chat");
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const sentAtRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);
@@ -101,6 +119,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
   activeChatRef.current = chatId;
   editingTitleRef.current = editingTitle;
   const agent = useMemo(() => agents.find((item) => item.id === chat?.agentId), [agents, chat?.agentId]);
+  const agentName = chat ? agentNameOf(agentNames, chat) : "";
   const selectedModelLabel = useMemo(() => {
     if (!chat?.model) return "默认模型";
     return models.find((model) => model.id === chat.model)?.label ?? chat.model;
@@ -109,7 +128,38 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
   // 正在写的回复：发消息的请求要等整段写完才返回，这期间靠单独的实时通道显示
   const [drafts, setDrafts] = useState<ReplyDraft[]>([]);
   useEffect(() => setDrafts([]), [chatId]);
-  useSSE<ReplyDraftPayload>(`/api/chats/${chatId}/stream`, "reply_draft", (payload) => setDrafts((prev) => applyReplyDraft(prev, payload)));
+  // 写完的那段先留着，等正式消息拿到了一起换：中间不会空一下，也不会显示两遍
+  const finishedDraftsRef = useRef(new Set<string>());
+  const dropFinishedDrafts = () => {
+    if (finishedDraftsRef.current.size === 0) return;
+    const finished = finishedDraftsRef.current;
+    finishedDraftsRef.current = new Set();
+    setDrafts((prev) => prev.filter((item) => !finished.has(item.key)));
+  };
+  const syncFromServer = () => void refresh().catch(dropFinishedDrafts);
+  useSSE<ReplyDraftPayload>(
+    `/api/chats/${chatId}/stream`,
+    "reply_draft",
+    (payload) => {
+      if (payload.done && payload.key) {
+        finishedDraftsRef.current.add(payload.key);
+        syncFromServer();
+        return;
+      }
+      if (payload.key) finishedDraftsRef.current.delete(payload.key);
+      setDrafts((prev) => applyReplyDraft(prev, payload));
+    },
+    syncFromServer
+  );
+  // 别的设备上发了消息、改了名、换了 Agent：这边跟着变
+  useSSE<{ kind?: string; chatId?: string }>(
+    "/api/dashboard/stream",
+    "dashboard_event",
+    (event) => {
+      if (event?.kind === "chat_changed" && event.chatId === chatId) syncFromServer();
+    },
+    syncFromServer
+  );
   useEffect(() => {
     const list = scrollRef.current;
     if (list && drafts.length && list.scrollHeight - list.scrollTop - list.clientHeight < 200) list.scrollTop = list.scrollHeight;
@@ -123,6 +173,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
     setChat(nextChat);
     if (!editingTitleRef.current) setTitleDraft(nextChat.title);
     setMessages(nextMessages);
+    dropFinishedDrafts();
   }
 
   useEffect(() => {
@@ -332,11 +383,11 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
     const text = draft.trim();
     if ((!text && images.length === 0) || chatBusy) return;
     const sendingImages = images;
+    sentAtRef.current = Date.now();
     setBusy(true);
     setError(null);
     setChat((current) => (current ? { ...current, status: "running" } : current));
-    setDraft("");
-    setImages([]);
+    clearDraft(draftKey);
     const optimisticMessage: ChatMessage = {
       id: `local:${Date.now()}`,
       chatId,
@@ -345,6 +396,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
       images: sendingImages,
       createdAt: new Date().toISOString(),
     };
+    const known = new Set(messages.map((message) => message.id));
     setMessages((current) => [...current, optimisticMessage]);
     try {
       const request = api.sendChatMessage(chatId, text, sendingImages);
@@ -354,12 +406,34 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
       onChanged();
     } catch (err) {
       setMessages((current) => current.filter((message) => message.id !== optimisticMessage.id));
-      setDraft(text);
-      setImages(sendingImages);
       setError(err instanceof ApiError ? err.message : "发送失败");
-      refresh().catch(() => undefined);
+      // 手机锁屏之类会把等回复的请求掐断，但消息其实已经送到了：那就不放回输入框，免得再发一遍
+      const latest = err instanceof ApiError ? null : await api.listChatMessages(chatId).catch(() => null);
+      if (latest?.findLast((message) => message.role === "user" && !known.has(message.id))?.content === text) {
+        setError(null);
+      } else {
+        const current = readDraft(draftKey);
+        if (!current.text && current.images.length === 0) restoreDraft(draftKey, { text, images: sendingImages });
+      }
+      syncFromServer();
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function stopReply() {
+    // 双击「发送」时第二下会落在刚变成「停止」的按钮上，不算
+    if (Date.now() - sentAtRef.current < 600) return;
+    setStopping(true);
+    setError(null);
+    try {
+      await api.stopChatReply(chatId);
+      await refresh();
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError && err.status === 404 ? "「停止」要把 Xgent 关掉重新打开一次才能用" : `没有停下来：${(err as Error).message}`);
+    } finally {
+      setStopping(false);
     }
   }
 
@@ -450,7 +524,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
         <div className="meta-row">
           <span>聊天</span>
           <span className="agent-meta-chip">
-            Agent：{agent?.name ?? chat?.agentId}
+            Agent：{agentName}
             <button className="meta-inline-button" type="button" onClick={openAgentSwitch} disabled={chatBusy}>
               切换
             </button>
@@ -537,7 +611,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
         <div className="tab-content">
           <McpTab
             scope="聊天"
-            agentName={agent?.name ?? chat.agentId}
+            agentName={agentName}
             supportsMcp={Boolean(agent?.supportsMcp)}
             selectedIds={chat.mcpServerIds}
             onSave={saveMcpServers}
@@ -598,8 +672,8 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
                     <span>你</span>
                   ) : (
                     <span className="agent-speaker">
-                      <AgentMark name={agent?.name ?? chat?.agentId ?? "Agent"} kind={agent?.kind ?? chat?.agentKind} />
-                      {agent?.name ?? chat?.agentId ?? "Agent"}
+                      <AgentMark name={agentName} kind={agent?.kind ?? chat?.agentKind} />
+                      {agentName}
                     </span>
                   )}
                   <span>{formatTime(message.createdAt)}</span>
@@ -610,7 +684,7 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
                     <div className="chat-attachments">
                       {message.images.map((image, index) => (
                         <a key={`${image}-${index}`} href={attachmentUrl(image)} target="_blank" rel="noreferrer" title={image}>
-                          <img src={attachmentUrl(image)} alt={basename(image)} />
+                          <img {...LOAD_NOW} src={attachmentUrl(image)} alt={basename(image)} />
                         </a>
                       ))}
                     </div>
@@ -622,8 +696,8 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
               <div key={draft.key} className="chat-message agent streaming">
                 <div className="chat-message-meta">
                   <span className="agent-speaker">
-                    <AgentMark name={agent?.name ?? chat?.agentId ?? "Agent"} kind={agent?.kind ?? chat?.agentKind} />
-                    {agent?.name ?? chat?.agentId ?? "Agent"}
+                    <AgentMark name={agentName} kind={agent?.kind ?? chat?.agentKind} />
+                    {agentName}
                   </span>
                   <span>正在写…</span>
                 </div>
@@ -682,9 +756,15 @@ export function ChatDetail({ chatId, agents, onBack, onChanged }: Props) {
                   >
                     <Mic size={16} strokeWidth={2.1} />
                   </button>
-                  <button className="btn btn-primary composer-send-button" type="button" onClick={send} disabled={chatBusy || !canSubmit}>
-                    <SendHorizontal size={15} strokeWidth={2.1} />
-                    <span>发送</span>
+                  <button
+                    className="btn btn-primary composer-send-button"
+                    type="button"
+                    onClick={() => void (chatBusy ? stopReply() : send())}
+                    disabled={chatBusy ? stopping : !canSubmit}
+                    title={chatBusy ? "停下这次回复，已经写出来的会留着" : undefined}
+                  >
+                    {chatBusy ? <Square size={12} fill="currentColor" strokeWidth={0} /> : <SendHorizontal size={15} strokeWidth={2.1} />}
+                    <span>{stopping ? "停止中…" : chatBusy ? "停止" : "发送"}</span>
                   </button>
                   <button className="btn btn-primary composer-send-menu" type="button" onClick={send} disabled={chatBusy || !canSubmit} title="发送">
                     <ChevronDown size={14} strokeWidth={2.4} />

@@ -281,7 +281,7 @@ export function getMcpServerUsage(id: string): McpServerUsage {
 
   return {
     workspaces: references("SELECT id, name AS title, mcp_server_ids FROM workspaces"),
-    chats: references("SELECT id, title, mcp_server_ids FROM chats"),
+    chats: references("SELECT id, CASE title WHEN '' THEN '新聊天' ELSE title END AS title, mcp_server_ids FROM chats"),
     roles: references("SELECT id, name AS title, mcp_server_ids FROM agent_roles"),
   };
 }

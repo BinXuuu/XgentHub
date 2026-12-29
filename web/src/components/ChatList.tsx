@@ -6,6 +6,7 @@ import { useRowMenu } from "./useRowMenu";
 import { confirmDialog } from "../utils/dialog";
 import { useMessageSearch } from "../hooks/useMessageSearch";
 import { requestMessageFocus } from "../utils/messageFocus";
+import { agentKindLabel, agentNameOf, type AgentNames } from "../utils/agentLabels";
 import { SearchSnippet } from "./SearchSnippet";
 
 function timeAgo(iso: string): string {
@@ -21,6 +22,7 @@ function timeAgo(iso: string): string {
 
 interface Props {
   chats: ChatConversation[];
+  agentNames: AgentNames;
   selectedChatId: string | null;
   onSelect: (id: string) => void;
   onNewChat: () => void;
@@ -28,7 +30,7 @@ interface Props {
   onDeleted: (id: string) => void;
 }
 
-export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged, onDeleted }: Props) {
+export function ChatList({ chats, agentNames, selectedChatId, onSelect, onNewChat, onChanged, onDeleted }: Props) {
   const [keyword, setKeyword] = useState("");
   const [agentFilter, setAgentFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -54,18 +56,18 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
       })
       .map((chat) => ({
         value: chat.agentId || chat.agentKind,
-        label: chat.agentId || chat.agentKind,
+        label: agentNameOf(agentNames, chat),
       }));
-  }, [chats]);
+  }, [agentNames, chats]);
   const filteredChats = useMemo(() => {
     return chats.filter((chat) => {
       const agentKey = chat.agentId || chat.agentKind;
       const matchesAgent = agentFilter === "all" || agentKey === agentFilter;
       const matchesStatus = statusFilter === "all" || chat.status === statusFilter;
-      const searchText = [chat.title, chat.agentId, chat.agentKind, chat.status].join(" ").toLocaleLowerCase();
+      const searchText = [chat.title, agentNameOf(agentNames, chat), chat.agentId, chat.agentKind, chat.status].join(" ").toLocaleLowerCase();
       return matchesAgent && matchesStatus && (!normalizedKeyword || searchText.includes(normalizedKeyword) || contentHits.has(chat.id));
     });
-  }, [agentFilter, chats, contentHits, normalizedKeyword, statusFilter]);
+  }, [agentFilter, agentNames, chats, contentHits, normalizedKeyword, statusFilter]);
 
   function beginRename(chat: ChatConversation) {
     setEditingChatId(chat.id);
@@ -198,7 +200,7 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
             }}
           >
             <div className="row-top">
-              <span className="agent-chip">{chat.agentKind}</span>
+              <span className="agent-chip">{agentKindLabel(chat.agentKind)}</span>
               {editingChatId === chat.id ? (
                 <input
                   ref={titleInputRef}
@@ -243,7 +245,7 @@ export function ChatList({ chats, selectedChatId, onSelect, onNewChat, onChanged
               {chat.status === "failed" && <span className="chat-row-status failed">失败</span>}
             </div>
             <div className="sub">
-              <span>{chat.agentId}</span>
+              <span>{agentNameOf(agentNames, chat)}</span>
               <span>{timeAgo(chat.updatedAt)}</span>
             </div>
             {normalizedKeyword && contentHits.get(chat.id) && <SearchSnippet hit={contentHits.get(chat.id)!} keyword={keyword} />}

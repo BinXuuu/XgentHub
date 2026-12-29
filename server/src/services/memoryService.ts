@@ -41,6 +41,8 @@ function rowToTask(row: any): Task {
     title: row.title,
     prompt: row.prompt,
     status: row.status,
+    autoRetry: null,
+    notStarted: false, // 这里只总结做完的任务
     sessionKey: row.session_key,
     model: row.model ?? null,
     permissionMode: row.permission_mode ?? "supervised",

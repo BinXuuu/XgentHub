@@ -1,7 +1,5 @@
 import { useCallback, useState } from "react";
-
-/** 图片垫什么底色看：白色的 logo 在浅底上看不见，换成深底 */
-export type ImageBackdrop = "light" | "dark";
+import type { ImageBackdrop } from "../utils/imageBackdrop";
 
 const STORAGE_KEY = "xgent-hub:image-backdrop";
 

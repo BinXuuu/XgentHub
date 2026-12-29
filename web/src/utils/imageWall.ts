@@ -80,6 +80,31 @@ export function groupImagesByRequest(images: WallImage[], messages: Pick<TaskMes
     .map(({ time: _time, ...group }) => ({ ...group, images: group.images.sort((a, b) => byName.compare(a.path, b.path)) }));
 }
 
+/**
+ * 重名的图（每个版本的文件夹里都有一张 favicon.svg）要写上文件夹才分得清：从最靠近文件名的一层往上加，加到彼此不同为止。
+ * 返回 路径 → 文件夹；不重名的不在里面。
+ */
+export function sameNameFolders(images: WallImage[]): Map<string, string> {
+  const byFileName = new Map<string, WallImage[]>();
+  for (const image of images) {
+    const key = image.name.toLowerCase();
+    byFileName.set(key, [...(byFileName.get(key) ?? []), image]);
+  }
+  const result = new Map<string, string>();
+  for (const twins of byFileName.values()) {
+    if (twins.length < 2) continue;
+    const folders = twins.map((image) => image.path.split("/").slice(0, -1));
+    twins.forEach((image, index) => {
+      const own = folders[index]!;
+      let depth = 1;
+      const last = (parts: string[]) => parts.slice(-depth).join("/");
+      while (depth < own.length && folders.some((other, i) => i !== index && last(other) === last(own))) depth++;
+      result.set(image.path, last(own) || "最外层");
+    });
+  }
+  return result;
+}
+
 /** 选上就排到最后，再点一次取消；顺序就是图片上显示的编号。 */
 export function togglePick(picked: string[], path: string): string[] {
   return picked.includes(path) ? picked.filter((item) => item !== path) : [...picked, path];

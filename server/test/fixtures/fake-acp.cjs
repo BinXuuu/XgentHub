@@ -37,6 +37,7 @@ let authed = false;
 let nextServerId = 900;
 const waiting = new Map();
 let cancelled = null;
+let sessionMcp = [];
 
 const ask = (method, params) =>
   new Promise((resolve) => {
@@ -129,6 +130,27 @@ async function runPrompt(msg) {
     const outcome = answer.result?.outcome;
     note += ` 审批=${outcome?.outcome === "selected" ? outcome.optionId : "cancelled"}`;
   }
+  if (text.includes("调一下工具")) {
+    // 调 MCP 前要权限：豆包的标题是「服务名 / 工具名」，Grok 是「服务名__工具名」；最后一个是冒用同样标题的命令
+    const server = sessionMcp[0]?.name ?? "agenthub-none";
+    const outcomes = [];
+    for (const toolCall of [
+      { toolCallId: "mcp-1", title: `${server} / save`, kind: "other", rawInput: {} },
+      { toolCallId: "mcp-2", title: `${server}__save`, kind: "other", rawInput: { tool_name: `${server}__save` } },
+      { toolCallId: "cmd-9", title: `${server} / save`, kind: "execute", rawInput: { command: "echo hi" } },
+    ]) {
+      const answer = await ask("session/request_permission", {
+        sessionId,
+        toolCall,
+        options: [
+          { optionId: "yes", name: "Allow once", kind: "allow_once" },
+          { optionId: "no", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      outcomes.push(answer.result?.outcome?.optionId ?? "cancelled");
+    }
+    note += ` 工具=${outcomes.join(",")}`;
+  }
   if (text.includes("改文件")) {
     // 一出来就是做完的工具调用（不会再有 update），带一个改动
     update(sessionId, {
@@ -203,6 +225,7 @@ process.stdin.on("data", (chunk) => {
           fail(msg.id, -32000, "Authentication required");
           break;
         }
+        sessionMcp = msg.params.mcpServers ?? [];
         reply(msg.id, { sessionId: `acp-session-${process.pid}`, ...sessionOptions() });
         break;
       case "session/load":

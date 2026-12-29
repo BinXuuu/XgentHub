@@ -1,4 +1,5 @@
 import type { Artifact, CoreStatus, DomainEvent, RunCheckpoint, TaskFlowSnapshot, TaskRecoveryAction, TaskRun } from "../../api/types";
+import { formatDuration } from "../../utils/liveActivity";
 
 // 这些字典/小展示组件原来都在 FlowTab.tsx 里，现在图谱节点（FlowNodes.tsx）和详情面板
 // （FlowTab.tsx）都要用，抽到这个不依赖任何一边的公共模块，避免两个文件互相 import。
@@ -99,8 +100,7 @@ export function duration(run: TaskRun): string {
   if (!run.finishedAt) return "进行中";
   const ms = new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime();
   if (!Number.isFinite(ms) || ms < 0) return "-";
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+  return ms < 1000 ? `${ms} 毫秒` : formatDuration(ms);
 }
 
 export function StatusPill({ status }: { status: CoreStatus }) {

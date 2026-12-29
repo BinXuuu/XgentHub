@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { latestRunForSubtask, latestRunForTask, runsForTask } from "../../web/src/components/TaskDetail/flowRuns.ts";
 import { buildFlowTimeline, TIMELINE_TASK_LANE } from "../../web/src/components/TaskDetail/flowTimeline.ts";
 
 // 一个「总管家拆成三个子任务」的任务：A、B 并行，C 依赖 A；B 第一次失败后转交给另一个 Agent；最后总管家汇总。
@@ -58,6 +59,17 @@ test("one lane per subtask plus the task lane, with the agent and model that act
     ["B", "写文案", "Claude Code", "opus"],
     ["C", "测试", "Codex", "gpt-5"],
   ]);
+});
+
+test("the task card has its own runs, also when the task was never split into subtasks", () => {
+  // 没拆分的任务：运行全挂在图上不显示的主子任务上
+  const single = snapshot({ subtasks: [subtask("main", null, "做一个网站")], runs: [run("r0", "main", "codex", 0, 2, "review"), run("r1", "main", "codex", 5, 9, "done", { attempt: 2 })] });
+  assert.equal(latestRunForTask(single)?.id, "r1");
+  assert.equal(latestRunForTask(snapshot({ runs: [] })), null);
+  // 拆分了的：任务卡片只算总管家自己的，子任务各算各的
+  assert.deepEqual(runsForTask(snapshot()).map((item) => item.id), ["r0", "r1"]);
+  assert.equal(latestRunForTask(snapshot())?.id, "r1");
+  assert.equal(latestRunForSubtask(snapshot(), "B")?.id, "rB2");
 });
 
 test("events become ordered nodes; small repeated events are merged and noise is left out", () => {

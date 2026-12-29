@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
 import { deleteWorkspaceSnapshots } from "./workspaceSnapshotService.ts";
@@ -112,14 +113,7 @@ export function updateWorkspaceAccessPaths(workspaceId: string, paths: string[])
 export function updateWorkspacePath(workspaceId: string, newPath: string): Workspace {
   const workspace = getWorkspace(workspaceId);
   if (!workspace) throw new Error(`未知 workspace: ${workspaceId}`);
-  const value = newPath.trim().replace(/(.)[\\/]+$/, "$1");
-  if (!value) throw new WorkspaceInputError("请填写新的工作区目录");
-  if (workspace.hostId === "local") {
-    let stat: fs.Stats | null = null;
-    try { stat = fs.statSync(value); } catch { stat = null; }
-    if (!stat) throw new WorkspaceInputError(`找不到这个目录：${value}`);
-    if (!stat.isDirectory()) throw new WorkspaceInputError(`这不是文件夹：${value}`);
-  }
+  const value = workspace.hostId === "local" ? existingFolder(newPath) : cleanFolderPath(newPath);
   const sameAsOld = (item: string) => item.replace(/[\\/]+$/, "").toLowerCase() === workspace.path.replace(/[\\/]+$/, "").toLowerCase();
   const accessPaths = normalizeAccessPaths([value, ...workspace.accessPaths.filter((item) => !sameAsOld(item))]);
   db.prepare("UPDATE workspaces SET path = ?, access_paths = ? WHERE id = ?").run(value, JSON.stringify(accessPaths), workspaceId);
@@ -129,6 +123,23 @@ export function updateWorkspacePath(workspaceId: string, newPath: string): Works
 
 /** 用户填的内容不对（返回 400），区别于工作区不存在（404）。 */
 export class WorkspaceInputError extends Error {}
+
+/** 去掉「复制文件地址」带的引号和末尾的斜杠；盘符根目录（D:\）的斜杠要留着。 */
+function cleanFolderPath(input: string): string {
+  const value = input.trim().replace(/^"(.*)"$/, "$1").trim();
+  if (!value) throw new WorkspaceInputError("请填写工作区目录");
+  return /^[A-Za-z]:[\\/]+$/.test(value) ? `${value.slice(0, 2)}\\` : value.replace(/(.)[\\/]+$/, "$1");
+}
+
+/** 用户填的本机文件夹：必须是完整路径，而且真的在。返回整理过的路径。 */
+export function existingFolder(input: string): string {
+  const value = cleanFolderPath(input);
+  if (!path.isAbsolute(value)) throw new WorkspaceInputError(`请填写完整路径，要从盘符或根目录写起：${value}`);
+  const stat = fs.statSync(value, { throwIfNoEntry: false });
+  if (!stat) throw new WorkspaceInputError(`找不到这个目录：${value}`);
+  if (!stat.isDirectory()) throw new WorkspaceInputError(`这不是文件夹：${value}`);
+  return value;
+}
 
 function resetWorkspaceTaskSessions(workspaceId: string): void {
   db.prepare(

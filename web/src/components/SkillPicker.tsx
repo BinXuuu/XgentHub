@@ -27,7 +27,7 @@ export function SkillPicker({ skills, groups, selectedIds, onChange }: Props) {
         <span>已选 {skills.filter((skill) => selectedIds.includes(skill.id)).length} / {skills.length}</span>
       </div>
       <p className="config-field-help">勾选组名可整组选中当前全部成员，再单独调整。组内新增技能需重新勾选；搜索时整组选中仍包含隐藏成员。</p>
-      {!skills.length && <div className="workspace-empty">Skill 库是空的，去左侧「Skill」页导入或添加。</div>}
+      {!skills.length && <div className="workspace-empty">Skill 库是空的，去「资源」的「Skill」页导入或添加。</div>}
       {!!skills.length && !visible.length && <div className="workspace-empty">没有匹配的技能或组</div>}
       <div className="skill-picker-groups">
         {visible.map((group) => {

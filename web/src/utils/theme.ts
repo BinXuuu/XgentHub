@@ -6,13 +6,14 @@ export type ThemePreference = ThemeMode | "system";
 export const THEME_STORAGE_KEY = "xgent-hub:theme:v1";
 const CHANGED = "xgent:theme-changed";
 
-export function readStoredPreference(defaultPreference: ThemePreference = "system"): ThemePreference {
-  if (typeof window === "undefined") return defaultPreference;
+/** 没选过就是跟随系统。 */
+export function readStoredPreference(): ThemePreference {
+  if (typeof window === "undefined") return "system";
   try {
     const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-    return stored === "dark" || stored === "light" || stored === "system" ? stored : defaultPreference;
+    return stored === "dark" || stored === "light" ? stored : "system";
   } catch {
-    return defaultPreference;
+    return "system";
   }
 }
 
@@ -25,9 +26,9 @@ export function resolveTheme(preference: ThemePreference, systemDark = systemPre
   return preference;
 }
 
-/** 兼容旧调用：读出来就是实际要用的颜色。 */
-export function readStoredTheme(defaultPreference: ThemePreference = "system"): ThemeMode {
-  return resolveTheme(readStoredPreference(defaultPreference));
+/** 读出来就是实际要用的颜色。 */
+export function readStoredTheme(): ThemeMode {
+  return resolveTheme(readStoredPreference());
 }
 
 export function applyTheme(theme: ThemeMode): void {

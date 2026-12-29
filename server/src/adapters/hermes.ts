@@ -1,7 +1,7 @@
 import { config } from "../config.ts";
-import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, AskOptions, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
-import { httpAskError, networkAskError } from "./askErrors.ts";
+import { askSignal, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import type { OllamaChatMessage } from "./chatImages.ts";
 import { ApiConversationStore, apiSystemPrompt, ollamaCodec } from "./apiConversation.ts";
 
@@ -67,7 +67,7 @@ async function streamChatCompletion(
 }
 
 /** 一次性问答用：不写 ctx.terminal，直接拿完整回复文本。查不到/失败返回 null。 */
-async function askOnce(prompt: string, requestedModel?: string | null): Promise<string | null> {
+async function askOnce(prompt: string, requestedModel?: string | null, stop?: AbortSignal): Promise<string | null> {
   const url = `${config.hermes.baseUrl.replace(/\/$/, "")}/v1/chat/completions`;
   let res: Response;
   try {
@@ -82,6 +82,7 @@ async function askOnce(prompt: string, requestedModel?: string | null): Promise<
         messages: [{ role: "user", content: prompt }],
         stream: false,
       }),
+      signal: askSignal(stop),
     });
   } catch (err) {
     throw networkAskError("Hermes", err);
@@ -116,7 +117,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
     if (controller.signal.aborted) return;
     ctx.log(`调用 Hermes 失败：${(err as Error).message}`);
     ctx.agentMessage(
-      `无法连接 Hermes 服务（${config.hermes.baseUrl}）：${(err as Error).message}\n` +
+      `无法连接 Hermes 服务（${config.hermes.baseUrl}）：${streamAskError("Hermes", err).message}\n` +
         `请确认 Hermes 的 OpenAI 兼容服务已在本机启动，并检查 HERMES_BASE_URL / HERMES_MODEL 配置。`
     );
     ctx.setStatus("failed");
@@ -153,8 +154,8 @@ export class HermesAdapter implements AgentAdapter {
     await dispatch(ctx, input, false);
   }
 
-  async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {
-    return askOnce(prompt, options?.model);
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
+    return askOnce(prompt, options?.model, options?.signal);
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

@@ -130,12 +130,24 @@ test("安装包版：认得出来，不在程序里更新，带上下载页", as
 });
 
 test("界面主题：选「跟随系统」时按系统深浅色走，选了亮色 / 暗色就固定", async () => {
-  const { resolveTheme, readStoredPreference } = await import("../../web/src/utils/theme.ts");
+  const { resolveTheme, readStoredPreference, readStoredTheme } = await import("../../web/src/utils/theme.ts");
   assert.equal(resolveTheme("system", true), "dark");
   assert.equal(resolveTheme("system", false), "light");
   assert.equal(resolveTheme("dark", false), "dark");
   assert.equal(resolveTheme("light", true), "light");
-  assert.equal(readStoredPreference("light"), "light", "没有浏览器环境时用默认值");
+  // 刚打开页面用的颜色：没选过就跟随系统，选过的照选的来
+  const open = (stored: string | null, systemDark: boolean) => {
+    Object.assign(globalThis, { window: { localStorage: { getItem: () => stored }, matchMedia: () => ({ matches: systemDark }) } });
+    try {
+      return [readStoredPreference(), readStoredTheme()];
+    } finally {
+      Reflect.deleteProperty(globalThis, "window");
+    }
+  };
+  assert.deepEqual(open(null, true), ["system", "dark"]);
+  assert.deepEqual(open("system", false), ["system", "light"]);
+  assert.deepEqual(open("light", true), ["light", "light"]);
+  assert.deepEqual(open("dark", false), ["dark", "dark"]);
 });
 
 test("打开任务就把它的通知标成已读，别的任务的不动", async () => {

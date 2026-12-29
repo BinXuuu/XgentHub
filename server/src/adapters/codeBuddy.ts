@@ -2,7 +2,7 @@ import { codeBuddyQuota } from "./providerQuota.ts";
 import { config } from "../config.ts";
 import { cliAvailable, spawnCli } from "./winSpawn.ts";
 import { dispatchStreamJson, runAskCommand, stopStreamJsonRun, type StreamJsonCli } from "./claudeCode.ts";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, AskOptions, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, ModelOption } from "../types.ts";
 import { cliAccountEnv, readCliAccountInfo } from "../services/cliAccountService.ts";
@@ -167,8 +167,8 @@ export class CodeBuddyAdapter implements AgentAdapter {
     await dispatchStreamJson(ctx, input, ctx.sessionKey, cli(this.env(), this.name));
   }
 
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
-    return runAskCommand(prompt, options?.model || config.codebuddy.defaultModel || null, options?.mcpServers, cli(this.env(), this.name));
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
+    return runAskCommand(prompt, cli(this.env(), this.name), { ...options, model: options?.model || config.codebuddy.defaultModel || null, onDelta: undefined });
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

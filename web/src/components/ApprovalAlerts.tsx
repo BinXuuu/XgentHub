@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { BellRing, X } from "lucide-react";
-import type { AgentDescriptor, Approval, NotificationItem, Task } from "../api/types";
+import type { Approval, NotificationItem, Task } from "../api/types";
 import { useSSE } from "../hooks/useSSE";
 import { notificationsSupported, pageInForeground, showSystemNotification, useNotificationSetting } from "../utils/systemNotifications";
 import { notificationPreferences, refreshNotificationPreferences } from "../utils/notificationPreferences";
+import { agentNameOf, type AgentNames } from "../utils/agentLabels";
 import { NOTIFICATIONS_CHANGED_EVENT } from "./NotificationCenter";
 
 interface Props {
   tasks: Task[];
-  agents: AgentDescriptor[];
+  agentNames: AgentNames;
   /** 当前正打开的任务：它的审批已经在任务页顶部弹出来了，这里就不再重复提醒。 */
   selectedTaskId: string | null;
   onOpenTask: (taskId: string) => void;
@@ -51,15 +52,15 @@ function playChime() {
  * Agent 停下来等审批时的全局提醒：不管你在哪个页面——右下角卡片 + 提示音、标签页标题带"(N) 待审批"，
  * 能用桌面通知时再弹一条系统通知（标签页在后台时也看得到）。批完/取消后自动消失。
  */
-export function ApprovalAlerts({ tasks, agents, selectedTaskId, onOpenTask }: Props) {
+export function ApprovalAlerts({ tasks, agentNames, selectedTaskId, onOpenTask }: Props) {
   const [alerts, setAlerts] = useState<Approval[]>([]);
   const { enabled: notifyEnabled, permission, setEnabled: setNotifyEnabled } = useNotificationSetting();
   const selectedRef = useRef(selectedTaskId);
   selectedRef.current = selectedTaskId;
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
-  const agentsRef = useRef(agents);
-  agentsRef.current = agents;
+  const agentNamesRef = useRef(agentNames);
+  agentNamesRef.current = agentNames;
 
   // 「设置 → 消息通知」里选了哪些事要弹：打开时读一次，切回页面时再读（别的设备改了也能跟上）。
   useEffect(() => {
@@ -83,8 +84,7 @@ export function ApprovalAlerts({ tasks, agents, selectedTaskId, onOpenTask }: Pr
 
   function describe(approval: Approval) {
     const task = tasksRef.current.find((item) => item.id === approval.taskId);
-    const agentName = agentsRef.current.find((agent) => agent.id === task?.agentId)?.name ?? task?.agentKind ?? "Agent";
-    return { taskTitle: task?.title ?? "任务", agentName };
+    return { taskTitle: task?.title ?? "任务", agentName: task ? agentNameOf(agentNamesRef.current, task) : "Agent" };
   }
 
   useSSE<DashboardEvent>("/api/dashboard/stream", "dashboard_event", (event) => {

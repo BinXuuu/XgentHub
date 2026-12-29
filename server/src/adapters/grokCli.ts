@@ -71,28 +71,25 @@ export async function refreshGrokLogin(kind: GrokKind, force = false): Promise<v
   const state = states[kind];
   if (pending.has(kind)) return pending.get(kind);
   if (!force && state.bin === grokBin(kind) && Date.now() - state.checkedAt < 30_000) return;
+  // 查完才换上新结果：查的这几秒里页面照旧显示上次的，不会先变成「未登录」
+  const next: LoginState = { bin: grokBin(kind), checkedAt: 0, loggedIn: false, email: null, bots: [], issue: null };
   const job = (async () => {
-    state.loggedIn = false;
-    state.email = null;
-    state.bots = [];
-    state.issue = null;
-    state.bin = grokBin(kind);
-    if (!cliAvailable(state.bin)) return;
+    if (!cliAvailable(next.bin)) return;
     try {
       if (kind === "grok-build") {
         const info = await grokJson(kind, ["whoami", "--format", "json"]);
-        state.loggedIn = info.isAuthenticated === true;
+        next.loggedIn = info.isAuthenticated === true;
         const email = info.userInfo?.email ?? info.email ?? info.user?.email;
-        state.email = state.loggedIn && typeof email === "string" ? email : null;
-        if (!state.loggedIn) state.issue = "Grok Build CLI 尚未登录；桌面版登录需要另做一次 CLI 浏览器授权";
+        next.email = next.loggedIn && typeof email === "string" ? email : null;
+        if (!next.loggedIn) next.issue = "Grok Build CLI 尚未登录；桌面版登录需要另做一次 CLI 浏览器授权";
       } else {
         const info = await grokJson(kind, ["doctor", "--json"]);
-        if (!info.gatewayAuthPresent && !info.grokBotAppSession?.usable) { state.issue = "未检测到 Grok Bot 桌面登录，请打开桌面版登录后刷新"; return; }
-        state.bots = parseGrokBots(await grokJson(kind, ["bots", "list", "--gateway", "--json"]));
-        state.loggedIn = true;
+        if (!info.gatewayAuthPresent && !info.grokBotAppSession?.usable) { next.issue = "未检测到 Grok Bot 桌面登录，请打开桌面版登录后刷新"; return; }
+        next.bots = parseGrokBots(await grokJson(kind, ["bots", "list", "--gateway", "--json"]));
+        next.loggedIn = true;
       }
-    } catch (error) { state.issue = (error as Error).message; }
-  })().finally(() => { state.checkedAt = Date.now(); pending.delete(kind); });
+    } catch (error) { next.issue = (error as Error).message; }
+  })().finally(() => { states[kind] = { ...next, checkedAt: Date.now() }; pending.delete(kind); });
   pending.set(kind, job);
   return job;
 }
@@ -111,7 +108,7 @@ export function grokAccount(kind: GrokKind): AgentAccountInfo {
       : process.platform === "win32" ? path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Grok Bot")
         : process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support", "Grok Bot")
           : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "Grok Bot"),
-    loggedIn: grokLoggedIn(kind), authMode: grokLoggedIn(kind) ? "grok" : null,
+    loggedIn: grokLoggedIn(kind), checking: !state.checkedAt && cliAvailable(grokBin(kind)), authMode: grokLoggedIn(kind) ? "grok" : null,
     email: state.email, plan: null, apiKeyHint: null, baseUrl: null,
     statusMessage: state.issue,
   };

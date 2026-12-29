@@ -1,5 +1,6 @@
 import type { AgentDescriptor, Task, TaskStatus, Workspace } from "../api/types";
 import { AGENT_KIND_COLORS } from "../utils/agentColors";
+import { agentKindLabel } from "../utils/agentLabels";
 import { QuotaOverview } from "./QuotaOverview";
 import { StatusBadge } from "./StatusBadge";
 import type { Filter } from "./TaskList";
@@ -62,7 +63,7 @@ function TaskTriageCard({
       <div className="triage-info">
         <div className="triage-title">{task.title}</div>
         <div className="triage-meta">
-          {task.agentKind} · {workspaceName(workspaces, task.workspaceId)} · {timeAgo(task.updatedAt)}
+          {agentKindLabel(task.agentKind)} · {workspaceName(workspaces, task.workspaceId)} · {timeAgo(task.updatedAt)}
         </div>
       </div>
       <div className="triage-action">
@@ -83,10 +84,10 @@ export function Dashboard({
 }: Props) {
   // 归档的任务不算进首页的统计和最近列表
   const tasks = allTasks.filter((t) => !t.archivedAt);
-  const running = tasks.filter((t) => t.status === "running");
+  const running = tasks.filter((t) => t.status === "running" || t.autoRetry);
   const needsApproval = tasks.filter((t) => t.status === "needs_approval");
   const review = tasks.filter((t) => t.status === "review");
-  const failed = tasks.filter((t) => t.status === "failed" || t.status === "stopped");
+  const failed = tasks.filter((t) => (t.status === "failed" && !t.autoRetry) || (t.status === "stopped" && !t.notStarted));
   const done = tasks.filter((t) => t.status === "done");
 
   // 待处理 = 待审批 + 待复核
@@ -246,10 +247,10 @@ export function Dashboard({
                 <div className="recent-task-info">
                   <span className="recent-task-title">{task.title}</span>
                   <span className="recent-task-meta">
-                    {task.agentKind} · {workspaceName(workspaces, task.workspaceId)}
+                    {agentKindLabel(task.agentKind)} · {workspaceName(workspaces, task.workspaceId)}
                   </span>
                 </div>
-                <StatusBadge status={task.status} />
+                <StatusBadge status={task.status} notStarted={task.notStarted} autoRetry={task.autoRetry} />
                 <span className="recent-task-time">{timeAgo(task.updatedAt)}</span>
               </button>
             ))}

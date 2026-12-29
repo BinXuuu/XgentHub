@@ -75,7 +75,7 @@ export function WecomAppSection({ Section }: { Section: Section }) {
         setDraft(draftFrom(value));
       })
       .catch((err) => setError((err as Error).message));
-    api.listAgents().then(setAgents).catch(() => {});
+    api.listAgents({ quick: true }).then(setAgents).catch(() => {});
     api.listWorkspaces().then(setWorkspaces).catch(() => {});
     api
       .getPhoneAccess()

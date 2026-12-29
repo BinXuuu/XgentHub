@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import type { AlwaysAllowRule, Approval } from "../../api/types";
+import type { AlwaysAllowRule, Approval, Workspace } from "../../api/types";
 import { RiskBadge } from "../StatusBadge";
 import { api } from "../../api/client";
+import type { AgentNames } from "../../utils/agentLabels";
 import { confirmDialog, errorDialog } from "../../utils/dialog";
 import { QuestionCard } from "./QuestionCard";
 
@@ -82,7 +83,7 @@ function CommandApprovalCard({ approval }: { approval: Approval }) {
   );
 }
 
-function ApprovalRulesPanel() {
+function ApprovalRulesPanel({ agentNames, workspaces }: { agentNames: AgentNames; workspaces: Workspace[] }) {
   const [rules, setRules] = useState<AlwaysAllowRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -121,7 +122,7 @@ function ApprovalRulesPanel() {
       <div className="approval-rules-head">
         <div>
           <strong>总是允许规则</strong>
-          <span>按 workspace + agent + 命令精确匹配</span>
+          <span>工作区、Agent、命令都一样才会自动通过</span>
         </div>
         <span>{loading ? "加载中" : `${rules.length} 条`}</span>
       </div>
@@ -133,8 +134,8 @@ function ApprovalRulesPanel() {
               {rule.pattern}
             </div>
             <div className="approval-rule-meta">
-              <span>{rule.agentId}</span>
-              <span>{rule.workspaceId}</span>
+              <span>{agentNames.get(rule.agentId) ?? rule.agentId}</span>
+              <span>{workspaces.find((workspace) => workspace.id === rule.workspaceId)?.name ?? rule.workspaceId}</span>
               <span>{new Date(rule.createdAt).toLocaleString("zh-CN", { hour12: false })}</span>
             </div>
           </div>
@@ -147,7 +148,7 @@ function ApprovalRulesPanel() {
   );
 }
 
-export function ApprovalsTab({ approvals }: { approvals: Approval[] }) {
+export function ApprovalsTab({ approvals, agentNames, workspaces }: { approvals: Approval[]; agentNames: AgentNames; workspaces: Workspace[] }) {
   const sorted = [...approvals].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   return (
     <div>
@@ -155,7 +156,7 @@ export function ApprovalsTab({ approvals }: { approvals: Approval[] }) {
       {sorted.map((a) => (
         <ApprovalCard key={a.id} approval={a} />
       ))}
-      <ApprovalRulesPanel />
+      <ApprovalRulesPanel agentNames={agentNames} workspaces={workspaces} />
     </div>
   );
 }

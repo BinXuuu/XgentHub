@@ -4,7 +4,9 @@ import { api } from "../api/client";
 import type { PreviewLink } from "../api/types";
 import { neighborImage } from "../utils/imageWall";
 import { AgentText } from "./AgentText";
-import type { ImageBackdrop } from "../hooks/useImageBackdrop";
+import { useHiddenOn } from "../hooks/useHiddenOn";
+import { backdropFor, type ImageBackdrop } from "../utils/imageBackdrop";
+import { LOAD_NOW } from "../utils/imagePriority";
 import { ImageBackdropToggle } from "./ImageBackdropToggle";
 
 /** 文本类文件最多显示这么大，再大只给下载 / 新窗口打开。 */
@@ -152,7 +154,18 @@ export function FilePreview({ taskId, path, gallery, onClose }: { taskId: string
     if (target) gallery.onNavigate(target);
   };
 
+  // 白 logo 在浅底上看不见，自动换成深底；看着这张时自己又换了，就听你的
+  const [hidden, onImageLoad] = useHiddenOn(link?.kind === "image" ? link.url : undefined);
+  const [chosen, setChosen] = useState<{ url: string; value: ImageBackdrop } | null>(null);
+  const backdrop = gallery && (chosen && chosen.url === link?.url ? chosen.value : backdropFor(gallery.backdrop, hidden));
+  const changeBackdrop = (value: ImageBackdrop) => {
+    if (link) setChosen({ url: link.url, value });
+    // 会自动换底的图（纯白、纯黑的 logo）只改这一张，别的图还按原来选的
+    if (!hidden) gallery?.onBackdrop(value);
+  };
+
   const name = link?.name ?? path.split(/[\\/]/).pop() ?? path;
+  const where = link?.fullPath ?? link?.path ?? path;
   const order = gallery && current ? gallery.picked.indexOf(current) + 1 : 0;
   const tooBig = Boolean(link && (link.kind === "text" || link.kind === "markdown") && link.size > TEXT_LIMIT);
 
@@ -168,11 +181,11 @@ export function FilePreview({ taskId, path, gallery, onClose }: { taskId: string
     body = <div className="file-preview-empty">正在打开…</div>;
   } else if (link.kind === "image") {
     body = (
-      <div className="file-preview-image" data-backdrop={gallery?.backdrop} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      <div className="file-preview-image" data-backdrop={backdrop} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
         {gallery?.brokenUrls.has(link.url) ? (
           <span className="file-preview-image-broken">这张图片打不开，可能文件本身坏了。可以下载下来看看。</span>
         ) : (
-          <img key={link.url} src={link.url} alt={link.name} className={/\.svg$/i.test(link.name) ? "fill" : undefined} onError={() => gallery?.onBroken(link.url)} />
+          <img key={link.url} {...LOAD_NOW} src={link.url} alt={link.name} className={/\.svg$/i.test(link.name) ? "fill" : undefined} onLoad={onImageLoad} onError={() => gallery?.onBroken(link.url)} />
         )}
         {gallery && current && gallery.paths.length > 1 && (
           <>
@@ -235,8 +248,8 @@ export function FilePreview({ taskId, path, gallery, onClose }: { taskId: string
         <div className="file-preview-head">
           <div className="file-preview-title">
             <strong title={name}>{name}</strong>
-            <span title={link?.path ?? path}>
-              {link?.path ?? path}
+            <span title={where}>
+              {where}
               {link ? ` · ${formatSize(link.size)}` : ""}
             </span>
           </div>
@@ -262,14 +275,14 @@ export function FilePreview({ taskId, path, gallery, onClose }: { taskId: string
           </button>
         </div>
         <div className="file-preview-body">{body}</div>
-        {gallery && link?.kind === "image" && (
+        {gallery && backdrop && link?.kind === "image" && (
           <div className="file-preview-gallery">
             {current && (
               <span className="file-preview-count">
                 {gallery.paths.indexOf(current) + 1} / {gallery.paths.length}
               </span>
             )}
-            <ImageBackdropToggle value={gallery.backdrop} onChange={gallery.onBackdrop} />
+            <ImageBackdropToggle value={backdrop} onChange={changeBackdrop} />
             {current && (
               <button
                 className={`btn btn-sm file-preview-pick${order ? " picked" : ""}`}

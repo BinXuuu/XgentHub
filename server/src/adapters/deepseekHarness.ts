@@ -4,10 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { cliAvailable, killProcessTree, spawnCli } from "./winSpawn.ts";
+import { cliAvailable, killOnAbort, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { askWorkDir } from "./askWorkDir.ts";
-import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, AskOptions, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, ModelOption, PermissionMode } from "../types.ts";
 import { cliAccountEnv, readCliAccountInfo } from "../services/cliAccountService.ts";
@@ -304,7 +304,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
         ctx.setStatus("failed");
       } else if (code !== 0) {
         if (!handler.sawText) ctx.agentMessage(`DeepSeek Harness 调用失败（退出码 ${code}）：${clip(errText, 500) || "没有输出"}`);
-        ctx.setStatus("failed");
+        ctx.setStatus("failed", errText || undefined);
       } else {
         ctx.setStatus("review");
       }
@@ -387,12 +387,13 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
   }
 
   /** 一次性问答：只读权限，不绑定任务。 */
-  async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const launch = resolveDshLaunch();
     if (!launch) throw new Error("找不到 DeepSeek Harness，请先安装桌面版并登录 DeepSeek 账号");
     const model = options?.model || config.deepseekHarness.defaultModel || MODELS[0].id;
     const child = spawnDsh(launch, headlessArgs(writePatchFile(model, this.accountOptions?.id ?? null), null), askWorkDir(), "read-only", this.accountOptions?.home ?? null);
     child.stdin?.end(prompt);
+    killOnAbort(options?.signal, child);
     const messages: string[] = [];
     const handler = createDshEventHandler({
       agentMessage: (text) => messages.push(text),

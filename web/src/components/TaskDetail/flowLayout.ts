@@ -1,5 +1,6 @@
 import { MarkerType, Position, type Edge, type Node } from "@xyflow/react";
 import type { Subtask, TaskFlowSnapshot, TaskRun } from "../../api/types";
+import { latestRunForSubtask, runsForTask, visibleSubtasks } from "./flowRuns";
 import { fmtTokens, sumRunTokens } from "./flowShared";
 
 export const TASK_NODE_ID = "task";
@@ -34,21 +35,6 @@ export interface AgentInfo {
   defaultModel: string | null;
 }
 
-/** 每个子任务最近一次运行（用来在节点上显示真的用了哪个 agent/model，而不是"指派给谁"这个静态字段）。 */
-export function latestRunForSubtask(snapshot: TaskFlowSnapshot, subtaskId: string): TaskRun | null {
-  let latest: TaskRun | null = null;
-  for (const run of snapshot.runs) {
-    if (run.subtaskId !== subtaskId) continue;
-    if (!latest || new Date(run.startedAt).getTime() > new Date(latest.startedAt).getTime()) latest = run;
-  }
-  return latest;
-}
-
-/** 图上显示的子任务：总管家那一轮（没有 parentSubtaskId 的主子任务）并进最左边的任务节点，不再单独画一个同名节点。 */
-export function visibleSubtasks(snapshot: TaskFlowSnapshot): Subtask[] {
-  return snapshot.subtasks.filter((subtask) => subtask.parentSubtaskId);
-}
-
 export interface FlowGraph {
   nodes: FlowNode[];
   edges: Edge[];
@@ -68,7 +54,6 @@ function modelText(model: string | null | undefined, agent: AgentInfo | undefine
  */
 export function buildFlowGraph(snapshot: TaskFlowSnapshot, agents: Map<string, AgentInfo> = new Map(), showTokens = false): FlowGraph {
   const subtasks = visibleSubtasks(snapshot);
-  const visibleIds = new Set(subtasks.map((subtask) => subtask.id));
   const tokensOf = (runs: TaskRun[]) => {
     if (!showTokens) return undefined;
     const total = sumRunTokens(runs);
@@ -185,7 +170,7 @@ export function buildFlowGraph(snapshot: TaskFlowSnapshot, agents: Map<string, A
       modelLabel: modelText(snapshot.task.model, taskAgent),
       meta: fmtCreatedAt(snapshot.task.createdAt),
       // 任务卡片算总管家自己的运行（没挂在可见子任务上的），子任务各算各的。
-      tokens: tokensOf(snapshot.runs.filter((run) => !run.subtaskId || !visibleIds.has(run.subtaskId))),
+      tokens: tokensOf(runsForTask(snapshot)),
     },
     sourcePosition: Position.Right,
     draggable: true,

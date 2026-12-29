@@ -4,16 +4,17 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { cliAvailable, killProcessTree, spawnCli } from "./winSpawn.ts";
+import { cliAvailable, killOnAbort, killProcessTree, onProcessDone, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { workspaceRelative } from "./workspacePath.ts";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, AskOptions, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, FileChange, ModelOption } from "../types.ts";
 import { codexEnvForHome, defaultCodexHome, readCodexAccountInfo } from "../services/codexAccountService.ts";
 import { probeHttpMcpServer } from "../services/mcpServerService.ts";
 import { ASK_TIMEOUT_MS, ASK_TIMEOUT_SEC, cliAskError } from "./askErrors.ts";
-import { dispatchViaAppServer } from "./codexAppServer.ts";
+import { codexFailedRequiredMcp, codexMcpFailureNote, dispatchViaAppServer } from "./codexAppServer.ts";
+import { safeMcpName } from "./mcpNames.ts";
 import { askWorkDir } from "./askWorkDir.ts";
 import { codexQuotaCache, type CodexRateLimitSnapshot } from "./codexQuota.ts";
 
@@ -115,35 +116,44 @@ function codexMcpMatches(registered: CodexMcpTransport, server: McpServerSpec): 
 // agenthub- 条目，AgentHub 要到下次重启才会发现并补注册——用这个小概率换掉每轮必等的几秒延迟。
 // 每个 Codex 账号有自己的 config.toml，注册情况按账号目录分开记。
 const confirmedRegisteredCodexNames = new Set<string>();
+/** 要先登录授权、没注册进去的（也记在上面那个里，免得每轮重新探测）。 */
+const codexSkippedForLogin = new Set<string>();
 
-async function ensureCodexMcpServersRegistered(servers: McpServerSpec[], log: (message: string) => void, home: string): Promise<void> {
+/** 返回这批里确实已经在 Codex 里的那些（注册时用的名字）。 */
+async function ensureCodexMcpServersRegistered(servers: McpServerSpec[], log: (message: string) => void, home: string): Promise<string[]> {
   // 配置内容也算进 key：在 Xgent 里改了某个 MCP 的命令/参数，下一轮会重新核对并更新到 Codex。
   const keyOf = new Map(servers.map((server) => [server.name, `${home.toLowerCase()}|${JSON.stringify(server)}`]));
   const cacheKey = (name: string) => keyOf.get(name)!;
   const uncached = servers.filter((server) => !confirmedRegisteredCodexNames.has(cacheKey(server.name)));
-  if (uncached.length === 0) return;
+  const ready = () =>
+    servers
+      .filter((server) => confirmedRegisteredCodexNames.has(cacheKey(server.name)) && !codexSkippedForLogin.has(cacheKey(server.name)))
+      .map((server) => safeMcpName(server.name));
+  if (uncached.length === 0) return ready();
 
   const registered = await listCodexMcpServers(home);
   const missing: McpServerSpec[] = [];
   for (const server of uncached) {
-    const current = registered.get(server.name);
+    const current = registered.get(safeMcpName(server.name));
     if (current && codexMcpMatches(current, server)) confirmedRegisteredCodexNames.add(cacheKey(server.name));
     else missing.push(server); // 没注册，或内容和 Xgent 里的配置不一致：`codex mcp add` 同名会整条覆盖
   }
-  if (missing.length === 0) return;
+  if (missing.length === 0) return ready();
 
   for (const server of missing) {
     try {
-      const args = ["mcp", "add", server.name];
+      const name = safeMcpName(server.name);
+      const args = ["mcp", "add", name];
       if (server.transport === "http") {
         if (!server.url) continue;
         const probe = await probeHttpMcpServer(server.url, MCP_AUTH_PROBE_TIMEOUT_MS);
         if (probe.authRequired) {
           // 记进缓存：这个进程里不再每轮都问一遍、刷一遍同样的提示。
           confirmedRegisteredCodexNames.add(cacheKey(server.name));
+          codexSkippedForLogin.add(cacheKey(server.name));
           log(
             `[mcp] 「${server.name}」要先登录授权（${probe.message}），注册进 Codex 会弹出浏览器授权页并卡住任务，已跳过，这一轮 Codex 用不到它。` +
-              `确实要在 Codex 里用的话，在终端运行 codex mcp add ${server.name} --url ${server.url}，在弹出的页面里完成授权`
+              `确实要在 Codex 里用的话，在终端运行 codex mcp add ${name} --url ${server.url}，在弹出的页面里完成授权`
           );
           continue;
         }
@@ -164,6 +174,7 @@ async function ensureCodexMcpServersRegistered(servers: McpServerSpec[], log: (m
       log(`[mcp] 注册 "${server.name}" 到 Codex 失败：${(err as Error).message}`);
     }
   }
+  return ready();
 }
 const RATE_LIMIT_TAIL_BYTES = 4 * 1024 * 1024;
 const RATE_LIMIT_SCAN_FILE_LIMIT = 120;
@@ -475,10 +486,12 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
     ctx.log(`Codex app-server 用不了（${outcome.reason}），这一轮改用 codex exec`);
   }
 
+  let requiredMcp: string[] = [];
   if (ctx.mcpServers.length) {
-    await ensureCodexMcpServersRegistered(ctx.mcpServers, ctx.log, home);
+    requiredMcp = await ensureCodexMcpServersRegistered(ctx.mcpServers, ctx.log, home);
     ctx.log(`已确保 MCP 在 Codex 注册: ${ctx.mcpServers.map((s) => s.name).join(", ")}`);
   }
+  const mcpLabels = new Map(ctx.mcpServers.map((server) => [safeMcpName(server.name), server.name]));
   const imageArgs = input.images.flatMap((img) => ["--image", img]);
   const addDirArgs = extraDirs.flatMap((dir) => ["--add-dir", dir]);
 
@@ -511,25 +524,32 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
       : [];
   // --approve-for-me 自带 workspace-write 沙箱，codex 0.154 起不允许再同时传 --sandbox（会直接 exit 2、不产生任何事件）。
   const approveForMe = permissionArgs.includes("--approve-for-me");
-  const args = resumeSessionId
-    ? ["exec", "resume", "--json", "--skip-git-repo-check", ...imageArgs, ...modelArgs, ...resumePermissionArgs, resumeSessionId, "-"]
-    : [
-        "exec",
-        ...(approveForMe ? [] : ["--sandbox", sandboxMode]),
-        "--skip-git-repo-check",
-        "--json",
-        ...addDirArgs,
-        ...imageArgs,
-        ...modelArgs,
-        ...permissionArgs,
-        "-",
-      ];
+  // required：让 Codex 等勾上的 MCP 启动完再开始（见 codexFailedRequiredMcp）。
+  const buildArgs = (required: string[]) => {
+    const requiredArgs = required.flatMap((name) => ["-c", `mcp_servers.${name}.required=true`]);
+    return resumeSessionId
+      ? ["exec", "resume", "--json", "--skip-git-repo-check", ...requiredArgs, ...imageArgs, ...modelArgs, ...resumePermissionArgs, resumeSessionId, "-"]
+      : [
+          "exec",
+          ...(approveForMe ? [] : ["--sandbox", sandboxMode]),
+          "--skip-git-repo-check",
+          "--json",
+          ...requiredArgs,
+          ...addDirArgs,
+          ...imageArgs,
+          ...modelArgs,
+          ...permissionArgs,
+          "-",
+        ];
+  };
 
   ctx.log(`沙箱模式: ${approveForMe ? "workspace-write（--approve-for-me 自带）" : sandboxMode}`);
-  ctx.terminal(`$ codex ${args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ")} < prompt\n`);
   ctx.setStatus("running");
 
-  await new Promise<void>((resolve) => {
+  // 返回值：这次因为起不来、要去掉后重跑的 MCP；空数组就是这一轮结束了。
+  const run = (required: string[]) => new Promise<string[]>((resolve) => {
+    const args = buildArgs(required);
+    ctx.terminal(`$ codex ${args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ")} < prompt\n`);
     const child = spawnCli(config.codex.bin, args, { cwd: ctx.workspacePath, preferCmdShim: true, env: codexEnvForHome(home) });
     child.stdin!.end(prompt);
 
@@ -567,9 +587,10 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
       }
     });
 
+    let timedOut = false;
     const timeout = setTimeout(() => {
+      timedOut = !stoppedReason; // 用户刚点了停止的算停止
       killProcessTree(child);
-      ctx.log(`codex 命令超时（${config.codex.timeoutSec}s），已终止进程`);
     }, config.codex.timeoutSec * 1000);
 
     child.on("error", (err) => {
@@ -584,17 +605,29 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
         ctx.agentMessage(`调用 Codex 失败：${err.message}`);
       }
       ctx.setStatus("failed");
-      resolve();
+      resolve([]);
     });
 
-    child.on("close", async (code) => {
+    onProcessDone(child, async (code) => {
       clearTimeout(timeout);
       cleanupRunningProcess();
       if (buffer.trim()) pendingLines.push(handleLine(ctx, buffer));
       await Promise.all(pendingLines);
       if (stoppedReason) {
         ctx.log(`codex 进程已停止：${stoppedReason}`);
-        resolve();
+        resolve([]);
+        return;
+      }
+      if (timedOut) {
+        ctx.agentMessage(`Codex 运行超时（${config.codex.timeoutSec}s），已终止。做到一半的改动可能已经写进工作区。`);
+        ctx.setStatus("failed");
+        resolve([]);
+        return;
+      }
+      const failed = code !== 0 ? codexFailedRequiredMcp(stderrBuf, required) : [];
+      if (failed.length) {
+        ctx.log(codexMcpFailureNote(stderrBuf, failed, (name) => mcpLabels.get(name) ?? name));
+        resolve(failed);
         return;
       }
       if (code !== 0 && !sawItem) {
@@ -606,9 +639,13 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
       } else if (code !== 0) {
         ctx.log(`codex 进程退出码 ${code}`);
       }
-      resolve();
+      resolve([]);
     });
   });
+
+  for (let failed = await run(requiredMcp); failed.length; failed = await run(requiredMcp)) {
+    requiredMcp = requiredMcp.filter((name) => !failed.includes(name));
+  }
 }
 
 /** 另外添加的 Codex 账号；不传就是默认账号（~/.codex，内置的 "codex"）。 */
@@ -727,20 +764,26 @@ export class CodexAdapter implements AgentAdapter {
 
   /**
    * 一次性问答用：只读沙箱、不绑定真实 Task，直接拿 agent_message 文本。
-   * 不经过审批闸门——纯文本规划请求，--sandbox read-only 已经限制了它不能改文件/跑危险命令。
+   * 不经过审批闸门——--sandbox read-only 限制了它不能改文件/跑危险命令，勾上的 MCP 工具直接放行。
    * 查不到/失败返回 null。
    */
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const notLoggedIn = this.notLoggedInMessage();
     if (notLoggedIn) throw new Error(notLoggedIn);
-    if (options?.mcpServers?.length) {
-      await ensureCodexMcpServersRegistered(options.mcpServers, (message) => console.warn(`[codex ask mcp] ${message}`), this.home);
-    }
-    const args = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--json"];
+    const mcpNames = options?.mcpServers?.length
+      ? await ensureCodexMcpServersRegistered(options.mcpServers, (message) => console.warn(`[codex ask mcp] ${message}`), this.home)
+      : [];
+    options?.signal?.throwIfAborted();
     const askModel = resolveCodexModel(options?.model, this.home).model;
-    if (askModel) args.push("-m", askModel);
-    args.push("-");
-    return new Promise((resolve, reject) => {
+    const mcpLabels = new Map((options?.mcpServers ?? []).map((server) => [safeMcpName(server.name), server.name]));
+    // required：让 Codex 等勾上的 MCP 启动完再开始（见 codexFailedRequiredMcp），起不来的去掉后重跑一次。
+    const run = (required: string[]): Promise<string | null> => new Promise((resolve, reject) => {
+      const args = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--json"];
+      // 聊天里没有地方点审批，Codex 会直接拒绝非只读的 MCP 工具：只给这次勾上的 MCP 免审批，命令和改文件仍被只读沙箱挡着。
+      for (const name of mcpNames) args.push("-c", `mcp_servers.${name}.default_tools_approval_mode=approve`);
+      for (const name of required) args.push("-c", `mcp_servers.${name}.required=true`);
+      if (askModel) args.push("-m", askModel);
+      args.push("-");
       let child;
       try {
         child = spawnCli(config.codex.bin, args, { cwd: askWorkDir(), preferCmdShim: true, env: codexEnvForHome(this.home) });
@@ -749,6 +792,7 @@ export class CodexAdapter implements AgentAdapter {
         return;
       }
       child.stdin!.end(prompt);
+      killOnAbort(options?.signal, child);
       let buffer = "";
       let reply = "";
       let stderr = "";
@@ -783,18 +827,23 @@ export class CodexAdapter implements AgentAdapter {
       });
       child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
       const timeout = setTimeout(() => {
-        child.kill();
+        killProcessTree(child);
         finish(() => (reply.trim() ? resolve(reply) : reject(new Error(`Codex ${ASK_TIMEOUT_SEC} 秒内没有回复，已超时`))));
       }, ASK_TIMEOUT_MS);
       child.on("error", (err) => finish(() => reject(new Error(`启动 Codex 失败：${err.message}`))));
-      child.on("close", (code) => {
+      onProcessDone(child, (code) => {
         finish(() => {
+          const failed = !reply.trim() && code !== 0 && !options?.signal?.aborted ? codexFailedRequiredMcp(stderr, required) : [];
           if (reply.trim()) resolve(reply);
-          else if (failure) reject(new Error(`Codex 调用失败：${failure}`));
+          else if (failed.length) {
+            console.warn(`[codex ask mcp] ${codexMcpFailureNote(stderr, failed, (name) => mcpLabels.get(name) ?? name)}`);
+            resolve(run(required.filter((name) => !failed.includes(name))));
+          } else if (failure) reject(new Error(`Codex 调用失败：${failure}`));
           else if (code !== 0) reject(cliAskError("Codex", code, stderr));
           else resolve(null);
         });
       });
     });
+    return run(mcpNames);
   }
 }

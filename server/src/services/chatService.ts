@@ -1,7 +1,8 @@
 import { replyDrafts } from "./replyDrafts.ts";
 import { nanoid } from "nanoid";
 import { db } from "../db/index.ts";
-import { expandPastedText } from "./pastedText.ts";
+import { bus } from "../eventBus.ts";
+import { PASTED_TEXT_RE, expandPastedText } from "./pastedText.ts";
 import { getAdapter } from "../adapters/registry.ts";
 import { resolveMcpServers } from "./mcpServerService.ts";
 import { buildLibraryContext } from "./resourceLibraryService.ts";
@@ -65,12 +66,27 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+/** 建的时候没起名：库里存空，第一句话到了再定；在那之前显示这个。 */
+export const UNNAMED_CHAT_TITLE = "新聊天";
+const AUTO_TITLE_MAX_CHARS = 30;
+
+/** 用一段话的第一行当聊天名称；只有图片或只有粘贴的长文本时返回空，等下一句。 */
+export function chatTitleFromMessage(text: string): string {
+  const line = text
+    .replace(PASTED_TEXT_RE, "")
+    .split("\n")
+    .map((item) => item.trim().replace(/^(?:[#>*-]+\s+)+/, "").replace(/\s+/g, " "))
+    .find(Boolean) ?? "";
+  const chars = [...line];
+  return chars.length > AUTO_TITLE_MAX_CHARS ? `${chars.slice(0, AUTO_TITLE_MAX_CHARS).join("")}…` : line;
+}
+
 function toChat(row: ChatRow): ChatConversation {
   return {
     id: row.id,
     agentId: row.agent_id,
     agentKind: row.agent_kind,
-    title: row.title,
+    title: row.title || UNNAMED_CHAT_TITLE,
     model: row.model ?? null,
     status: row.status ?? "idle",
     mcpServerIds: safeJsonParse(row.mcp_server_ids ?? "[]", []),
@@ -93,6 +109,20 @@ function toMessage(row: ChatMessageRow): ChatMessage {
   };
 }
 
+// 聊天有变化就说一声，别的设备上开着的聊天列表和聊天页据此刷新。紧挨着的几次（存消息 + 改状态）并成一次。
+const changedChats = new Set<string>();
+
+function announceChange(chatId: string): void {
+  if (changedChats.size === 0) {
+    setImmediate(() => {
+      const ids = [...changedChats];
+      changedChats.clear();
+      for (const id of ids) bus.emit("dashboard", { kind: "chat_changed", chatId: id });
+    });
+  }
+  changedChats.add(chatId);
+}
+
 function insertMessage(chatId: string, role: MessageRole, content: string, images: string[] = []): ChatMessage {
   const now = new Date().toISOString();
   const id = nanoid();
@@ -105,6 +135,7 @@ function insertMessage(chatId: string, role: MessageRole, content: string, image
     now
   );
   db.prepare("UPDATE chats SET updated_at = ? WHERE id = ?").run(now, chatId);
+  announceChange(chatId);
   return {
     id,
     chatId,
@@ -119,15 +150,16 @@ const HISTORY_MAX_MESSAGES = 20;
 const HISTORY_MAX_CHARS = 8000;
 const HISTORY_ITEM_CHARS = 1500;
 const CHAT_FAILURE_PREFIX = "调用失败：";
+const CHAT_STOPPED_TEXT = "已停止，这一轮还没有写出内容。";
 
 /**
  * 聊天的 ask() 是一次性调用，Agent 自己不记得前文，所以每轮把之前的对话带上：
  * 从最新往前取，最多 20 条、约 8000 字，单条过长截断，再按时间顺序排好。
  */
 export function formatChatHistory(messages: Pick<ChatMessage, "role" | "content" | "images">[]): string | null {
-  // 调用失败时存下来的「调用失败：…」只是给用户看的报错，不是 Agent 说的话，不带进历史。
+  // 「调用失败：…」「已停止…」只是给用户看的说明，不是 Agent 说的话，不带进历史。
   const conversation = messages.filter(
-    (message) => message.role === "user" || (message.role === "agent" && !message.content.startsWith(CHAT_FAILURE_PREFIX))
+    (message) => message.role === "user" || (message.role === "agent" && !message.content.startsWith(CHAT_FAILURE_PREFIX) && message.content !== CHAT_STOPPED_TEXT)
   );
   const picked: string[] = [];
   let used = 0;
@@ -179,6 +211,18 @@ export function buildChatPrompt(
 function setChatStatus(chatId: string, status: ChatStatus): void {
   const now = new Date().toISOString();
   db.prepare("UPDATE chats SET status = ?, updated_at = ? WHERE id = ?").run(status, now, chatId);
+  announceChange(chatId);
+}
+
+/** 正在回复的聊天，点「停止」时用 */
+const replying = new Map<string, AbortController>();
+
+/** 等结果，但点了「停止」就不再等：有的 Agent 收到停止要过一会儿才真正退出。 */
+function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("已停止")), { once: true });
+    work.then(resolve, reject);
+  });
 }
 
 export const chatService = {
@@ -191,12 +235,11 @@ export const chatService = {
     return row ? toChat(row) : null;
   },
 
-  createChat(input: { agentId: string; title: string; model?: string | null; mcpServerIds?: string[] }): ChatConversation {
+  createChat(input: { agentId: string; title?: string; model?: string | null; mcpServerIds?: string[] }): ChatConversation {
     const agent = getAdapter(input.agentId);
     if (!agent) throw new Error("找不到这个 Agent");
     if (!agent.isConfigured()) throw new Error("这个 Agent 还没有配置好");
-    const title = input.title.trim();
-    if (!title) throw new Error("聊天名称为必填项");
+    const title = input.title?.trim() ?? "";
     const role = agent.roleInfo ?? null;
     const model = input.model?.trim() || role?.model || null;
     const mcpServerIds = [...new Set(input.mcpServerIds ?? role?.mcpServerIds ?? [])];
@@ -217,6 +260,7 @@ export const chatService = {
       now,
       now
     );
+    announceChange(id);
     return this.getChat(id)!;
   },
 
@@ -227,6 +271,7 @@ export const chatService = {
     if (!chat) throw new Error("找不到这个聊天");
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET title = ?, updated_at = ? WHERE id = ?").run(trimmed, now, id);
+    announceChange(id);
     return { ...chat, title: trimmed, updatedAt: now };
   },
 
@@ -236,6 +281,7 @@ export const chatService = {
     const normalized = model?.trim() || null;
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET model = ?, updated_at = ? WHERE id = ?").run(normalized, now, id);
+    announceChange(id);
     return { ...chat, model: normalized, updatedAt: now };
   },
 
@@ -245,6 +291,7 @@ export const chatService = {
     const deduped = [...new Set(mcpServerIds)];
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET mcp_server_ids = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(deduped), now, id);
+    announceChange(id);
     return { ...chat, mcpServerIds: deduped, updatedAt: now };
   },
 
@@ -254,6 +301,7 @@ export const chatService = {
     const deduped = [...new Set(toolIds)];
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET tool_ids = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(deduped), now, id);
+    announceChange(id);
     return { ...chat, toolIds: deduped, updatedAt: now };
   },
 
@@ -263,6 +311,7 @@ export const chatService = {
     const deduped = [...new Set(skillIds)];
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET skill_ids = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(deduped), now, id);
+    announceChange(id);
     return { ...chat, skillIds: deduped, updatedAt: now };
   },
 
@@ -272,6 +321,7 @@ export const chatService = {
     const deduped = [...new Set(knowledgeIds)];
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET knowledge_ids = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(deduped), now, id);
+    announceChange(id);
     return { ...chat, knowledgeIds: deduped, updatedAt: now };
   },
 
@@ -283,12 +333,22 @@ export const chatService = {
     if (!agent.isConfigured()) throw new Error("这个 Agent 还没有配置好");
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET agent_id = ?, agent_kind = ?, model = NULL, updated_at = ? WHERE id = ?").run(agentId, agent.kind, now, id);
+    announceChange(id);
     return { ...chat, agentId, agentKind: agent.kind, model: null, updatedAt: now };
   },
 
   deleteChat(id: string): void {
     const result = db.prepare("DELETE FROM chats WHERE id = ?").run(id);
     if (result.changes === 0) throw new Error("找不到这个聊天");
+    replying.get(id)?.abort();
+    announceChange(id);
+  },
+
+  /** 停下正在写的回复，已经写出来的部分留着。返回 false：现在没有在回复。 */
+  stopReply(id: string): boolean {
+    const controller = replying.get(id);
+    controller?.abort();
+    return Boolean(controller);
   },
 
   listMessages(chatId: string): ChatMessage[] {
@@ -309,32 +369,55 @@ export const chatService = {
     if (!agent.ask) throw new Error("这个 Agent 暂不支持纯聊天");
 
     const history = this.listMessages(chatId);
+    const autoTitle = chatTitleFromMessage(text);
+    if (autoTitle) db.prepare("UPDATE chats SET title = ? WHERE id = ? AND title = ''").run(autoTitle, chatId);
     const userMessage = insertMessage(chatId, "user", text, images);
-    let answer: string | null = null;
     const imageNote = images.length > 0 ? `\n\n图片附件路径：\n${images.map((image, index) => `${index + 1}. ${image}`).join("\n")}` : "";
     const skillIds = [...new Set([...chat.skillIds, ...(agent.roleInfo?.skillIds ?? [])])];
     const skillAccess = agent.supportsMcp ? buildSkillReadAccess(skillIds) : null;
     const mcpServers = [...resolveMcpServers([...new Set([...chat.mcpServerIds, ...(agent.roleInfo?.mcpServerIds ?? [])])]), ...(skillAccess?.server ? [skillAccess.server] : [])];
+    const controller = new AbortController();
+    replying.set(chatId, controller);
+    const channel = `chat:${chatId}`;
+    // 这一轮结束后才到的片段不要，不然页面上会多出一个永远写不完的气泡
+    let open = true;
+    const close = () => {
+      open = false;
+      return replyDrafts.take(channel, "reply").trim();
+    };
+    let answer: string;
+    let status: ChatStatus = "idle";
     setChatStatus(chatId, "running");
     try {
       const prompt = buildChatPrompt({ ...chat, skillIds }, `${expandPastedText(text) || "请查看图片附件。"}${imageNote}`, history, agent.roleInfo?.knowledgeGroupIds ?? []);
-      answer = await agent.ask([skillAccess?.prompt, prompt].filter(Boolean).join("\n\n"), {
+      const asked = agent.ask([skillAccess?.prompt, prompt].filter(Boolean).join("\n\n"), {
         model: chat.model,
         mcpServers,
         images,
-        onDelta: (delta, options) => replyDrafts.push(`chat:${chatId}`, "reply", delta, options),
+        signal: controller.signal,
+        onDelta: (delta, options) => {
+          if (open) replyDrafts.push(channel, "reply", delta, options);
+        },
       });
-      const agentMessage = insertMessage(chatId, "agent", answer?.trim() || "没有返回内容");
-      setChatStatus(chatId, "idle");
-      return { userMessage, agentMessage };
+      answer = (await untilStopped(asked, controller.signal))?.trim() || "没有返回内容";
     } catch (err) {
-      answer = `${CHAT_FAILURE_PREFIX}${(err as Error).message}`;
-      const agentMessage = insertMessage(chatId, "agent", answer);
-      setChatStatus(chatId, "failed");
-      return { userMessage, agentMessage };
+      // 停止、断线时，已经写出来的文字留下
+      const written = close();
+      if (controller.signal.aborted) {
+        answer = written ? `${written}\n\n> 这一轮中途停了，上面是停下之前已经写出来的部分。` : CHAT_STOPPED_TEXT;
+      } else {
+        status = "failed";
+        const reason = (err as Error).message;
+        answer = written ? `${written}\n\n> 写到这里断了：${reason}` : `${CHAT_FAILURE_PREFIX}${reason}`;
+      }
     } finally {
-      replyDrafts.take(`chat:${chatId}`, "reply");
+      close();
+      replying.delete(chatId);
       skillAccess?.close();
     }
+    if (!this.getChat(chatId)) throw new Error("这个聊天已经删除了");
+    const agentMessage = insertMessage(chatId, "agent", answer);
+    setChatStatus(chatId, status);
+    return { userMessage, agentMessage };
   },
 };

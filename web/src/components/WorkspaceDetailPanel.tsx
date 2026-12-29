@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Workspace, WorkspaceResourcesInput } from "../api/types";
 import { KnowledgeGroupsTab, McpTab, SkillsTab, ToolsTab } from "./SelectionTabs";
+import { useUnsavedChanges } from "../hooks/useUnsavedChanges";
 import { confirmDialog, errorDialog, promptDialog } from "../utils/dialog";
 
 interface Props {
@@ -42,19 +43,18 @@ export function WorkspaceDetailPanel({ workspace, onBack, onWorkspacesChanged, o
   const [savedPrompt, setSavedPrompt] = useState("");
   const promptDirty = prompt !== savedPrompt;
 
-  useEffect(() => {
-    if (!promptDirty) return;
-    const preventUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", preventUnload);
-    return () => window.removeEventListener("beforeunload", preventUnload);
-  }, [promptDirty]);
-
-  const [accessPaths, setAccessPaths] = useState<string[]>([]);
+  const [accessPaths, setAccessPaths] = useState<string[]>(() => (workspace.accessPaths ?? []).filter((item) => !samePath(item, workspace.path)));
   const [newAccessPath, setNewAccessPath] = useState("");
   const [accessSaving, setAccessSaving] = useState(false);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [accessSaved, setAccessSaved] = useState(false);
   const [pathSaving, setPathSaving] = useState(false);
+  const savedAccessPaths = (workspace.accessPaths ?? [workspace.path]).filter((item) => !samePath(item, workspace.path));
+  const accessDirty = accessPaths.join("|") !== savedAccessPaths.join("|");
+  useUnsavedChanges(
+    promptDirty || accessDirty,
+    `工作区「${workspace.name}」的${[promptDirty && "上下文", accessDirty && "允许访问空间"].filter(Boolean).join("和")}`
+  );
 
   useEffect(() => {
     let cancelled = false;

@@ -346,6 +346,14 @@ html body {
   color: var(--rd-ink-3);
   font-size: 12px;
 }
+/* Agent 名字保持一行，地方不够时缩短后面的工作区名 */
+#root .task-row .sub {
+  flex-wrap: nowrap;
+}
+#root .task-row .sub > span:first-child {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 #root .workspace-tag {
   background: transparent;
   border: 0;
@@ -373,6 +381,7 @@ html body {
 #root .status-running .status-dot {
   background: var(--rd-accent);
 }
+#root .status-auto-retry .status-dot,
 #root .status-needs_approval .status-dot {
   background: var(--warning);
 }
@@ -610,6 +619,8 @@ html body {
   }
 }
 #root .composer-tool-button {
+  /* 旧样式把「添加附件」定死成 32 / 40 像素宽 */
+  width: auto;
   border: 0;
   background: transparent;
   color: var(--rd-ink-2);
@@ -1195,6 +1206,8 @@ html body {
 #root .meta-dropdown-panel .workspace-switch-panel + .pool-panel { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rd-line); }
 /* 任务头那一行原来是横向滚动条，会把下拉裁掉：改成放不下就换行 */
 #root .detail-header .meta-row { overflow: visible; flex-wrap: wrap; }
+/* 长说明自己折行：原来写死 360px、不许换行，手机上右边大半截看不到，电脑上灰底只盖住前半句 */
+#root .detail-header .meta-row > span:not(.meta-dropdown, .status-badge) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 #root .detail-header .meta-row > span.meta-dropdown { padding: 0; background: transparent; border: 0; }
 #root .detail-header .meta-dropdown-trigger {
   min-height: 22px; padding: 2px 8px; border: 0; border-radius: 6px;
@@ -1309,6 +1322,17 @@ html body {
 .pasted-text-chip span { color: var(--rd-ink-3); }
 .pasted-text-chip:hover { background: var(--rd-line-strong); }
 
+/* 最后一条回复下面：这一轮为什么没做完、什么时候自动重试 */
+#root .chat-failure-note {
+  margin: 12px 0 0;
+  color: var(--rd-ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#root .chat-failure-note.failed { color: var(--danger); }
+#root .chat-failure-note + .chat-response-actions { margin-top: 6px; }
+
 /* Task recovery actions live with the latest Agent response. */
 #root .chat-response-actions {
   display: flex;
@@ -1332,9 +1356,11 @@ html body {
   cursor: pointer;
 }
 #root .chat-response-action:hover:not(:disabled) { background: var(--rd-hover); color: var(--rd-ink); }
+#root .chat-response-action.approve { color: var(--rd-accent); }
 #root .chat-response-action:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 2px; }
 #root .chat-response-action:disabled { opacity: .5; cursor: default; }
 #root .chat-response-fallback { padding: 0 16px 12px; }
+#root .task-action-panel { border-color: var(--rd-line); background: var(--rd-raise); }
 #root .chat-bubble .task-action-panel { margin: 10px 0 0; }
 
 /* Money uses a static outline: no percentage is inferred without a total. */
@@ -1345,6 +1371,8 @@ html body {
 /* 手机、平板没有鼠标悬停：行尾的「…」菜单（置顶、归档、改名、删除）一直显示，不然根本找不到 */
 @media (hover: none) {
   #root .task-row-actions { opacity: 1; }
+  /* 长路径折行，不把整页撑宽 */
+  #root .workspace-detail-path { white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* 设置页「企业微信自建应用」的表单 */
@@ -1356,9 +1384,42 @@ html body {
 #root .wecom-app-help { font-size: 12px; line-height: 1.7; color: var(--rd-ink-2); padding: 8px 10px; border-radius: 8px; background: var(--bg-hover); overflow-wrap: anywhere; }
 #root .wecom-app-help code { font-family: var(--mono); font-size: 11.5px; }
 
+/* ---- 暗色下的 Agent 页、工作区页、列表里的小块：原来是旧的深蓝底，和任务、聊天页统一成中性灰。
+   底色在 global.css 里改成了颜色变量，这里是悬停、选中和卡片留白（留白和亮色一样） ---- */
+:root:not([data-theme="light"]) #root .sidebar-item:hover { border-color: transparent; background: var(--rd-hover); }
+:root:not([data-theme="light"]) #root .sidebar-item.selected { border-color: transparent; background: var(--rd-selected); }
+:root:not([data-theme="light"]) #root .agent-config-pane .config-section { border-radius: 10px; padding: 14px; }
+/* 角色页、新建 Agent 页、配置中心是平铺的，没有留白；有底色时字贴着边 */
+:root:not([data-theme="light"]) #root :is(.agent-create-pane, .onboarding-pane) .config-section { background: transparent; }
+:root:not([data-theme="light"]) #root .recent-task-row:hover { border-color: var(--rd-line-strong); background: var(--rd-raise); }
+:root:not([data-theme="light"]) #root .task-row .agent-chip { border-color: var(--rd-line); background: var(--rd-hover); color: var(--rd-ink-2); }
+:root:not([data-theme="light"]) #root .list-search input { background: transparent; color: var(--rd-ink); }
+:root:not([data-theme="light"]) #root .list-search input:not(:focus) { border-color: transparent; }
+:root:not([data-theme="light"]) #root .list-search input::placeholder { color: var(--rd-ink-3); }
+:root:not([data-theme="light"]) #root .usage-metric-row { border-color: var(--rd-line); background: var(--rd-panel); }
+:root:not([data-theme="light"]) #root .bottom-nav { border-color: var(--rd-line); }
+:root:not([data-theme="light"]) #root .usage-metric-row span { color: var(--rd-ink-3); }
+:root:not([data-theme="light"]) #root ::-webkit-scrollbar-thumb { background: rgb(255 255 255 / 18%); }
+/* 流程图的缩放按钮：组件自带白底，暗色下图标也是白的，看不见 */
+:root:not([data-theme="light"]) #root .react-flow__controls { --xy-controls-button-background-color: var(--rd-raise); --xy-controls-button-background-color-hover: color-mix(in srgb, var(--rd-raise) 88%, #fff); --xy-controls-button-border-color: var(--rd-line-strong); }
+/* 日期、时间框里的小图标是浏览器自带的，不说明是暗色就画成黑的 */
+:root:not([data-theme="light"]) #root input:is([type="date"], [type="time"], [type="datetime-local"]) { color-scheme: dark; }
+
 /* Task-level actions belong to the flow, leaving the view tabs uncluttered. */
 #root .flow-task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 #root .flow-task-actions > .task-action-panel { flex-basis: 100%; margin: 0; }
+/* 流程页的状态、产物、验收标签：字色原来只按暗色配，亮色下 1.3～3:1 看不清；这里都在 4.9:1 以上 */
+:root[data-theme="light"] #root .flow-status-running { color: var(--accent); }
+:root[data-theme="light"] #root :is(.flow-status-needs_approval, .flow-status-waiting, .flow-recovery-kind, .flow-review-changes_requested) { color: #92400e; }
+:root[data-theme="light"] #root :is(.flow-status-review, .flow-status-queued, .flow-recovery-human_handoff) { color: #0f766e; }
+:root[data-theme="light"] #root :is(.flow-status-done, .flow-review-approved) { color: #166534; }
+:root[data-theme="light"] #root :is(.flow-status-failed, .flow-status-stopped, .flow-status-cancelled, .flow-status-timed_out) { color: var(--danger); }
+:root[data-theme="light"] #root .flow-artifact-kind { color: #6d28d9; }
+/* Agent 页、角色页的「已配置」「可用」「需注意」也一样 */
+:root[data-theme="light"] #root :is(.config-state, .diagnostic-status).ok { color: #166534; }
+:root[data-theme="light"] #root :is(.config-state, .diagnostic-status).warn { color: #92400e; }
+:root[data-theme="light"] #root .flow-error { color: var(--danger) !important; }
+#root .flow-detail-panel > .flow-status { align-self: flex-start; }
 .settings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start; }
 .settings-category-nav { display: grid; gap: 5px; position: sticky; top: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-panel, var(--bg)); }
 .settings-category-nav button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 12px; text-align: left; background: transparent; color: var(--text-dim); border: 1px solid transparent; border-radius: 9px; cursor: pointer; }
@@ -1448,9 +1509,9 @@ button.model-chip:hover { border-color: var(--accent); }
 #root .image-wall-group > header span { flex: none; color: var(--rd-ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 #root .image-wall-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; }
 #root .image-tile { position: relative; min-width: 0; margin: 0; }
-/* 底色由「浅底 / 深底」决定，和整个界面是亮是暗无关 */
+/* 底色由「浅底 / 深底」决定（在上面看不见的图自动换另一种），和整个界面是亮是暗无关 */
 #root .image-tile-view { position: relative; display: block; width: 100%; aspect-ratio: 1; padding: 0; overflow: hidden; border: 1px solid var(--rd-line-strong); border-radius: 10px; background: #fff; color: #5d5d5d; font: inherit; cursor: zoom-in; }
-#root [data-backdrop="dark"] .image-tile-view { background: #1b1b1b; color: #bdbdbd; }
+#root .image-tile-view[data-backdrop="dark"] { background: #1b1b1b; color: #bdbdbd; }
 #root .image-tile-view:hover { border-color: var(--rd-ink-3); }
 #root .image-tile-view img { position: absolute; inset: 12px; width: calc(100% - 24px); height: calc(100% - 24px); object-fit: scale-down; }
 #root .image-tile-view img.fill { object-fit: contain; }
@@ -1461,10 +1522,14 @@ button.model-chip:hover { border-color: var(--accent); }
 #root .image-tile-pick::after { content: ""; position: absolute; inset: -9px; }
 #root .image-tile-pick:hover { border-color: #1a62d6; color: #1a62d6; }
 #root .image-tile.picked .image-tile-pick { border-color: #fff; background: #1a62d6; color: #fff; }
-#root .image-tile figcaption { display: flex; align-items: baseline; gap: 6px; padding: 6px 2px 0; font-size: 12px; line-height: 1.45; }
+#root .image-tile figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 6px 2px 0; font-size: 12px; line-height: 1.45; }
 /* 一批图的名字往往只有结尾的编号不一样，截成一行就分不清了，所以给两行 */
 #root .image-tile-name { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--rd-ink-2); }
 #root .image-tile-note { flex: none; color: var(--rd-ink-3); font-size: 11.5px; }
+/* 重名的图才有这一行 */
+#root .image-tile-folder { flex: 0 0 100%; display: flex; align-items: center; gap: 4px; min-width: 0; margin-top: -4px; color: var(--rd-ink-3); font-size: 11.5px; }
+#root .image-tile-folder svg { flex: none; }
+#root .image-tile-folder span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #root .image-wall-missing { margin: 0; padding: 0 16px 24px; color: var(--rd-ink-3); font-size: 12px; line-height: 1.6; }
 #root .image-wall-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 16px 0; color: var(--warning); font-size: 13px; }
 
@@ -1492,7 +1557,8 @@ button.model-chip:hover { border-color: var(--accent); }
   #root .image-wall-grid { grid-template-columns: repeat(auto-fill, minmax(102px, 1fr)); gap: 12px 8px; }
   #root .image-tile-view img { inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); }
   #root .image-tile-pick { top: 5px; left: 5px; min-width: 24px; height: 24px; padding: 0 4px; border-radius: 12px; }
-  #root .image-tile figcaption { flex-direction: column; gap: 0; }
+  #root .image-tile figcaption { flex-flow: column nowrap; gap: 0; }
+  #root .image-tile-folder { flex: none; max-width: 100%; margin-top: 0; }
   #root .image-wall-missing { padding: 0 12px 20px; }
   #root .image-wall-stale { margin: 10px 12px 0; }
   /* 大图底下这一排要一直是一行：折成两行会把图往上顶 */

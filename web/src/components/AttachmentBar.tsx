@@ -1,6 +1,7 @@
 import { forwardRef, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { uploadImageFiles } from "../utils/attachments";
 import { errorDialog } from "../utils/dialog";
+import { LOAD_NOW } from "../utils/imagePriority";
 
 function basename(p: string): string {
   return p.split(/[\\/]/).pop() ?? p;
@@ -78,7 +79,7 @@ export function AttachmentChips({ images, onChange }: { images: string[]; onChan
     <div className="attachment-bar">
       {images.map((img, i) => (
         <span key={img + i} className="attachment-preview" title={img}>
-          <img src={attachmentUrl(img)} alt={basename(img)} />
+          <img {...LOAD_NOW} src={attachmentUrl(img)} alt={basename(img)} />
           <span>{basename(img)}</span>
           <button type="button" onClick={() => onChange(images.filter((_, idx) => idx !== i))}>
             ×

@@ -65,16 +65,83 @@ export function orderTargetsByQuota(targets: TaskFailoverTarget[], expiresOn: (a
 
 export function routeKey(target: TaskFailoverTarget): string { return JSON.stringify([target.agentId, target.model || ""]); }
 
-export function classifyFailoverError(text: string): { kind: string; reason: string } | null {
+export interface TaskFailure {
+  kind: "eligibility" | "quota" | "rate_limit" | "authentication" | "model" | "time_limit" | "not_running" | "busy" | "network" | "other";
+  /** 写给用户看的一句话 */
+  reason: string;
+}
+
+/** 过一会儿再试多半就好的失败。额度、登录、模型不对、跑满时限这些，再试只会再失败一次或白花额度。 */
+export function isTemporaryFailure(failure: TaskFailure): boolean {
+  return failure.kind === "busy" || failure.kind === "network" || failure.kind === "rate_limit";
+}
+
+/** 换个 Agent / 模型可能就好的失败；认不出来的（代码写错之类）返回 null，不换。 */
+export function classifyFailoverError(text: string): TaskFailure | null {
+  const failure = classifyFailure(text);
+  return failure && failure.kind !== "time_limit" && failure.kind !== "not_running" ? failure : null;
+}
+
+function classifyFailure(text: string): TaskFailure | null {
+  // Xgent 自己到时限结束的（「命令超时（6000s），已终止进程」）；模型服务那边的 idle timeout 算网络问题，在后面
+  const limit = /超时（(\d+)\s*s）/.exec(text);
+  if (limit) return { kind: "time_limit", reason: `跑满了单次时限（${durationLabel(Number(limit[1]))}），被停了下来` };
   if (/user location is not supported|location[^\n]{0,40}not eligible|LOCATION_NOT_ELIGIBLE/i.test(text)) return { kind: "eligibility", reason: "平台拒绝当前地区或账号资格" };
   if (/insufficient_quota|quota[_\s-]*(?:exceeded|exhausted)|exceeded (?:your )?(?:current )?quota|usage_limit_reached|usage limit (?:reached|exceeded)|resource_exhausted|you[’']?ve hit your[^\n]*(?:limit)|you have hit your[^\n]*limit|(?:credits?|balance)[^\n]*(?:insufficient|exhausted)|额度[^\n]{0,12}(?:不足|耗尽|用完)|余额不足|已达到使用限额/i.test(text)) return { kind: "quota", reason: "账号或模型额度不足" };
   if (/rate_limit_exceeded|too many requests|rate limit|HTTP\s*429/i.test(text)) return { kind: "rate_limit", reason: "平台请求限流" };
   if (/Verification Required|VALIDATION_REQUIRED|authentication required|login_required|需要先登录|尚未登录|登录已失效/i.test(text)) return { kind: "authentication", reason: "账号需要登录或验证" };
   if (/model_not_found|model_not_in_accessible_catalog|unknown model id|model[^\n]{0,60}not supported/i.test(text)) return { kind: "model", reason: "所选模型不可用" };
+  if (/ECONNREFUSED|对方没有开着|没找到正在运行的/i.test(text)) return { kind: "not_running", reason: "连不上：对方没有开着，或者地址、端口填错了" };
+  if (/overloaded|high traffic|no capacity available|at capacity|\(code 503\)|service unavailable|bad gateway|gateway time-?out|internal server error|server_error|(?:HTTP|status|API Error:?|code)\s*:?\s*5(?:0[0234]|2\d)\b|(?:服务|系统|服务器|模型)(?:正|当前)?(?:繁忙|过载)/i.test(text)) return { kind: "busy", reason: "对方服务器正忙" };
+  if (/network (?:issue|error)|fetch failed|ECONNRESET|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|UND_ERR_|socket hang up|stream (?:idle timeout|disconnected|closed|error)|connection (?:reset|closed|aborted|error|timed out|lost)|error sending request|context deadline exceeded|的连接断了|一直没有回应|回到一半停住了|连不上[^\n]{0,60}(?:没有响应|找不到这个地址)/i.test(text)) return { kind: "network", reason: "网络断了，或者对方一直没有回应" };
   return null;
 }
 
-export interface FailoverState { switches: number; attempted: string[]; sourceRunId: string | null; handledRunId: string | null; reason: string | null }
+function durationLabel(seconds: number): string {
+  return seconds >= 60 ? `${Math.round(seconds / 60)} 分钟` : `${seconds} 秒`;
+}
+
+/** 看着像在说「为什么没成」；不像的话多半只是 Agent 平常说的话，不能当成失败原因。 */
+const LOOKS_LIKE_ERROR = /失败|报错|错误|无法|不能|没有(?:指定|登录|找到|收到|完成)|尚未|还没(?:登录|装|有)|找不到|不存在|超时|中途退出|超过|拒绝|error|fail|exception|denied|not found|invalid/i;
+
+/** 这一轮为什么失败，一句话。error 是程序给的错误；没有的话看 Agent 失败前说的最后一段话。 */
+export function explainFailure(error: string | null | undefined, lastReply = ""): TaskFailure {
+  const clean = (error?.trim() || lastReply).replace(/^【[^】\n]*】\s*/, "").trim();
+  const known = classifyFailure(clean);
+  if (known) return known;
+  if (!error?.trim() && !LOOKS_LIKE_ERROR.test(clean.slice(0, 400))) return { kind: "other", reason: "Agent 没说原因，可以看对话和「终端」里最后的内容" };
+  const line = clean.split("\n").map((part) => part.trim()).filter(Boolean).slice(0, 2).join(" ");
+  return { kind: "other", reason: line.length > 160 ? `${line.slice(0, 160)}…` : line };
+}
+
+/** 自动重试前各等多少秒，有几个就最多重试几次。AGENTHUB_AUTO_RETRY=0 关掉。 */
+export function autoRetryDelays(value = process.env.AGENTHUB_AUTO_RETRY): number[] {
+  const delays = (value?.trim() || "60,180").split(",").map(Number);
+  return delays.every((seconds) => seconds > 0 && seconds <= 3600) ? delays : [];
+}
+
+/** 对方忙、断网时的自动重试，记在子任务的 failover_state 里。at 是下次重试的时间，null 表示没在等。 */
+export interface AutoRetryState {
+  count: number;
+  /** 哪一次失败安排的 */
+  runId: string;
+  /** 第一次失败的那一轮：重试时把它的原话再发一遍 */
+  sourceRunId: string;
+  at: string | null;
+  reason: string;
+}
+
+/** 这个任务里正等着自动重试的那一步（有几个就取最早的）。 */
+export function pendingAutoRetry(taskId: string): AutoRetryState | null {
+  const rows = db.prepare(`SELECT id FROM subtasks WHERE task_id = ? AND ${PENDING_AUTO_RETRY_SQL}`).all(taskId) as { id: string }[];
+  const waiting = rows.map((row) => readFailoverState(row.id).retry).filter((retry): retry is AutoRetryState => Boolean(retry?.at));
+  return waiting.sort((a, b) => a.at!.localeCompare(b.at!))[0] ?? null;
+}
+
+/** subtasks 表里正等着自动重试的行 */
+export const PENDING_AUTO_RETRY_SQL = `failover_state LIKE '%"at":"%'`;
+
+export interface FailoverState { switches: number; attempted: string[]; sourceRunId: string | null; handledRunId: string | null; reason: string | null; retry?: AutoRetryState }
 export function readFailoverState(subtaskId: string): FailoverState {
   const row = db.prepare("SELECT failover_state FROM subtasks WHERE id = ?").get(subtaskId) as { failover_state?: string } | undefined;
   try {

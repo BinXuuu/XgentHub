@@ -410,7 +410,7 @@ export function Sidebar({
           <div style={{ display: "flex", gap: 6 }}>
             <input
               className="field"
-              placeholder="本机路径，如 D:\\code\\myrepo"
+              placeholder="本机路径，如 D:\code\myrepo"
               value={path}
               onChange={(e) => setPath(e.target.value)}
               style={{ flex: 1 }}

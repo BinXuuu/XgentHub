@@ -3,7 +3,7 @@ import type { NotificationItem, TaskEvent } from "./types.ts";
 
 // 全局事件总线：
 // - task:<taskId>  用于单个任务的 SSE 订阅（Chat/Events/Terminal/Diff 等 tab）
-// - dashboard      用于首页任务列表/审批队列的实时刷新
+// - dashboard      用于首页任务列表/审批队列、聊天列表和聊天页的实时刷新
 class Bus extends EventEmitter {
   constructor() {
     super();

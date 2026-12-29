@@ -1,4 +1,5 @@
 import { useState, type DragEvent } from "react";
+import { LOAD_NOW } from "../utils/imagePriority";
 
 function nameOf(src: string, alt?: string): string {
   if (alt) return alt;
@@ -34,7 +35,7 @@ export function ChatImage({ src, alt, title, link = false }: { src: string; alt?
     const type = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : `image/${ext}`;
     event.dataTransfer.setData("DownloadURL", `${type}:${name.replace(/:/g, "_")}:${absolute}`);
   };
-  const img = <img src={src} alt={name} title={title} onError={() => setMissing(true)} onDragStart={link ? undefined : onDragStart} />;
+  const img = <img {...LOAD_NOW} src={src} alt={name} title={title} onError={() => setMissing(true)} onDragStart={link ? undefined : onDragStart} />;
   return link ? (
     <a href={src} target="_blank" rel="noreferrer" title={title} onDragStart={onDragStart}>
       {img}

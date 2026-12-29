@@ -2,7 +2,7 @@ import { config } from "../config.ts";
 import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
-import { httpAskError, networkAskError } from "./askErrors.ts";
+import { askSignal, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import { dropOllamaImages, IMAGES_DROPPED_NOTICE, readChatImages, withImageFallback } from "./chatImages.ts";
 import type { OllamaChatMessage } from "./chatImages.ts";
 import { askWithImages, type ChatImage } from "./chatImages.ts";
@@ -141,7 +141,7 @@ function userMessage(prompt: string, images: ChatImage[]): ChatMessage {
   return { role: "user", content: prompt, ...(images.length ? { images: images.map((image) => image.base64) } : {}) };
 }
 
-async function askOnce(prompt: string, images: ChatImage[], requestedModel?: string | null): Promise<string | null> {
+async function askOnce(prompt: string, images: ChatImage[], requestedModel?: string | null, stop?: AbortSignal): Promise<string | null> {
   const model = requestedModel || config.ollama.defaultModel;
   if (!model) throw new Error("Ollama 没有指定模型：请选一个已安装的模型，或设置 OLLAMA_MODEL");
   let res: Response;
@@ -150,6 +150,7 @@ async function askOnce(prompt: string, images: ChatImage[], requestedModel?: str
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, messages: [userMessage(prompt, images)], stream: false }),
+      signal: askSignal(stop),
     });
   } catch (err) {
     throw networkAskError("Ollama", err);
@@ -166,13 +167,14 @@ async function askWithTools(
   images: ChatImage[],
   mcpServers: McpServerSpec[],
   requestedModel?: string | null,
-  onDelta?: AskOptions["onDelta"]
+  onDelta?: AskOptions["onDelta"],
+  stop?: AbortSignal
 ): Promise<string | null> {
   const model = requestedModel || config.ollama.defaultModel;
   if (!model) throw new Error("Ollama 没有指定模型：请选一个已安装的模型，或设置 OLLAMA_MODEL");
   const host: ToolHost & { replyDelta?: AskOptions["onDelta"] } = { log: (message) => console.warn(`[聊天工具] ${message}`), terminal: () => {}, replyDelta: onDelta };
   const toolSet = await openToolSet(host, mcpServers);
-  const signal = AbortSignal.timeout(10 * 60_000);
+  const signal = askSignal(stop);
   try {
     const system = toolsPrompt(toolSet);
     const { turn, used } = await runToolLoop<OllamaLoopMessage>({
@@ -185,6 +187,8 @@ async function askWithTools(
       ...ollamaLoopMessages,
     });
     return turn.content.trim() ? `${turn.content}${usedToolsNote(used)}` : null;
+  } catch (err) {
+    throw streamAskError("Ollama", err);
   } finally {
     toolSet.close();
   }
@@ -239,7 +243,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
     if (controller.signal.aborted) return;
     ctx.log(`调用 Ollama 失败：${(err as Error).message}`);
     ctx.agentMessage(
-      `无法连接 Ollama（${config.ollama.baseUrl}）：${(err as Error).message}\n` +
+      `无法连接 Ollama（${config.ollama.baseUrl}）：${streamAskError("Ollama", err).message}\n` +
         `请确认本机已经 \`ollama serve\`，且模型 "${model}" 已经 \`ollama pull\` 过。`
     );
     ctx.setStatus("failed");
@@ -284,7 +288,8 @@ export class OllamaAdapter implements AgentAdapter {
 
   async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     return askWithImages(options?.images, "Ollama", (images) =>
-      options?.mcpServers?.length || options?.onDelta ? askWithTools(prompt, images, options.mcpServers ?? [], options.model, options.onDelta) : askOnce(prompt, images, options?.model)
+      options?.mcpServers?.length || options?.onDelta ? askWithTools(prompt, images, options.mcpServers ?? [], options.model, options.onDelta, options.signal) : askOnce(prompt, images, options?.model, options?.signal),
+      options?.signal
     );
   }
 

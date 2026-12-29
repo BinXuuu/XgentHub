@@ -9,10 +9,10 @@ import type { McpServerSpec } from "./types.ts";
  * 大概率也认这个格式。写到临时目录，按次传入、用完即删，不碰任何 CLI 自己的持久配置。
  * Claude Code adapter 和自定义 CLI Agent（配了 mcpArgTemplate 的）共用这一份。
  */
-export function writeTempMcpConfigFile(label: string, servers: McpServerSpec[]): string {
+export function writeTempMcpConfigFile(label: string, servers: McpServerSpec[], nameOf: (name: string) => string = (name) => name): string {
   const mcpServers: Record<string, unknown> = {};
   for (const server of servers) {
-    mcpServers[server.name] =
+    mcpServers[nameOf(server.name)] =
       server.transport === "http"
         ? { type: "http", url: server.url, ...(server.headers && Object.keys(server.headers).length ? { headers: server.headers } : {}) }
         : { command: server.command, args: server.args ?? [], ...(server.env && Object.keys(server.env).length ? { env: server.env } : {}) };

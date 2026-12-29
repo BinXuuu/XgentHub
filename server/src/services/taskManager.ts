@@ -1,4 +1,4 @@
-import { DEFAULT_FAILOVER_POLICY, parseFailoverPolicy, validateFailoverPolicy, classifyFailoverError, routeKey, readFailoverState, writeFailoverState, clearFailoverState, orderTargetsByQuota, type FailoverState } from "./taskFailoverService.ts";
+import { DEFAULT_FAILOVER_POLICY, autoRetryDelays, explainFailure, isTemporaryFailure, pendingAutoRetry, PENDING_AUTO_RETRY_SQL, type AutoRetryState, type TaskFailure, parseFailoverPolicy, validateFailoverPolicy, classifyFailoverError, routeKey, readFailoverState, writeFailoverState, clearFailoverState, orderTargetsByQuota, type FailoverState } from "./taskFailoverService.ts";
 import { autoPickPreference } from "./quotaPriorityService.ts";
 import type { TaskFailoverPolicy, TaskFailoverTarget, TaskRun } from "../types.ts";
 import fs from "node:fs";
@@ -30,7 +30,7 @@ import * as queueDb from "./queueService.ts";
 import { deleteAttachmentFile } from "./attachmentService.ts";
 import { expandPastedText } from "./pastedText.ts";
 import { isAgentHidden, unhideAgent } from "./agentVisibilityService.ts";
-import { emitTaskEvent, emitTaskStatusChanged, recordDomainEvent } from "./eventService.ts";
+import { appendTaskOutput, emitTaskEvent, emitTaskStatusChanged, flushTaskOutput, recordDomainEvent } from "./eventService.ts";
 import {
   deleteAlwaysAllowRule,
   ensureAlwaysAllowRule,
@@ -47,7 +47,7 @@ import { createPlannedSubtasks, createPlannedSubtasksFromPlan, isPlanSummarySubt
 import { resolveMcpServers } from "./mcpServerService.ts";
 import { buildLibraryContext } from "./resourceLibraryService.ts";
 import { buildSkillReadAccess } from "./skillAccessService.ts";
-import { isImageFile } from "./filePreviewService.ts";
+import { isImageFile, type PreviewFolders } from "./filePreviewService.ts";
 import {
   createSnapshot,
   deleteTaskSnapshots,
@@ -115,6 +115,15 @@ function parseSplitAgentPool(raw: unknown): string[] | null {
   }
 }
 
+function hasConversation(taskId: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM task_messages WHERE task_id = ? AND role <> 'system' LIMIT 1").get(taskId));
+}
+
+function autoRetryView(taskId: string): Task["autoRetry"] {
+  const retry = pendingAutoRetry(taskId);
+  return retry ? { at: retry.at!, attempt: retry.count, max: autoRetryDelays().length, reason: retry.reason } : null;
+}
+
 function rowToTask(row: any): Task {
   return {
     id: row.id,
@@ -124,6 +133,8 @@ function rowToTask(row: any): Task {
     title: row.title,
     prompt: row.prompt,
     status: row.status,
+    notStarted: row.status === "stopped" && !hasConversation(row.id),
+    autoRetry: row.status === "failed" ? autoRetryView(row.id) : null,
     sessionKey: row.session_key,
     model: row.model ?? null,
     permissionMode: row.permission_mode ?? "supervised",
@@ -302,7 +313,7 @@ function pasteOptions(adapter: AgentAdapter): { canReadFiles: boolean } {
 
 /** Xgent 自己以用户身份记下的提示（派发子任务、交给汇总、重启后接着做），不是用户真的说的话。 */
 function isDispatchNotice(content: string): boolean {
-  return /^(派发子任务给 |所有子任务都完成了，交给 |（Xgent 服务刚才重启了)/.test(content.trim());
+  return /^(派发子任务给 |所有子任务都完成了，交给 |（Xgent 服务刚才重启了|自动重试（第 )/.test(content.trim());
 }
 
 function clipTitle(text: string, length = 72): string {
@@ -368,6 +379,8 @@ class TaskManager {
   private skillReaders = new Map<string, { taskId: string; close(): void }>();
   /** 服务重启时还在跑的拆分子任务（任务 id → 子任务 id），给「重启后自动接着做」逐个接上用。 */
   private interruptedSubtasks = new Map<string, string[]>();
+  /** 用户点了停止、还没停完的那些轮 */
+  private stoppingRuns = new Set<string>();
 
   // ---- listAgents / listWorkspaces：与 adapter registry / workspace store 对接 ----
   listAgents(): AgentDescriptor[] {
@@ -511,11 +524,13 @@ class TaskManager {
   }
 
   listEvents(taskId: string): TaskEvent[] {
+    flushTaskOutput(taskId);
     const rows = db.prepare("SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC, rowid ASC").all(taskId) as any[];
     return rows.map(rowToEvent);
   }
 
   listDomainEvents(taskId: string): DomainEvent[] {
+    flushTaskOutput(taskId);
     const rows = db.prepare("SELECT * FROM domain_events WHERE task_id = ? ORDER BY created_at ASC, rowid ASC").all(taskId) as any[];
     return rows.map((row) => ({
       id: row.id,
@@ -700,7 +715,7 @@ class TaskManager {
       mcpServers: [...resolveMcpServers(resources.mcpServerIds, { workspacePath: workDir }), ...(skillAccess?.server ? [skillAccess.server] : [])],
 
       log: (message: string) => insertEvent("log", { message }),
-      terminal: (chunk: string) => insertEvent("terminal", { chunk }),
+      terminal: (chunk: string) => appendTaskOutput({ taskId: task.id, runId, chunk }),
       // 并行时几个子任务的回复会交错出现在对话里，前面标上是哪个子任务、哪个 Agent。
       replyDelta: (delta: string, options?: { restart?: boolean }) => {
         if (taskStillExists()) replyDrafts.push(draftChannel, draftKey, delta, { ...options, label: draftLabel });
@@ -852,7 +867,7 @@ class TaskManager {
           });
         });
       },
-      setStatus: (status) => this.setStatus(task.id, status, runId),
+      setStatus: (status, reason) => this.setStatus(task.id, status, runId, status === "failed" ? reason : null),
       setSessionKey: (sessionKey: string) => {
         if (sentContext) this.rememberSentContext(sessionKey, sentContext.record);
         if (!subtaskRun) db.prepare("UPDATE tasks SET session_key = ? WHERE id = ?").run(sessionKey, task.id);
@@ -933,8 +948,13 @@ class TaskManager {
       // accept that short provider rejection as a completed subtask.
       if (reply.length < 1200 && /^(?:⚠️?\s*)?(?:you[’']?ve hit your|you have hit your|you exceeded your current quota|insufficient_quota|quota (?:exceeded|exhausted)|resource_exhausted|Verification Required|FAILED_PRECONDITION|PERMISSION_DENIED)/i.test(reply)) {
         const rejection = classifyFailoverError(reply);
-        if (rejection) { status = "failed"; error = rejection.reason; }
+        if (rejection) { status = "failed"; error = reply; }
       }
+    }
+    if (runId && status === "failed") {
+      const failure = explainFailure(error, this.lastAgentReply(runId));
+      const retries = this.planAutoRetry(taskId, runId, failure);
+      error = retries ? `${failure.reason}（已自动重试 ${retries} 次）` : failure.reason;
     }
     orchestrator.updateRunStatus({ taskId, status, runId, error });
 
@@ -967,6 +987,104 @@ class TaskManager {
     if (aggregate.nextRunnableSubtask) this.maybeAutoAdvancePlan(taskId);
   }
 
+  /** 失败的这一步能换成谁：拆分任务的子任务用子 Agent 名单（要开自动换）；总管家和没拆分的任务里「转交」出来的那一步用总管家名单。 */
+  private failoverCandidates(task: Task, subtask?: Subtask): TaskFailoverTarget[] {
+    const policy = task.failoverPolicy ?? DEFAULT_FAILOVER_POLICY;
+    if (subtask?.parentSubtaskId && task.autoAdvancePlan) return policy.mode === "auto" ? policy.targets : [];
+    return policy.coordinatorTargets ?? [];
+  }
+
+  /**
+   * 对方忙、断网这类过一会儿就好的失败：排一次自动重试，任务先不通知「失败」。
+   * 返回在这之前已经自动重试过几次（刚失败、不该重试的都是 0）。
+   */
+  private planAutoRetry(taskId: string, runId: string, failure: TaskFailure): number {
+    const task = this.getTask(taskId);
+    const run = listTaskRuns(taskId).find((item) => item.id === runId);
+    if (!task || !run) return 0;
+    const subtask = listSubtasks(taskId).find((item) => item.id === run.subtaskId) ?? ensurePrimarySubtask(task);
+    const state = readFailoverState(subtask.id);
+    if (state.retry?.runId === runId) return state.retry.count - 1;
+    const done = state.retry?.count ?? 0;
+    const delay = autoRetryDelays()[done];
+    if (
+      delay === undefined ||
+      !isTemporaryFailure(failure) ||
+      // 用户已经点了停止，只是 Agent 收尾时又报了个错
+      run.status === "stopped" ||
+      this.stoppingRuns.has(runId) ||
+      // Grok Bot 的消息可能已经送到云端，重发会让它再做一遍
+      run.agentKind === "grok-bot" ||
+      // 限流有别的 Agent 可换就直接换，不用等
+      (failure.kind === "rate_limit" && this.failoverCandidates(task, subtask).length > 0)
+    ) return done;
+    const retry: AutoRetryState = {
+      count: done + 1,
+      runId,
+      sourceRunId: state.retry?.sourceRunId ?? runId,
+      at: new Date(Date.now() + delay * 1000).toISOString(),
+      reason: failure.reason,
+    };
+    writeFailoverState(subtask.id, { ...state, retry });
+    const what = subtask.parentSubtaskId ? `「${subtask.title}」` : "这一轮";
+    this.recordSystemMessage(
+      taskId,
+      `${what}没做完：${failure.reason}。${delay >= 60 ? `${Math.round(delay / 60)} 分钟` : `${delay} 秒`}后自动重试（第 ${retry.count}/${autoRetryDelays().length} 次）。`
+    );
+    setTimeout(() => {
+      try {
+        this.runAutoRetry(taskId, subtask.id, runId);
+      } catch (err) {
+        console.warn(`[task ${taskId}] 自动重试出错：${(err as Error).message}`);
+      }
+    }, delay * 1000).unref();
+    return done;
+  }
+
+  /** 时间到了：用户期间没有取消、没有自己重试或发消息（那些都会清掉 at），就接着做。 */
+  private runAutoRetry(taskId: string, subtaskId: string, runId: string): void {
+    const task = this.getTask(taskId);
+    const subtask = listSubtasks(taskId).find((item) => item.id === subtaskId);
+    const state = readFailoverState(subtaskId);
+    const retry = state.retry;
+    if (!task || !subtask || !retry?.at || retry.runId !== runId) return;
+    writeFailoverState(subtaskId, { ...state, retry: { ...retry, at: null } });
+    const label = `自动重试（第 ${retry.count}/${autoRetryDelays().length} 次）`;
+    const caution =
+      `上一轮因为「${retry.reason}」中断了，这是自动重试。先看一下现在做到哪了：已经做完的不要重做，只把没做完的做完；` +
+      "不要重复执行已经成功的发送、发布、支付、提交或部署，拿不准是否执行过就先问用户。";
+    recordAudit({ actor: "system:auto_retry", agentId: task.agentId, taskId, action: "auto_retry", detail: { subtaskId, fromRunId: runId, reason: retry.reason, attempt: retry.count } });
+    try {
+      // 拆分出来的步骤按原来的指令重做；主 Agent 和「转交」出来的那一步接着任务自己的会话做
+      if (subtask.parentSubtaskId && !subtask.title.startsWith("转交：")) {
+        this.retryNotes.set(subtaskId, caution);
+        db.prepare("UPDATE subtasks SET status = 'queued', updated_at = ? WHERE id = ?").run(now(), subtaskId);
+        this.recordSystemMessage(taskId, `${label}：「${subtask.title}」`);
+        if (task.autoAdvancePlan) this.dispatchRunnableSubtasks(taskId, "system:auto_retry");
+        else this.startSubtask(task, { ...subtask, status: "queued" }, {}, "system:auto_retry");
+        return;
+      }
+      if (this.activeRunCount(taskId) > 0) return;
+      const request = db.prepare("SELECT prompt, images FROM agent_requests WHERE target_run_id = ?").get(retry.sourceRunId) as { prompt: string; images: string | null } | undefined;
+      const prompt = request ? `${caution}\n\n上一轮的要求：\n${request.prompt}` : caution;
+      this.dispatchContinue(taskId, prompt, parseJsonColumn<string[]>(request?.images) ?? [], "system:auto_retry", "retry", runId, `${label}：接着把上一轮没做完的做完`);
+    } catch (err) {
+      const reason = (err as Error).message;
+      this.recordSystemMessage(taskId, `${label}没能开始：${reason}`);
+      this.recordStatusSideEffects(taskId, "failed", `${retry.reason}，自动重试也没能开始：${reason}`);
+    }
+  }
+
+  /** 用户自己接手了（发消息、重试、换人、停止）：不再自动重试，次数也重新算。返回刚才有没有在等。 */
+  private cancelAutoRetry(taskId: string): boolean {
+    const waiting = pendingAutoRetry(taskId) !== null;
+    for (const subtask of listSubtasks(taskId)) {
+      const { retry, ...state } = readFailoverState(subtask.id);
+      if (retry) writeFailoverState(subtask.id, state);
+    }
+    return waiting;
+  }
+
   setFailoverPolicy(taskId: string, value: unknown, actor: string): Task {
     const task = this.getTask(taskId);
     if (!task) throw new Error("任务不存在");
@@ -992,18 +1110,16 @@ class TaskManager {
       this.recoverCoordinatorFailure(task, run);
       return;
     }
+    const state = readFailoverState(subtask.id);
+    if (["done", "review"].includes(run.status) && state.retry) writeFailoverState(subtask.id, { ...state, retry: undefined });
     if (run.status !== "failed" || subtask.status !== "failed") return;
     const failure = classifyFailoverError(`${run.error || ""}\n${this.lastAgentReply(runId)}`);
-    if (!failure) return;
-    const state = readFailoverState(subtask.id);
-    if (state.handledRunId === runId) return;
+    if (!failure || state.handledRunId === runId || state.retry?.at) return;
     this.markFailoverAttempt(state, run, subtask.model ?? null, failure);
     writeFailoverState(subtask.id, state);
-    if (!run.error) db.prepare("UPDATE task_runs SET error = ? WHERE id = ?").run(failure.reason, runId);
     const policy = task.failoverPolicy ?? DEFAULT_FAILOVER_POLICY;
     const hint = `子任务「${subtask.title}」因${failure.reason}失败。可在流程中选中这一步，选择其他 Agent / 模型后重做；已完成的其他步骤会保留。`;
-    // 拆分任务的子任务用子 Agent 名单（要开自动换）；没拆分的任务里「转交」出来的那一步算总管家的，用总管家名单
-    const candidates = task.autoAdvancePlan ? (policy.mode === "auto" ? policy.targets : []) : policy.coordinatorTargets ?? [];
+    const candidates = this.failoverCandidates(task, subtask);
     if (!candidates.length) { this.recordSystemMessage(taskId, hint); return; }
     if (state.switches >= policy.maxSwitches) {
       this.recordSystemMessage(taskId, `${hint} 已达到每步 ${policy.maxSwitches} 次自动切换上限，停止自动尝试。`);
@@ -1042,17 +1158,18 @@ class TaskManager {
   private recoverCoordinatorFailure(task: Task, run: TaskRun): void {
     const primary = ensurePrimarySubtask(task);
     if (run.status !== "failed") {
-      if (["done", "review"].includes(run.status) && readFailoverState(primary.id).switches > 0) clearFailoverState(primary.id);
+      const before = readFailoverState(primary.id);
+      if (["done", "review"].includes(run.status) && (before.switches > 0 || before.retry)) clearFailoverState(primary.id);
       return;
     }
     const failure = classifyFailoverError(`${run.error || ""}\n${this.lastAgentReply(run.id)}`);
     if (!failure) return;
     const policy = task.failoverPolicy ?? DEFAULT_FAILOVER_POLICY;
-    const candidates = policy.coordinatorTargets ?? [];
+    const candidates = this.failoverCandidates(task);
     if (!candidates.length) return;
     if (this.activeRunCount(task.id) > 0) return;
     const state = readFailoverState(primary.id);
-    if (state.handledRunId === run.id) return;
+    if (state.handledRunId === run.id || state.retry?.at) return;
     this.markFailoverAttempt(state, run, task.model ?? null, failure);
     writeFailoverState(primary.id, state);
     const name = getAdapter(run.agentId)?.name ?? run.agentId;
@@ -1170,6 +1287,9 @@ class TaskManager {
         this.untrackRun(taskId, runId);
         // 一轮结束得晚（比如停止后 Agent 还在收尾）时任务可能已被删、服务可能正在关闭：这里出错只记日志，不能变成没人接的异常。
         try {
+          // Agent 已经退出了却没说这一轮怎么样：不收尾的话任务会一直显示「运行中」
+          const left = db.prepare("SELECT status FROM task_runs WHERE id = ?").get(runId) as { status: string } | undefined;
+          if (left && IN_PROGRESS_RUN_STATUSES.has(left.status) && !this.stoppingRuns.has(runId)) this.setStatus(taskId, "failed", runId, "Agent 中途退出了，没有说明原因");
           this.recoverQuotaFailure(taskId, runId);
           this.tryAdvanceQueue(taskId);
         } catch (err) {
@@ -1371,6 +1491,10 @@ class TaskManager {
       return;
     }
     if (status === "failed") {
+      // 过会儿会自动重试，还不算失败；重试也不行时那一轮会再走到这里
+      if (pendingAutoRetry(taskId)) return;
+      // 并行时最后结束的那一步可能是成功的：原因从失败的那一步取
+      error ??= listTaskRuns(taskId).findLast((run) => run.status === "failed")?.error;
       createNotification({
         level: "danger",
         title: "任务失败",
@@ -1834,6 +1958,29 @@ class TaskManager {
     return workspace.path;
   }
 
+  /** 去哪些文件夹里找这个任务的文件，预览和图片墙用。 */
+  getTaskFolders(taskId: string): PreviewFolders {
+    const moves = (
+      db
+        .prepare("SELECT payload, created_at FROM domain_events WHERE task_id = ? AND name = 'task.workspace.changed' ORDER BY created_at ASC, rowid ASC")
+        .all(taskId) as { payload: string; created_at: string }[]
+    ).map((row) => ({ from: getWorkspace(JSON.parse(row.payload).previousWorkspaceId)?.path, at: row.created_at }));
+    const slashes = (file: string) => file.replaceAll("\\", "/");
+    const changedAt = new Map<string, string>();
+    if (moves.length > 0) {
+      const rows = db.prepare("SELECT path, created_at FROM file_changes WHERE task_id = ? ORDER BY created_at ASC, rowid ASC").all(taskId) as { path: string; created_at: string }[];
+      for (const row of rows) changedAt.set(slashes(row.path), row.created_at);
+    }
+    return {
+      current: this.getTaskWorkDir(taskId),
+      earlier: moves.flatMap((move) => move.from ?? []).reverse(),
+      madeIn: (file) => {
+        const at = changedAt.get(slashes(file));
+        return at && moves.find((move) => at <= move.at)?.from;
+      },
+    };
+  }
+
   changeTaskWorkspace(taskId: string, workspaceId: string, confirmed: boolean, actor: string): Task {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`未知任务: ${taskId}`);
@@ -1901,6 +2048,7 @@ class TaskManager {
       void this.splitAndStart(taskId, message, images, actor);
       return;
     }
+    this.cancelAutoRetry(taskId);
     this.dispatchContinue(taskId, message, images, actor);
   }
 
@@ -1911,7 +2059,9 @@ class TaskManager {
     images: string[],
     actor: string,
     source?: AgentRequestSource,
-    sourceRunId?: string | null
+    sourceRunId?: string | null,
+    /** 对话里显示的话和发给 Agent 的不一样时传 */
+    shownText = text
   ): void {
     const task = this.getTask(taskId);
     if (!task) return;
@@ -1928,7 +2078,7 @@ class TaskManager {
       subtaskId: continuedSubtaskId,
     });
 
-    const messageId = this.recordUserMessage(taskId, text, images);
+    const messageId = this.recordUserMessage(taskId, shownText, images);
     recordAudit({
       actor,
       agentId: task.agentId,
@@ -2245,6 +2395,7 @@ ${retryNote}` : basePrompt;
       throw new Error("任务正在运行或等待审批，请先停止或处理审批后再转交 Agent");
     }
 
+    if (actor !== "system:failover") this.cancelAutoRetry(taskId);
     // 说明可以不写：会带上之前的对话，接手的 Agent 知道要接着做什么
     const prompt = input.prompt?.trim() || "接着把刚才的工作做完。";
 
@@ -2340,6 +2491,7 @@ ${retryNote}` : basePrompt;
     }
     if (!getAdapter(task.agentId)) throw new Error(missingAgentMessage(task.agentId));
 
+    this.cancelAutoRetry(taskId);
     // 拆成多个子任务的任务：失败 / 停止的子任务各自用原来分配的 Agent 重新排队派发，而不是让总管家接着上一轮跑。
     const retryableSubtasks = listSubtasks(taskId).filter(
       (subtask) => subtask.parentSubtaskId && ["failed", "stopped", "timed_out", "cancelled"].includes(subtask.status)
@@ -2536,6 +2688,7 @@ ${retryNote}` : basePrompt;
     if (task.status === "running" || task.status === "needs_approval") {
       throw new Error("任务正在运行或等待审批，请先停止或处理审批后再转人工");
     }
+    this.cancelAutoRetry(taskId);
 
     const latestRun = listTaskRuns(taskId).at(-1);
     const cleanNote = note?.trim() || null;
@@ -2853,12 +3006,22 @@ ${retryNote}` : basePrompt;
       db.prepare("UPDATE tasks SET auto_advance_plan = 0, updated_at = ? WHERE id = ?").run(now(), taskId);
       this.recordSystemMessage(taskId, "已停止，子任务自动执行也已暂停；要继续的话重新开启自动执行。");
     }
+    const wasWaiting = this.cancelAutoRetry(taskId);
     const active = [...(this.activeRuns.get(taskId)?.entries() ?? [])];
     if (active.length > 0) {
       for (const [runId, entry] of active) {
-        if (entry.adapter.stop) await entry.adapter.stop(entry.ctx);
-        else this.setStatus(taskId, "stopped", runId);
+        this.stoppingRuns.add(runId);
+        try {
+          if (entry.adapter.stop) await entry.adapter.stop(entry.ctx);
+          else this.setStatus(taskId, "stopped", runId);
+        } finally {
+          this.stoppingRuns.delete(runId);
+        }
       }
+    } else if (wasWaiting) {
+      // 没有东西在跑，只是在等自动重试：取消就行，这一轮的结果还是「失败」
+      this.recordSystemMessage(taskId, "已取消自动重试。");
+      emitTaskStatusChanged({ taskId, status: task.status, payload: { status: task.status } });
     } else if (adapter?.stop) {
       const ctx = this.createCtx(task);
       await adapter.stop(ctx);
@@ -2908,6 +3071,14 @@ ${retryNote}` : basePrompt;
     for (const { task_id } of orphanTaskIds) {
       approvals += (db.prepare("SELECT COUNT(*) AS c FROM approvals WHERE task_id = ? AND status = 'pending'").get(task_id) as { c: number }).c;
       this.cancelPendingApprovals(task_id, "Xgent 服务重启过，这条审批已失效；需要的话请重新发起");
+    }
+    // 等着自动重试时服务停了：不补做，照常当失败告诉用户
+    const waiting = db.prepare(`SELECT DISTINCT task_id FROM subtasks WHERE ${PENDING_AUTO_RETRY_SQL}`).all() as { task_id: string }[];
+    for (const { task_id } of waiting) {
+      const reason = pendingAutoRetry(task_id)?.reason;
+      if (!this.cancelAutoRetry(task_id)) continue;
+      this.recordSystemMessage(task_id, "Xgent 重启过，刚才说的自动重试没有做；需要的话点「重试」。");
+      this.recordStatusSideEffects(task_id, "failed", `${reason}（Xgent 重启过，没有自动重试）`);
     }
     // 只把最近 24 小时内还在跑的算进「可以自动接着做」的名单，太久以前的不去动
     const recentSince = Date.now() - 24 * 60 * 60 * 1000;

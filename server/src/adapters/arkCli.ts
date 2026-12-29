@@ -3,9 +3,9 @@ import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { killProcessTree, spawnCli } from "./winSpawn.ts";
+import { killOnAbort, killProcessTree, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
-import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, AskOptions, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { AgentAccountInfo, ModelOption } from "../types.ts";
 import { cliAccountEnv, readCliAccountInfo } from "../services/cliAccountService.ts";
@@ -77,7 +77,7 @@ function globalArgs(maskSecrets = false): string[] {
   return args;
 }
 
-function runArk(args: string[], cwd: string, timeoutMs: number, env?: NodeJS.ProcessEnv): Promise<CliResult> {
+function runArk(args: string[], cwd: string, timeoutMs: number, env?: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<CliResult> {
   return new Promise((resolve) => {
     let child;
     try {
@@ -88,6 +88,7 @@ function runArk(args: string[], cwd: string, timeoutMs: number, env?: NodeJS.Pro
     }
     // 不关 stdin 的话，经 npm 的 .ps1 启动脚本跑的 CLI 会一直等输入，直到超时（实测 arkcli auth status 1.8 秒 → 卡满 20 秒）。
     child.stdin?.end();
+    killOnAbort(signal, child);
 
     let stdout = "";
     let stderr = "";
@@ -95,7 +96,7 @@ function runArk(args: string[], cwd: string, timeoutMs: number, env?: NodeJS.Pro
     child.stderr?.on("data", (d) => (stderr += d.toString("utf8")));
 
     const timeout = setTimeout(() => {
-      child.kill();
+      killProcessTree(child);
       resolve({ code: null, stdout, stderr: `${stderr}\nArk CLI 命令超时。`.trim() });
     }, timeoutMs);
 
@@ -437,11 +438,11 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, env?: NodeJS.
 async function authStatusText(env?: NodeJS.ProcessEnv): Promise<string> {
   const result = await runArk([...globalArgs(), "auth", "status", "--format", "json"], process.cwd(), 15_000, env);
   const text = `${result.stdout}\n${result.stderr}\n${result.error?.message ?? ""}`.trim();
-  if (!text) return config.arkCli.apiKey ? "使用 AgentHub 中配置的 API Key" : "未返回登录状态";
+  if (!text) return config.arkCli.apiKey ? "使用 Xgent 中配置的 API Key" : "未返回登录状态";
   try {
     const parsed = JSON.parse(result.stdout);
     if (parsed?.logged_in) return `已登录：${parsed.auth_method ?? "arkcli"}`;
-    return config.arkCli.apiKey ? "arkcli 未登录；当前会尝试使用 AgentHub 中配置的 API Key" : "arkcli 未登录";
+    return config.arkCli.apiKey ? "arkcli 未登录；当前会尝试使用 Xgent 中配置的 API Key" : "arkcli 未登录";
   } catch {
     return stripAnsi(text).slice(0, 300);
   }
@@ -526,12 +527,12 @@ export class ArkCliAdapter implements AgentAdapter {
   }
 
   /** 一次性问答用：不带工作区、不写 session，直接拿回复文本。失败时抛出带原因的错误。 */
-  async ask(prompt: string, options?: { model?: string | null }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     if (!executableExists(config.arkCli.bin)) throw new Error(`找不到 Ark CLI：${config.arkCli.bin}`);
     const args = [...globalArgs(), "+chat", prompt, "--stream", "--include-events", "--no-progress"];
     const model = options?.model || config.arkCli.defaultModel;
     if (model) args.push("--model", model);
-    const result = await runArk(args, process.cwd(), ASK_TIMEOUT_MS + 5_000, this.env());
+    const result = await runArk(args, process.cwd(), ASK_TIMEOUT_MS + 5_000, this.env(), options?.signal);
     if (result.error) throw new Error(`启动 Ark CLI 失败：${result.error.message}`);
     if (result.code !== 0) throw cliAskError("Ark CLI", result.code, result.stderr || result.stdout);
     let streamed = "";

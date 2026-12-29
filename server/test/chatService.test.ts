@@ -6,7 +6,7 @@ import { setupIsolatedDb } from "./helpers/testEnv.ts";
 const env = setupIsolatedDb("chat-service");
 const { db } = await import("../src/db/index.ts");
 const { waitForSnapshotsIdle } = await import("../src/services/workspaceSnapshotService.ts");
-const { chatService } = await import("../src/services/chatService.ts");
+const { chatService, chatTitleFromMessage } = await import("../src/services/chatService.ts");
 const { createCustomAgent, deleteCustomAgent } = await import("../src/services/customAgentService.ts");
 const { createMcpServer, deleteMcpServer } = await import("../src/services/mcpServerService.ts");
 
@@ -189,4 +189,40 @@ test("a failed chat call shows the real reason: the API's own error message, or 
     deleteCustomAgent(unreachable.id);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("没起名的聊天先叫「新聊天」，第一句话到了就用它起名，之后不再变", async () => {
+  const echo = await startEchoServer();
+  const agent = createCustomAgent({ template: "api", name: "自动起名测试", baseUrl: echo.baseUrl, apiKey: "k" });
+  try {
+    const chat = chatService.createChat({ agentId: agent.id });
+    assert.equal(chat.title, "新聊天");
+    // 只有图片：还没有能起名的文字
+    await chatService.sendMessage(chat.id, "", ["C:/tmp/a.png"]);
+    assert.equal(chatService.getChat(chat.id)!.title, "新聊天");
+    await chatService.sendMessage(chat.id, "\n## 帮我想个  店名\n要两个字的");
+    assert.equal(chatService.getChat(chat.id)!.title, "帮我想个 店名");
+    await chatService.sendMessage(chat.id, "再来一个");
+    assert.equal(chatService.getChat(chat.id)!.title, "帮我想个 店名");
+
+    // 自己起过名的、第一句话之前改过名的，都不动
+    const named = chatService.createChat({ agentId: agent.id, title: "我起的名" });
+    await chatService.sendMessage(named.id, "你好");
+    assert.equal(chatService.getChat(named.id)!.title, "我起的名");
+    const renamed = chatService.createChat({ agentId: agent.id, title: "  " });
+    chatService.renameChat(renamed.id, "先改了名");
+    await chatService.sendMessage(renamed.id, "你好");
+    assert.equal(chatService.getChat(renamed.id)!.title, "先改了名");
+  } finally {
+    deleteCustomAgent(agent.id);
+    await echo.close();
+  }
+});
+
+test("聊天名称取第一行：太长截断，不带粘贴标记，开头的减号不会误删", () => {
+  assert.equal(chatTitleFromMessage("字".repeat(40)), `${"字".repeat(30)}…`);
+  assert.equal(chatTitleFromMessage("[粘贴的长文本 90 行：C:\\x\\a.txt]\n看看哪里报错"), "看看哪里报错");
+  assert.equal(chatTitleFromMessage("[粘贴的长文本 90 行：C:\\x\\a.txt]"), "");
+  assert.equal(chatTitleFromMessage("-5 度穿什么"), "-5 度穿什么");
+  assert.equal(chatTitleFromMessage("- 第一点"), "第一点");
 });

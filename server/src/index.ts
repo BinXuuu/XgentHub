@@ -34,6 +34,7 @@ import { registerKnowledgeRoutes } from "./routes/knowledge.ts";
 import { registerAutomationRoutes } from "./routes/automations.ts";
 import { startAutomationScheduler } from "./services/automationService.ts";
 import { startDataBackupSchedule } from "./services/dataBackupService.ts";
+import { mergeOldTaskOutput } from "./services/outputMergeService.ts";
 import { taskManager } from "./services/taskManager.ts";
 import { currentVersion } from "./services/updateService.ts";
 import { startSnapshotPruneSchedule } from "./services/workspaceSnapshotService.ts";
@@ -109,7 +110,10 @@ app
   .then(() => {
     // 用 console.log 而不是 app.log.info，确保不管 LOG_LEVEL 设成什么，这条启动横幅都看得见
     console.log(`Xgent Hub server listening on http://${config.host}:${config.port}`);
-    startDataBackupSchedule((message) => console.log(`[backup] ${message}`));
+    startDataBackupSchedule(
+      (message) => console.log(`[backup] ${message}`),
+      () => void mergeOldTaskOutput((message) => console.log(`[过程记录] ${message}`))
+    );
     startSnapshotPruneSchedule((message) => console.log(`[snapshots] ${message}`));
     startAutomationScheduler((message) => console.log(`[定时任务] ${message}`));
     // Agent 干活时不让电脑睡眠（设置里可以关）

@@ -1,4 +1,4 @@
-import type { TaskStatus } from "../api/types";
+import type { Task, TaskStatus } from "../api/types";
 
 const LABELS: Record<TaskStatus, string> = {
   running: "运行中",
@@ -9,7 +9,23 @@ const LABELS: Record<TaskStatus, string> = {
   stopped: "已停止",
 };
 
-export function StatusBadge({ status }: { status: TaskStatus }) {
+export function StatusBadge({ status, notStarted, autoRetry }: { status: TaskStatus; notStarted?: boolean; autoRetry?: Task["autoRetry"] }) {
+  if (notStarted && status === "stopped") {
+    return (
+      <span className="status-badge status-not-started">
+        <span className="status-dot" />
+        未开始
+      </span>
+    );
+  }
+  if (autoRetry && status === "failed") {
+    return (
+      <span className="status-badge status-auto-retry" title={`${autoRetry.reason}，稍后自动重试（第 ${autoRetry.attempt}/${autoRetry.max} 次）`}>
+        <span className="status-dot" />
+        等待重试
+      </span>
+    );
+  }
   return (
     <span className={`status-badge status-${status}`}>
       <span className="status-dot" />

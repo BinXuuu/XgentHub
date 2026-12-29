@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { FileChange, TaskMessage } from "../../web/src/api/types.ts";
 
 // 网页端「文件」页的图片墙，不依赖浏览器的部分在这里测。
-const { collectImages, formatImagePicks, groupImagesByRequest, isImagePath, neighborImage, togglePick } = await import("../../web/src/utils/imageWall.ts");
+const { collectImages, formatImagePicks, groupImagesByRequest, isImagePath, neighborImage, sameNameFolders, togglePick } = await import("../../web/src/utils/imageWall.ts");
 
 const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 8, minute)).toISOString();
 let nextId = 0;
@@ -92,4 +92,29 @@ test("paging stops at both ends", () => {
   assert.equal(neighborImage(paths, "c", 1), null);
   assert.equal(neighborImage(paths, "a", -1), null);
   assert.equal(neighborImage(paths, "missing", 1), null);
+});
+
+test("pictures with the same file name are told apart by the nearest folder that differs", () => {
+  const folders = sameNameFolders(
+    collectImages([
+      change("brand/favicon.svg", "created", 0),
+      change("brand/variants/v1/favicon.svg", "created", 1),
+      change("brand/variants/v2/Favicon.svg", "created", 2),
+      // 最近的一层都叫 assets：往上再加，加到不同为止
+      change("app/assets/favicon.svg", "created", 3),
+      change("backup/app/assets/favicon.svg", "created", 4),
+      change("logo.png", "created", 5),
+      change("out/logo.png", "created", 6),
+      change("out/only-one.png", "created", 7),
+    ])
+  );
+  assert.deepEqual([...folders], [
+    ["brand/favicon.svg", "brand"],
+    ["brand/variants/v1/favicon.svg", "v1"],
+    ["brand/variants/v2/Favicon.svg", "v2"],
+    ["app/assets/favicon.svg", "app/assets"],
+    ["backup/app/assets/favicon.svg", "backup/app/assets"],
+    ["logo.png", "最外层"],
+    ["out/logo.png", "out"],
+  ]);
 });

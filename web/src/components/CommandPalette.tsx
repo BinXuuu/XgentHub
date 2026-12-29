@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import type { AgentDescriptor, ChatConversation, Task, Workspace } from "../api/types";
 import type { NavView } from "./NavRail";
+import { agentNameOf, type AgentNames } from "../utils/agentLabels";
 
 // 命令面板（Ctrl+K / ⌘K）：打几个字就能跳到任意页面、任务、聊天、Agent、工作区，或者新建任务 / 聊天。
 // ↑↓ 选、回车打开、Esc 关闭。
@@ -43,6 +44,7 @@ interface Props {
   tasks: Task[];
   chats: ChatConversation[];
   agents: AgentDescriptor[];
+  agentNames: AgentNames;
   workspaces: Workspace[];
   onNavigate: (view: NavView) => void;
   onOpenTask: (id: string) => void;
@@ -78,17 +80,16 @@ export function CommandPalette(props: Props) {
       setOpen(false);
       fn();
     };
-    const agentName = new Map(props.agents.map((agent) => [agent.id, agent.name]));
     const all: (PaletteItem & { keywords?: string })[] = [
       { id: "new-task", group: "操作", label: "新建任务", keywords: "new task 创建", run: close(props.onNewTask) },
       { id: "new-chat", group: "操作", label: "新建聊天", keywords: "new chat 创建", run: close(props.onNewChat) },
       ...PAGES.map((page) => ({ id: `page:${page.view}`, group: "页面", label: page.label, keywords: page.keywords, run: close(() => props.onNavigate(page.view)) })),
       ...[...props.tasks]
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .map((task) => ({ id: `task:${task.id}`, group: "任务", label: task.title, hint: agentName.get(task.agentId) ?? task.agentId, run: close(() => props.onOpenTask(task.id)) })),
+        .map((task) => ({ id: `task:${task.id}`, group: "任务", label: task.title, hint: agentNameOf(props.agentNames, task), run: close(() => props.onOpenTask(task.id)) })),
       ...[...props.chats]
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .map((chat) => ({ id: `chat:${chat.id}`, group: "聊天", label: chat.title, hint: agentName.get(chat.agentId) ?? chat.agentId, run: close(() => props.onOpenChat(chat.id)) })),
+        .map((chat) => ({ id: `chat:${chat.id}`, group: "聊天", label: chat.title, hint: agentNameOf(props.agentNames, chat), run: close(() => props.onOpenChat(chat.id)) })),
       ...props.agents.map((agent) => ({ id: `agent:${agent.id}`, group: "Agent", label: agent.name, run: close(() => props.onOpenAgent(agent.id)) })),
       ...props.workspaces.map((workspace) => ({ id: `ws:${workspace.id}`, group: "工作区", label: workspace.name, hint: workspace.path, run: close(() => props.onOpenWorkspace(workspace.id)) })),
     ];

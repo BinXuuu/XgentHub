@@ -5,7 +5,7 @@ import { config } from "../config.ts";
 import type { AskOptions, AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
-import { httpAskError, networkAskError } from "./askErrors.ts";
+import { askSignal, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import { ApiConversationStore, apiSystemPrompt, openAiCodec } from "./apiConversation.ts";
 import {
   countOpenAiImages,
@@ -416,6 +416,7 @@ export class StrataAdapter implements AgentAdapter {
   async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     const instance = await resolveStrata();
     if (!instance) throw new Error(NOT_RUNNING);
+    options?.signal?.throwIfAborted();
     const model = options?.model || config.strata.defaultModel || instance.model;
     if (!model) throw new Error("Strata 还没加载模型");
     return askWithImages(options?.images, "Strata", async (images) => {
@@ -425,11 +426,12 @@ export class StrataAdapter implements AgentAdapter {
           return await askOpenAiWithTools(
             options.mcpServers ?? [],
             content,
-            (messages, tools, host) => streamStrata(host, instance, model, messages, tools, AbortSignal.timeout(10 * 60_000)),
-            options.onDelta
+            (messages, tools, host) => streamStrata(host, instance, model, messages, tools, askSignal(options.signal)),
+            options.onDelta,
+            options.signal
           );
         } catch (error) {
-          throw (error as Error).message === "fetch failed" ? networkAskError("Strata", error) : error;
+          throw streamAskError("Strata", error);
         }
       }
       let res: Response;
@@ -438,6 +440,7 @@ export class StrataAdapter implements AgentAdapter {
           method: "POST",
           headers: { "content-type": "application/json", ...authHeaders(instance) },
           body: JSON.stringify({ model, messages: [{ role: "user", content }], stream: false }),
+          signal: askSignal(options?.signal),
         });
       } catch (error) {
         throw networkAskError("Strata", error);
@@ -446,7 +449,7 @@ export class StrataAdapter implements AgentAdapter {
       const json = (await res.json()) as any;
       const text = json?.choices?.[0]?.message?.content;
       return typeof text === "string" && text.trim() ? text : null;
-    });
+    }, options?.signal);
   }
   async stop(ctx: TaskRuntimeContext): Promise<void> {
     const controller = runningRequests.get(runtimeKeyOf(ctx));

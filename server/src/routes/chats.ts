@@ -8,7 +8,8 @@ import { searchMessages } from "../services/messageSearchService.ts";
 
 interface CreateChatBody {
   agentId: string;
-  title: string;
+  /** 不填就用第一句话起名 */
+  title?: string;
   model?: string | null;
   mcpServerIds?: string[];
 }
@@ -45,9 +46,9 @@ export function registerChatRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateChatBody }>("/api/chats", { preHandler: requireAuth }, async (req, reply) => {
     const agentId = textField(req.body?.agentId, "agentId");
     const title = textField(req.body?.title, "title");
-    if (!agentId || !title) {
+    if (!agentId) {
       reply.code(400);
-      return { error: "agentId / title 均为必填项" };
+      return { error: "agentId 为必填项" };
     }
     try {
       const chat = chatService.createChat({ agentId, title, model: req.body?.model ?? null, mcpServerIds: req.body?.mcpServerIds ?? [] });
@@ -166,6 +167,11 @@ export function registerChatRoutes(app: FastifyInstance) {
     for (const payload of replyDrafts.snapshot(`chat:${req.params.id}`)) sendDraft(payload);
     onClose(replyDrafts.subscribe(`chat:${req.params.id}`, sendDraft));
   });
+
+  // 停下正在写的回复；发消息的那个请求会带着已经写出来的部分返回
+  app.post<{ Params: { id: string } }>("/api/chats/:id/stop", { preHandler: requireAuth }, async (req) => ({
+    stopped: chatService.stopReply(req.params.id),
+  }));
 
   app.get<{ Params: { id: string } }>("/api/chats/:id/messages", { preHandler: requireAuth }, async (req) =>
     chatService.listMessages(req.params.id)

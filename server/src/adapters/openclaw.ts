@@ -4,10 +4,10 @@ import path from "node:path";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { config, selfNodeEnv } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
-import { cliAvailable, killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
+import { cliAvailable, killOnAbort, killProcessTree, resolveCliBinary, spawnCli } from "./winSpawn.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { askWorkDir } from "./askWorkDir.ts";
-import type { AgentAdapter, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, AskOptions, McpServerSpec, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
 import { ASK_TIMEOUT_MS, ASK_TIMEOUT_SEC, cliAskError } from "./askErrors.ts";
@@ -17,6 +17,7 @@ interface OpenClawRunOptions {
   idleTimeoutMs?: number;
   taskId?: string;
   onStderr?: (chunk: string) => void;
+  signal?: AbortSignal;
 }
 
 interface OpenClawRunResult {
@@ -66,6 +67,7 @@ function runOpenclaw(
     const child = spawnOpenclaw(args, cwd);
     // 不关 stdin 的话，经 npm 的 .ps1 启动脚本跑的 CLI 会一直等输入，直到超时（实测 arkcli auth status 1.8 秒 → 卡满 20 秒）。
     child.stdin?.end();
+    killOnAbort(options.signal, child);
     const timeoutMs = options.timeoutMs ?? config.openclaw.timeoutSec * 1000;
     const idleTimeoutMs = options.idleTimeoutMs ?? 0;
     let stdout = "";
@@ -491,15 +493,16 @@ export class OpenClawAdapter implements AgentAdapter {
   }
 
   /** 一次性问答用：不绑定真实任务 session，不走审批闸门，直接拿文本回复。失败时抛出带原因的错误。 */
-  async ask(prompt: string, options?: { model?: string | null; mcpServers?: McpServerSpec[] }): Promise<string | null> {
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
     if (options?.mcpServers?.length) {
       await ensureOpenClawMcpServersRegistered(options.mcpServers, (message) => console.warn(`[openclaw ask mcp] ${message}`));
+      options.signal?.throwIfAborted();
     }
     const args = ["agent", "--session-key", `agenthub-ask-${Date.now()}`, "--message", prompt, "--json", "--timeout", String(ASK_TIMEOUT_SEC)];
     if (options?.model) args.push("--model", options.model);
     let result: OpenClawRunResult;
     try {
-      result = await runOpenclaw(args, askWorkDir(), { timeoutMs: ASK_TIMEOUT_MS + 10_000 });
+      result = await runOpenclaw(args, askWorkDir(), { timeoutMs: ASK_TIMEOUT_MS + 10_000, signal: options?.signal });
     } catch (err) {
       throw new Error(`启动 OpenClaw 失败：${(err as Error).message}`);
     }

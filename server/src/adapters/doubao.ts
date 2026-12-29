@@ -1,8 +1,8 @@
 import { config } from "../config.ts";
-import type { AgentAdapter, TaskRuntimeContext, TurnInput } from "./types.ts";
+import type { AgentAdapter, AskOptions, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
-import { httpAskError, networkAskError } from "./askErrors.ts";
+import { askSignal, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import { countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
 import { askWithImages, type ChatImage } from "./chatImages.ts";
 import type { OpenAiChatMessage } from "./chatImages.ts";
@@ -141,7 +141,7 @@ async function streamChatCompletion(ctx: TaskRuntimeContext, model: string, mess
 }
 
 /** 一次性问答用：不写 ctx.terminal，直接拿完整回复文本。查不到/失败返回 null。 */
-async function askOnce(prompt: string, images: ChatImage[], requestedModel?: string | null): Promise<string | null> {
+async function askOnce(prompt: string, images: ChatImage[], requestedModel?: string | null, stop?: AbortSignal): Promise<string | null> {
   if (!config.doubao.apiKey) throw new Error("Doubao 还没有配置 API Key（DOUBAO_API_KEY）");
   const model = requestedModel || config.doubao.defaultModel;
   if (!model) throw new Error("Doubao 没有指定模型：请选一个模型，或设置 DOUBAO_MODEL");
@@ -151,6 +151,7 @@ async function askOnce(prompt: string, images: ChatImage[], requestedModel?: str
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders() },
       body: JSON.stringify({ model, messages: [{ role: "user", content: openAiUserContent(prompt, images) }], stream: false }),
+      signal: askSignal(stop),
     });
   } catch (err) {
     throw networkAskError("Doubao", err);
@@ -202,7 +203,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
     if (controller.signal.aborted) return;
     ctx.log(`调用 Doubao 失败：${(err as Error).message}`);
     ctx.agentMessage(
-      `无法连接 Doubao / 火山方舟（${config.doubao.baseUrl}）：${(err as Error).message}\n` +
+      `无法连接 Doubao / 火山方舟（${config.doubao.baseUrl}）：${streamAskError("Doubao", err).message}\n` +
         "请确认 DOUBAO_BASE_URL / DOUBAO_API_KEY / DOUBAO_MODEL 配置正确。"
     );
     ctx.setStatus("failed");
@@ -245,8 +246,8 @@ export class DoubaoAdapter implements AgentAdapter {
     await dispatch(ctx, input, false);
   }
 
-  async ask(prompt: string, options?: { model?: string | null; images?: string[] }): Promise<string | null> {
-    return askWithImages(options?.images, "Doubao", (images) => askOnce(prompt, images, options?.model));
+  async ask(prompt: string, options?: AskOptions): Promise<string | null> {
+    return askWithImages(options?.images, "Doubao", (images) => askOnce(prompt, images, options?.model, options?.signal), options?.signal);
   }
 
   async stop(ctx: TaskRuntimeContext): Promise<void> {

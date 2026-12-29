@@ -57,7 +57,15 @@ export interface TaskRuntimeContext {
 
   /** 发起一次审批请求；返回值在用户在审批队列里做出决定后 resolve。
    * onceOnly：Agent 没说具体要执行什么（command 只是个笼统的标题），只能一次一批，不建也不匹配「总是允许」规则。 */
-  requestApproval(input: { command: string; cwd: string; riskLevel: RiskLevel; reason: string; onceOnly?: boolean }): Promise<{
+  requestApproval(input: {
+    command: string;
+    cwd: string;
+    riskLevel: RiskLevel;
+    reason: string;
+    onceOnly?: boolean;
+    /** 认得出是在调哪个挂上的 MCP 时给它的名字；纯聊天只放行这种。 */
+    mcpServer?: string;
+  }): Promise<{
     decision: ApprovalDecision;
     note: string | null;
   }>;
@@ -74,7 +82,8 @@ export interface TaskRuntimeContext {
    */
   askUser?(input: { title: string; reason: string; questions: UserQuestion[] }): Promise<Record<string, string[]> | null>;
 
-  setStatus(status: "running" | "needs_approval" | "review" | "done" | "failed" | "stopped"): void;
+  /** reason：为什么失败，会写进通知和流程图；不传就用这一轮最后一条 agentMessage，所以失败前先把原因发出来就行。 */
+  setStatus(status: "running" | "needs_approval" | "review" | "done" | "failed" | "stopped", reason?: string): void;
   setSessionKey(sessionKey: string): void;
   /**
    * 没指定模型时，Agent 用的是它自己 CLI 的默认模型，我们事先不知道是哪个。Agent 启动后报告实际用的模型，
@@ -99,6 +108,8 @@ export interface AskOptions {
   images?: string[];
   /** 聊天页要边写边显示时传；不支持的 adapter 忽略，照常最后返回整段 */
   onDelta?: (delta: string, options?: { restart?: boolean }) => void;
+  /** 聊天页点了「停止」：断开请求、结束起的进程。调用方不会等，所以收到后抛什么都行 */
+  signal?: AbortSignal;
 }
 
 /** 一轮对话的输入：文本 + 可选的图片附件（本机绝对路径）。 */

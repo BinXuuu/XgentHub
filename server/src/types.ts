@@ -269,6 +269,8 @@ export interface AgentAccountInfo {
   /** 能不能再添加别的账号。Antigravity 的登录存在系统凭据里，一台电脑只能有一个。 */
   supportsMultiple: boolean;
   loggedIn: boolean;
+  /** 登录要联网核对的（豆包 CLI、Grok）：服务刚启动、还没核对完，loggedIn 先不算数。 */
+  checking?: boolean;
   /** CLI 登录或套餐访问检查的可操作说明，不包含凭据。 */
   statusMessage?: string | null;
   accessIssue?: { code: string; message: string; verificationUrl: string | null; observedAt: string } | null;
@@ -686,6 +688,10 @@ export interface Task {
   title: string;
   prompt: string;
   status: TaskStatus;
+  /** 建好还没说过话：status 记的是 stopped，但不是停了，更不是失败。 */
+  notStarted: boolean;
+  /** 因为对方忙、断网失败了，等着自动重试；不在等就是 null。 */
+  autoRetry: { at: string; attempt: number; max: number; reason: string } | null;
   sessionKey: string | null;
   model: string | null;
   permissionMode: PermissionMode;
