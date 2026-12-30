@@ -97,7 +97,15 @@ if (args[0] === "app-server") {
       if (msg.id === undefined) continue; // initialized 之类的通知
       logRpc({ rpc: msg.method, params: msg.params, codexHome: process.env.CODEX_HOME ?? null });
       const reply = (result) => out({ jsonrpc: "2.0", id: msg.id, result });
+      // 接旧对话用的几个接口：内容来自 FAKE_CODEX_THREADS 指向的 JSON（{ threads, turns }）
+      const history = process.env.FAKE_CODEX_THREADS ? JSON.parse(fs.readFileSync(process.env.FAKE_CODEX_THREADS, "utf8")) : { threads: [], turns: {} };
+      const known = () => history.threads.find((thread) => thread.id === msg.params.threadId);
+      const missing = () => out({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: `no rollout found for thread id ${msg.params.threadId}` } });
       if (msg.method === "initialize") reply({ userAgent: "fake" });
+      else if (msg.method === "thread/list") reply({ data: history.threads, nextCursor: null });
+      else if (msg.method === "thread/read") known() ? reply({ thread: known() }) : missing();
+      else if (msg.method === "thread/turns/list") reply({ data: history.turns[msg.params.threadId] ?? [], nextCursor: null });
+      else if (msg.method === "thread/fork") known() ? reply({ thread: { id: "forked-thread", forkedFromId: msg.params.threadId }, model: "gpt-fake" }) : missing();
       else if (msg.method === "thread/start" || msg.method === "thread/resume") {
         const broken = Object.entries(msg.params.config ?? {})
           .filter(([key, value]) => key.startsWith("mcp_servers.") && key.includes("broken") && value.required)
@@ -140,7 +148,8 @@ if (args[0] === "app-server") {
       fs.writeFileSync(process.env.FAKE_CODEX_LINGER, String(lingering.pid));
       lingering.unref();
     }
-    out({ type: "thread.started", thread_id: "fake-thread" });
+    // 续接时和真的一样回报被续接的那个对话编号
+    out({ type: "thread.started", thread_id: args[1] === "resume" ? args.at(-2) : "fake-thread" });
     out({ type: "turn.started" });
     out({ type: "item.completed", item: { type: "agent_message", text: `来自 ${process.env.CODEX_HOME ?? "默认目录"}` } });
     out({ type: "turn.completed" });

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ModelPicker } from "./ModelPicker";
+import { defaultModelLabel, useDefaultModel } from "../hooks/useDefaultModel";
 import { api, ApiError } from "../api/client";
 import type { AgentDescriptor, ChatConversation, McpServerDefinition, ModelOption } from "../api/types";
 import { confirmDialog } from "../utils/dialog";
@@ -13,7 +14,7 @@ interface Props {
 }
 
 export function NewChatModal({ agents, onClose, onCreated }: Props) {
-  const availableAgents = useMemo(() => agents.filter((agent) => agent.configured), [agents]);
+  const availableAgents = useMemo(() => agents.filter((agent) => agent.configured && !agent.disconnected), [agents]);
   const [agentId, setAgentId] = useState(availableAgents[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [model, setModel] = useState("");
@@ -24,6 +25,7 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selectedAgent = agents.find((agent) => agent.id === agentId);
+  const defaultModel = useDefaultModel(selectedAgent);
   async function requestClose() {
     if (submitting) return;
     if (title.trim() && !(await confirmDialog("已填写的聊天名称和设置不会保存。", { title: "放弃创建聊天？", confirmText: "放弃创建" }))) return;
@@ -67,7 +69,7 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
 
   async function submit() {
     if (!agentId) {
-      setError("请选择 Agent");
+      setError("请选择 Agent 或底座");
       return;
     }
     setSubmitting(true);
@@ -98,11 +100,11 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
         </div>
         <div className="form-grid">
           <label>
-            <span>Agent</span>
+            <span>Agent / 底座</span>
             <select className="field" value={agentId} onChange={(event) => setAgentId(event.target.value)}>
               {availableAgents.map((agent) => (
                 <option key={agent.id} value={agent.id}>
-                  {agent.role ? `${agent.role.icon ? `${agent.role.icon} ` : ""}${agent.name}（角色 · ${agent.role.baseAgentName}）` : agent.name}
+                  {agent.role ? `${agent.role.icon ? `${agent.role.icon} ` : ""}${agent.name}（Agent · ${agent.role.baseAgentName}）` : agent.name}
                   {loginIssue(agent, agents) ? `（${loginIssue(agent, agents)}）` : ""}
                 </option>
               ))}
@@ -121,12 +123,13 @@ export function NewChatModal({ agents, onClose, onCreated }: Props) {
           </label>
           {selectedAgent && selectedAgent.kind !== "mock" && (
             <label>
-              <span>模型（可选，留空用 agent 默认）</span>
+              <span>模型（可选，留空用默认）</span>
               <ModelPicker
                 value={model}
                 onChange={setModel}
                 options={selectedAgent.supportsModelSelection ? modelOptions : []}
                 loading={selectedAgent.supportsModelSelection && loadingModels}
+                defaultLabel={defaultModelLabel(defaultModel)}
               />
             </label>
           )}

@@ -418,7 +418,7 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
   async function restore(name: string, createdAt: string) {
     const when = formatTime(createdAt);
     const ok = await confirmDialog(
-      `任务、聊天、知识库、Agent 和 MCP 配置都会变回 ${when} 的样子，这之后新建或改动的会没有（工作区里的文件不受影响）。恢复前会先自动备份一次现在的数据，恢复错了可以再恢复回来。`,
+      `任务、聊天、知识库、底座、Agent 和 MCP 配置都会变回 ${when} 的样子，这之后新建或改动的会没有（工作区里的文件不受影响）。恢复前会先自动备份一次现在的数据，恢复错了可以再恢复回来。`,
       { title: `恢复到 ${when}？`, confirmText: "恢复", danger: true }
     );
     if (!ok) return;
@@ -426,7 +426,7 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
     try {
       const result = await api.restoreDataBackup(name);
       await alertDialog(
-        `已恢复到 ${when}。现在的数据先存成了「${formatTime(result.safety.createdAt)} 恢复前自动备份」，想撤销就恢复那一份。自定义 Agent 之类的配置要重启一次 Xgent 才完全生效。页面马上刷新。`,
+        `已恢复到 ${when}。现在的数据先存成了「${formatTime(result.safety.createdAt)} 恢复前自动备份」，想撤销就恢复那一份。自定义底座之类的配置要重启一次 Xgent 才完全生效。页面马上刷新。`,
         { title: "恢复好了", tone: "success" }
       );
       window.location.reload();
@@ -477,7 +477,7 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
           <div className="dashboard-kicker">设置</div>
           <h1>Xgent Hub 设置</h1>
           <p>
-            外观、通知、版本和数据备份。Agent、工作区这些在各自的页面里配置；新电脑的初始化在「配置中心」。
+            外观、通知、版本和数据备份。底座、Agent、工作区这些在各自的页面里配置；新电脑的初始化在「配置中心」。
             {app && " 应用本身的设置（开机自启、关窗口时、界面大小、手机访问）在窗口右上角的齿轮里（Ctrl+,）。"}
           </p>
         </div>
@@ -657,7 +657,7 @@ export function SettingsPanel({ onOpenSetup, onOpenTask, onNavigate }: Props) {
       <SettingsSection
         icon={Database}
         title="数据备份"
-        desc={`任务、聊天、知识库、Agent 和 MCP 配置每天自动备份一次（启动时也备份），保留最近 ${backups?.keep ?? 14} 份，只存在这台电脑上。图片附件不备份。`}
+        desc={`任务、聊天、知识库、底座、Agent 和 MCP 配置每天自动备份一次（启动时也备份），保留最近 ${backups?.keep ?? 14} 份，只存在这台电脑上。图片附件不备份。`}
       >
         <div className="settings-row">
           <div>

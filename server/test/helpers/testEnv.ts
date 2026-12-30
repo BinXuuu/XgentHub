@@ -19,12 +19,25 @@ export function setupIsolatedDb(prefix: string): IsolatedDbEnv {
   process.env.LOG_LEVEL = "silent";
   // 本机 .env 里可能配了内置商店，测试里默认没有（dotenv 不会覆盖已经存在的变量）；要测商店的自己再设。
   process.env.XGENT_STORE_URL = "";
+  // 测试不能碰真实的模型：连上本机 Ollama 会把模型加载进显卡，用 .env 里的 Key 会花钱（没选模型时 API 底座会自动挑一个）。
+  process.env.OLLAMA_BASE_URL = "http://127.0.0.1:1";
+  for (const key of ["TOKENEZGO_API_KEY", "DOUBAO_API_KEY", "ARK_API_KEY", "ARK_CLI_API_KEY"]) process.env[key] = "";
 
   return {
     root,
     dbPath,
     cleanup() {
-      fs.rmSync(root, { recursive: true, force: true });
+      // Windows 上刚停掉的子进程会再占着文件夹一小会儿：多试几次再算失败
+      // （rmSync 自带的 maxRetries 在 Windows 上碰到 EPERM 不会重试）
+      for (let left = 50; ; left--) {
+        try {
+          fs.rmSync(root, { recursive: true, force: true });
+          return;
+        } catch (err) {
+          if (left === 0) throw err;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        }
+      }
     },
   };
 }

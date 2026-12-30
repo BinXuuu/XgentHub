@@ -18,11 +18,13 @@ const interactive = args.includes("--permission-prompt-tool") || (process.env.FA
 const jsonInput = args.includes("--input-format");
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 const REQUEST_ID = "req-1";
+// 默认每次回同一个会话编号；接旧对话的测试要装成“回报的还是原编号”。
+const SESSION = process.env.FAKE_CLAUDE_SESSION_ID || "fake-session";
 const TOOL_INPUT = { command: "mkdir out-dir", description: "Create out-dir directory" };
 
 function finish(text) {
   out({ type: "assistant", message: { content: [{ type: "text", text }] } });
-  out({ type: "result", subtype: "success", is_error: false, result: text, session_id: "fake-session" });
+  out({ type: "result", subtype: "success", is_error: false, result: text, session_id: SESSION });
 }
 
 function runTool() {
@@ -55,13 +57,13 @@ process.stdin.on("data", (chunk) => {
     const msg = JSON.parse(line);
     if (msg.type === "user" && process.env.FAKE_CLAUDE_INPUT_FILE) fs.appendFileSync(process.env.FAKE_CLAUDE_INPUT_FILE, JSON.stringify(msg.message.content) + "\n");
     if (msg.type === "user" && !interactive) {
-      out({ type: "system", subtype: "init", session_id: "fake-session", model: "claude-fake-default" });
+      out({ type: "system", subtype: "init", session_id: SESSION, model: "claude-fake-default" });
       runTool();
       continue;
     }
     if (msg.type === "user" && !started) {
       started = true;
-      out({ type: "system", subtype: "init", session_id: "fake-session", model: "claude-fake-default" });
+      out({ type: "system", subtype: "init", session_id: SESSION, model: "claude-fake-default" });
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_1", name: "PowerShell", input: TOOL_INPUT }] } });
       out({
         type: "control_request",

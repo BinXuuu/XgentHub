@@ -11,11 +11,13 @@ import { probeAcpAgent } from "../adapters/customAcp.ts";
 import { toDescriptor } from "../adapters/registry.ts";
 import { taskManager } from "../services/taskManager.ts";
 import { getAgentConfig, updateAgentConfig } from "../services/agentConfigService.ts";
-import { getAdapter, isProtectedAgent } from "../adapters/registry.ts";
+import { getAdapter, isProtectedAgent, listAdapters } from "../adapters/registry.ts";
+import { ensureLocalServicesChecked } from "../services/localServiceStatus.ts";
 import { createCustomAgent, deleteCustomAgent, getCustomAgent, type CreateCustomAgentInput } from "../services/customAgentService.ts";
 import { hideAgent } from "../services/agentVisibilityService.ts";
 import { deleteAccountNote, setAccountNote } from "../services/accountNoteService.ts";
 import { diagnoseAgent } from "../services/agentDiagnosticsService.ts";
+import { setAgentDisconnected } from "../services/agentConnectionService.ts";
 import { getCliInstallJob, isCliInstallTarget, startCliInstall } from "../services/cliInstallService.ts";
 import { cancelBrowserLogin, getBrowserLogin, submitBrowserLoginCode } from "../services/browserLogin.ts";
 import {
@@ -40,6 +42,15 @@ export function registerAgentRoutes(app: FastifyInstance) {
     recordAntigravityAccessProbe(email, error);
     return { ok: !error, message: error || "连接检查通过，当前账号可以调用默认模型。", account: adapter.account?.() };
   });
+  // 设置页的「断开连接 / 重新连接」：只是让 Xgent 不用它，不动它自己的登录和密钥。
+  app.put<{ Params: { id: string }; Body: { connected?: unknown } }>("/api/agents/:id/connection", { preHandler: requireAuth }, async (req, reply) => {
+    const adapter = getAdapter(req.params.id);
+    if (!adapter) return reply.code(404).send({ error: "这个 Agent 不存在" });
+    if (adapter.roleInfo) return reply.code(400).send({ error: "要在它用的底座上断开" });
+    if (typeof req.body?.connected !== "boolean") return reply.code(400).send({ error: "connected 必须为布尔值" });
+    setAgentDisconnected(req.params.id, !req.body.connected);
+    return toDescriptor(adapter);
+  });
   app.put<{ Params: { id: string }; Body: { visible?: unknown } }>("/api/agents/:id/dashboard-quota", { preHandler: requireAuth }, async (req, reply) => {
     if (!getAdapter(req.params.id)) return reply.code(404).send({ error: "这个 Agent 不存在" });
     if (typeof req.body?.visible !== "boolean") return reply.code(400).send({ error: "额度显示开关必须为布尔值" });
@@ -62,7 +73,7 @@ export function registerAgentRoutes(app: FastifyInstance) {
   });
   // 豆包 CLI、Grok 的登录要联网核对，得等几秒。quick=1 不等：先给上次核对的结果，核对在后台接着做。
   app.get<{ Querystring: { quick?: string } }>("/api/agents", { preHandler: requireAuth }, async (req) => {
-    if (req.query.quick !== "1") await Promise.all([ensureDoubaoLoginChecked(), ensureGrokLoginsChecked()]);
+    if (req.query.quick !== "1") await Promise.all([ensureDoubaoLoginChecked(), ensureGrokLoginsChecked(), ensureLocalServicesChecked(listAdapters())]);
     return taskManager.listAgents();
   });
 
@@ -106,7 +117,7 @@ export function registerAgentRoutes(app: FastifyInstance) {
 
   app.put<{ Params: { id: string }; Body: { note?: string } }>("/api/agents/:id/account-note", { preHandler: requireAuth }, async (req, reply) => {
     const adapter = getAdapter(req.params.id);
-    if (!adapter?.account) return reply.code(400).send({ error: "这个 Agent 没有账号，不能写备注" });
+    if (!adapter?.account) return reply.code(400).send({ error: "这个底座没有账号，不能写备注" });
     setAccountNote(req.params.id, String(req.body?.note ?? ""));
     return toDescriptor(adapter);
   });
@@ -158,6 +169,13 @@ export function registerAgentRoutes(app: FastifyInstance) {
     { preHandler: requireAuth },
     async (req) => taskManager.listModels(req.params.id, req.query.refresh === "1")
   );
+
+  // 不选模型时会用哪个：配置里填了就是它；API 底座没填的话自动挑一个。说不准返回 null。
+  app.get<{ Params: { id: string } }>("/api/agents/:id/default-model", { preHandler: requireAuth }, async (req) => {
+    const adapter = getAdapter(req.params.id);
+    if (!adapter?.isConfigured()) return { model: null };
+    return { model: adapter.defaultModel?.() || (await adapter.autoModel?.()) || null };
+  });
 
   app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>("/api/agents/:id/usage", { preHandler: requireAuth }, async (req) => {
     // Custom adapters are rebuilt on lookup: use the same instance for the query and auth result.
@@ -228,6 +246,7 @@ export function registerAgentRoutes(app: FastifyInstance) {
     const accountHome = deleteAgentAccount(req.params.id);
     if (accountHome) {
       deleteAccountNote(req.params.id);
+      setAgentDisconnected(req.params.id, false); // 账号 id 删掉后可能再用到
       taskManager.invalidateOptions(req.params.id);
       return { ok: true, home: accountHome };
     }
@@ -238,6 +257,7 @@ export function registerAgentRoutes(app: FastifyInstance) {
       if (!adapter) throw new Error("这个 Agent 不存在");
       hideAgent(req.params.id);
     }
+    setAgentDisconnected(req.params.id, false); // 删掉的、藏起来的，找回来时是连着的
     taskManager.invalidateOptions(req.params.id);
     return { ok: true };
   });

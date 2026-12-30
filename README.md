@@ -8,7 +8,7 @@ Xgent Hub 是一个本机 Agent 控制台，把你电脑上装的 coding agent �
 
 ## 截图
 
-**工作台**：所有任务的状态、需要你处理的事、各个 Agent 能不能用，一眼看清。
+**工作台**：所有任务的状态、需要你处理的事、各个底座能不能用，一眼看清。
 
 ![工作台](.github/screenshots/dashboard.png)
 
@@ -51,13 +51,13 @@ Xgent Hub 是一个本机 Agent 控制台，把你电脑上装的 coding agent �
 - **每个任务三档权限**：请求批准、帮我批准（只有高风险操作问你）、完全访问。
 - **撤回**：Agent 每一轮改动前都会存快照，可以把工作区退回到某一轮之前。
 - **失败自动重试**：对方服务器忙、断网、限流时，过一会儿自动接着做（默认 1 分钟、3 分钟后各一次，等的时候可以取消）；额度用完、没登录这类不重试，直接告诉你原因。
-- **AI 智能拆分 + 并行执行**：建任务时勾选这次能分给哪些 Agent 和角色，第一条需求发过去就自动拆成子任务、分配好并开跑。互不依赖的子任务同时跑，有先后关系的自动排队，全部完成后交回总管家汇总。某一步不满意可以单独重做，依赖它的步骤和汇总自动跟着重跑。流程页有「结构」节点图和「时间线」两种看法，还能显示每一步用了多少 token。`.env` 里的 `AGENTHUB_MAX_PARALLEL_SUBTASKS` 可以限制同时跑几个（默认不限）。
-- **定时任务**：左侧「定时」，和 Codex 的自动化一样分两种：到点新建一个任务（选好 Agent 或角色、工作区、模型、权限），或者到点往一个已有任务里发一句话让它接着做。运行时间可以选每隔几小时、每天、工作日或每周几，也可以不按时间、只在需要时触发。还能打开 Webhook：每个定时任务有一个专属地址，GitHub、表单、监控报警等往这个地址发 POST 请求就运行一次，请求内容会附给 Agent（同一个定时任务 10 秒内只认一次，暂停时不运行）。上一次还没跑完就跳过这一次；Xgent 没开着时不会跑，下次打开补跑一次。
-- **聊天**：不需要工作区的轻量对话，可以选任意 Agent。
-- **角色**：把一个 Agent + 模型包装成固定身份（比如"美工""文案"），带自己的说明和知识库。
-- **知识库、Skill、工具和 MCP**：统一管理一次，再挂到工作区、聊天或角色上。Skill 可以粘贴 GitHub 链接直接安装（比如 Anthropic 官方的 `anthropics/skills`），会标出每个 Skill 的许可证。MCP 的「测试连接」会真的握手并列出工具；可以粘贴 `{"mcpServers": …}` 格式的 JSON 导入；需要令牌的 HTTP 服务可以直接填请求头（Codex、Claude Code 都会带上；Antigravity 也支持），需要 OAuth 登录的 HTTP MCP 不会再让 Codex 任务卡住等浏览器授权。
+- **AI 智能拆分 + 并行执行**：建任务时勾选这次能分给哪些 Agent 和底座，第一条需求发过去就自动拆成子任务、分配好并开跑。互不依赖的子任务同时跑，有先后关系的自动排队，全部完成后交回总管家汇总。某一步不满意可以单独重做，依赖它的步骤和汇总自动跟着重跑。流程页有「结构」节点图和「时间线」两种看法，还能显示每一步用了多少 token。`.env` 里的 `AGENTHUB_MAX_PARALLEL_SUBTASKS` 可以限制同时跑几个（默认不限）。
+- **定时任务**：左侧「定时」，和 Codex 的自动化一样分两种：到点新建一个任务（选好 Agent 或底座、工作区、模型、权限），或者到点往一个已有任务里发一句话让它接着做。运行时间可以选每隔几小时、每天、工作日或每周几，也可以不按时间、只在需要时触发。还能打开 Webhook：每个定时任务有一个专属地址，GitHub、表单、监控报警等往这个地址发 POST 请求就运行一次，请求内容会附给 Agent（同一个定时任务 10 秒内只认一次，暂停时不运行）。上一次还没跑完就跳过这一次；Xgent 没开着时不会跑，下次打开补跑一次。
+- **聊天**：不需要工作区的轻量对话，可以选任意 Agent 或底座。
+- **Agent**：给一个底座（Codex、Claude Code 这些）配上模型和固定身份（比如"美工""文案"），带自己的说明和知识库。
+- **知识库、Skill、工具和 MCP**：统一管理一次，再挂到工作区、聊天或 Agent 上。Skill 可以粘贴 GitHub 链接直接安装（比如 Anthropic 官方的 `anthropics/skills`），会标出每个 Skill 的许可证。MCP 的「测试连接」会真的握手并列出工具；可以粘贴 `{"mcpServers": …}` 格式的 JSON 导入；需要令牌的 HTTP 服务可以直接填请求头（Codex、Claude Code 都会带上；Antigravity 也支持），需要 OAuth 登录的 HTTP MCP 不会再让 Codex 任务卡住等浏览器授权。
 - **推荐目录**：左侧「推荐」里是整理好的常用 Skill、MCP 和工具，一键安装，目录更新后提示有新版本；也可以订阅别人的目录（格式见 [catalog/README.md](catalog/README.md)）。
-- **Agent 诊断**：每个 Agent 的配置页会检查 CLI 装没装、登没登录，列出模型和用量，并给出一步步的安装说明。
+- **底座诊断**：每个底座的配置页会检查 CLI 装没装、登没登录，列出模型和用量，并给出一步步的安装说明。
 - **桌面版**：Electron 桌面壳，会自动拉起本地服务并自动登录。
 - **手机访问**：在局域网或 Tailscale 里用手机打开。「设置 → 手机访问」里有二维码，手机扫一下就直接登录，不用输访问令牌（二维码只能用一次，10 分钟内有效）；局域网没开的话那里有「开启局域网访问」按钮，重启后生效。
 - **数据安全**：启动时和每 24 小时自动备份数据库，附带恢复脚本；左下角「设置 → 数据备份」能看到每次备份、马上备份一次，也能一键恢复到某次备份（恢复前会先自动备份现在的数据，恢复错了还能回来）。
@@ -65,24 +65,24 @@ Xgent Hub 是一个本机 Agent 控制台，把你电脑上装的 coding agent �
 - **消息记录**：左下角的铃铛里能翻看最近的通知（任务完成、失败、等你处理……），点一条打开对应任务；手机上在「设置」里。
 - **设置**：左下角「设置」里集中放着主题（亮色 / 暗色 / 跟随系统）、消息通知（选哪些事要弹：等你处理、完成、失败、其它进度，所有设备共用）、版本与更新、数据备份和退出登录；手机上在底部导航最右边。
 
-## Agent
+## 底座和 Agent
 
-Agent 就是真正干活的 AI。Xgent 不自己写代码，而是把任务交给你已经在用的 Agent，并把它们统一管起来：
+**底座**是真正干活的程序，比如 Codex、Claude Code。Xgent 不自己写代码，而是把任务交给你已经在用的底座，并把它们统一管起来：
 
-- **本机命令行 Agent**：Codex、Claude Code、Antigravity、Grok Build、WorkBuddy（CodeBuddy）、DeepSeek Harness、OpenClaw、Ark CLI。它们在你的电脑上直接读写工作区里的文件、跑命令。
+- **本机命令行**：Codex、Claude Code、Antigravity、Grok Build、WorkBuddy（CodeBuddy）、DeepSeek Harness、OpenClaw、Ark CLI。它们在你的电脑上直接读写工作区里的文件、跑命令。
 - **云端 Bot**：Grok Bot 通过社区 `grok-bot-cli` 接入，可选择已有 Bot、派发任务并回传实际回复。任务在 Bot 的云电脑执行，本机工作区、附件和 MCP 不会自动上传；停止按钮只结束平台等待，云端任务需要在 Grok Bot 中停止。
-- **API 类 Agent**：推荐 API 中转站、豆包、Hermes、本机 Ollama，以及任何 OpenAI 兼容接口，适合聊天和不需要改文件的任务。
-- **自定义 Agent**：接入你自己的 API 或命令行工具。
+- **API 类**：推荐 API 中转站、豆包、Hermes、本机 Ollama，以及任何 OpenAI 兼容接口，适合聊天和不需要改文件的任务。
+- **自定义**：接入你自己的 API 或命令行工具。
 
-左边的 Agent 列表里，每个 Agent 后面都标着当前登录的账号，点「剩余用量」可以直接看额度。列表上的「+」打开「新增 Agent」页：本机发现（找到已经装好的 CLI）、给某个 Agent 添加登录账号、恢复删掉的内置 Agent、接入自定义 API 或命令行。点进某个 Agent 是它的详情页：
+左边的底座列表里，每个底座后面都标着当前登录的账号，点「剩余用量」可以直接看额度。列表上的「+」打开「新增底座」页：本机发现（找到已经装好的 CLI）、给某个底座添加登录账号、恢复删掉的内置底座、接入自定义 API 或命令行。点进某个底座是它的详情页：
 
-- **账号**：显示登录的是哪个账号、什么套餐。Codex、Claude Code、WorkBuddy、DeepSeek Harness 和 Ark CLI 都可以添加多个账号，每个账号有独立的登录、额度和会话记录，新建任务时像选 Agent 一样选它；Claude Code 账号还可以改用官方 API Key 或你自己的中转站。账号可以写备注，左边栏括号里优先显示备注，空着就显示邮箱。登录按钮会弹出登录窗口（macOS 打开「终端」，NAS 上给出登录命令）。
+- **账号**：显示登录的是哪个账号、什么套餐。Codex、Claude Code、WorkBuddy、DeepSeek Harness 和 Ark CLI 都可以添加多个账号，每个账号有独立的登录、额度和会话记录，新建任务时像选底座一样选它；Claude Code 账号还可以改用官方 API Key 或你自己的中转站。账号可以写备注，左边栏括号里优先显示备注，空着就显示邮箱。登录按钮会弹出登录窗口（macOS 打开「终端」，NAS 上给出登录命令）。
 - **自动探测**：检查命令行装没装、登没登录、版本是不是最新、有哪些模型、还剩多少额度，有问题会给出带「复制命令」的修复步骤。
 - **配置**：命令路径、沙箱模式、默认模型等，改完马上生效，不用手动编辑 `.env`。
 
-还可以把一个 Agent 包装成**角色**（比如「美工」「文案」），带上固定的说明、默认模型、知识库、MCP、工具和 Skill，用起来就像一个新的 Agent。
+在底座上面可以建自己的 **Agent**（比如「美工」「文案」）：选一个底座，配上固定的说明、默认模型、知识库、MCP、工具和 Skill。新建任务、聊天、定时任务时，Agent 和底座都可以直接选。
 
-![Agent 列表和 Codex 详情：账号、额度、自动探测](.github/screenshots/agents.png)
+![底座列表和 Codex 详情：账号、额度、自动探测](.github/screenshots/agents.png)
 
 ![Claude Code 的第二个账号：走中转站](.github/screenshots/agent-accounts.png)
 
@@ -94,7 +94,7 @@ Agent 就是真正干活的 AI。Xgent 不自己写代码，而是把任务交�
 - **允许访问空间**：除了项目文件夹，还可以给 Agent 开放别的目录，比如设计素材、网络盘上的备份目录。
 - **可用资源**：勾选这个工作区要用的知识组、MCP、工具和 Skill，对里面所有任务生效。知识库、MCP 这些在左侧统一管理一次，多个工作区可以共用。
 - **快照和撤回**：Agent 每一轮改文件前都会给工作区拍快照，「文件 / Diff」页能看到这一轮改了什么，不满意可以退回到这一轮之前。
-- **可用 Agent**：可以限制这个工作区只让哪几类 Agent 干活。
+- **可用底座**：可以限制这个工作区只让哪几类底座干活。
 
 Docker 版里，工作区路径要填容器里的路径，比如 `/workspaces/my-project`（见下面的 Docker 安装说明）。
 
@@ -106,7 +106,7 @@ Docker 版里，工作区路径要填容器里的路径，比如 `/workspaces/my
 
 - Windows 10 / 11、macOS（Apple 芯片和 Intel 都行）或 Linux；NAS（飞牛 fnOS、群晖等）推荐用 Docker 版
 - [Node.js](https://nodejs.org/) 22.13 或更新版本（用到内置的 `node:sqlite` 和 TypeScript 类型擦除）；Docker 版不需要
-- 至少一个 Agent：比如 Codex、Claude Code 这类 CLI，本机的 Ollama，或者一个 OpenAI 兼容服务的 API Key
+- 至少一个底座：比如 Codex、Claude Code 这类 CLI，本机的 Ollama，或者一个 OpenAI 兼容服务的 API Key
 
 ## 安装（Windows）
 
@@ -129,7 +129,7 @@ install.bat -InstallShortcuts -InstallStartupTask -StartAfterInstall
 - `start-app.bat`：打开桌面版。服务没启动会自动拉起，并用 `.env` 里的令牌自动登录。
 - `xgent.bat start`：只启动后台服务。浏览器打开 `http://127.0.0.1:4180`，用 `.env` 里 `ADMIN_TOKEN=` 后面那串登录。
 
-第一次打开会进入配置中心向导：环境自检、本机发现（找到已装的 CLI 并把路径写进 `.env`）、添加 Agent、开机启动、创建测试任务。默认工作区会建在 `%USERPROFILE%\XgentHub-Workspace`。
+第一次打开会进入配置中心向导：环境自检、本机发现（找到已装的 CLI 并把路径写进 `.env`）、添加底座、开机启动、创建测试任务。默认工作区会建在 `%USERPROFILE%\XgentHub-Workspace`。
 
 ## 安装（macOS / Linux）
 
@@ -169,13 +169,13 @@ docker compose logs xgent   # 第一次启动会在这里打印自动生成的�
 浏览器打开 `http://<NAS 的 IP>:4180`。数据都在 `docker-compose.yml` 旁边的 `xgent-data/` 里：`data/` 是数据库和配置（令牌在 `data/admin-token`），`home/` 是 Codex、Claude Code 的登录信息。
 
 - **项目文件夹**：把 NAS 上的共享文件夹挂到容器的 `/workspaces` 下面（改 `docker-compose.yml` 里的 `volumes`），在 Xgent 里添加工作区时填容器里的路径，比如 `/workspaces/my-project`。
-- **登录 Agent**：NAS 没有屏幕弹不出登录窗口。在 Agent 详情页点「登录」会给出要运行的命令，比如 `docker exec -it -u node xgenthub codex login --device-auth`：在 NAS 的终端里运行，用手机或电脑打开它给的网址、输入验证码就登录好了。也可以用 API Key 登录。
+- **登录底座**：NAS 没有屏幕弹不出登录窗口。在底座详情页点「登录」会给出要运行的命令，比如 `docker exec -it -u node xgenthub codex login --device-auth`：在 NAS 的终端里运行，用手机或电脑打开它给的网址、输入验证码就登录好了。也可以用 API Key 登录。
 - **需要代理**：在 `docker-compose.yml` 里填 `HTTPS_PROXY`。
 - **更新**：`git pull && docker compose up -d --build`，数据不受影响。程序里的在线更新按钮在 Docker 版里不可用。
 
-## 支持的 Agent
+## 支持的底座
 
-| Agent | 接入方式 | 需要准备 |
+| 底座 | 接入方式 | 需要准备 |
 |---|---|---|
 | Codex | `codex exec --json`，在 Codex 自己的系统沙箱里运行 | `npm install -g @openai/codex`，然后 `codex login` |
 | Claude Code | `claude` 无界面模式（`--print --output-format stream-json`） | 装了 Claude 桌面版会自动找到它自带的 CLI；或者 `irm https://claude.ai/install.ps1 \| iex` |
@@ -190,7 +190,7 @@ docker compose logs xgent   # 第一次启动会在这里打印自动生成的�
 | Hermes | 本机任意 OpenAI 兼容服务（vLLM、LM Studio、llama.cpp 等） | 服务在运行，默认 `http://127.0.0.1:8000` |
 | 自定义 | 你自己的 OpenAI 兼容 API 或命令行工具 | 在 Agent 页面添加 |
 
-每个 Agent 的配置页都有诊断面板和带"复制命令"的安装向导。所有配置都在 `.env` 里（`.env.example` 列出了全部选项），也可以直接在界面里改。
+每个底座的配置页都有诊断面板和带"复制命令"的安装向导。所有配置都在 `.env` 里（`.env.example` 列出了全部选项），也可以直接在界面里改。
 
 ## 权限等级
 

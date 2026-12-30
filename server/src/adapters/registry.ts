@@ -28,6 +28,8 @@ import { getCliAccount, listCliAccounts, type CliAccountRecord } from "../servic
 import { getRole, listRoles, roleIdFromAgentId } from "../services/roleService.ts";
 import { RoleAdapter } from "./role.ts";
 import { getAccountNote } from "../services/accountNoteService.ts";
+import { isServiceOffline } from "../services/localServiceStatus.ts";
+import { isDisconnected } from "../services/agentConnectionService.ts";
 
 const AGENT_META: Record<string, Partial<AgentDescriptor>> = {
   tokenezgo: {
@@ -165,6 +167,8 @@ export function toDescriptor(a: AgentAdapter): AgentDescriptor {
     name: a.name,
     description: a.description,
     configured,
+    offline: isServiceOffline(id),
+    disconnected: isDisconnected(a),
     configHint: a.configHint(),
     custom: Boolean(a.id),
     official: Boolean(meta.official),
@@ -179,6 +183,7 @@ export function toDescriptor(a: AgentAdapter): AgentDescriptor {
     supportsSubAgentSelection: Boolean(a.listSubAgents),
     supportsMcp: Boolean(a.supportsMcp),
     supportsAsk: Boolean(a.ask),
+    resumesConversations: Boolean(a.conversations),
     defaultModel: a.defaultModel?.() || null,
     enforcesPlanMode: Boolean(a.enforcesPlanMode),
     role: a.roleInfo ?? null,

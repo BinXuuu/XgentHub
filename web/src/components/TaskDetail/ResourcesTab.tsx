@@ -40,7 +40,7 @@ export function ResourcesTab({ kind, resources, error, supportsMcp, agentName, o
           <span>
             {copy.hint}
             由工作区{workspace ? `「${workspace.name}」` : ""}统一配置
-            {resources?.role ? `，再加上角色「${resources.role.name}」自带的` : ""}；任务里只能查看。
+            {resources?.role ? `，再加上 Agent「${resources.role.name}」自带的` : ""}；任务里只能查看。
           </span>
         </div>
         {workspace && (
@@ -68,7 +68,7 @@ export function ResourcesTab({ kind, resources, error, supportsMcp, agentName, o
               {typeof item.entryCount === "number" && <span className="resource-readonly-meta">{item.entryCount} 条</span>}
               {item.sources.map((source) => (
                 <span key={source} className={`resource-source-badge ${source}`}>
-                  {source === "workspace" ? "工作区" : "角色"}
+                  {source === "workspace" ? "工作区" : "Agent"}
                 </span>
               ))}
             </div>

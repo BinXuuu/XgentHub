@@ -4,6 +4,7 @@ import { db } from "../db/index.ts";
 import { bus } from "../eventBus.ts";
 import { PASTED_TEXT_RE, expandPastedText } from "./pastedText.ts";
 import { getAdapter } from "../adapters/registry.ts";
+import { assertConnected } from "./agentConnectionService.ts";
 import { resolveMcpServers } from "./mcpServerService.ts";
 import { buildLibraryContext } from "./resourceLibraryService.ts";
 import { buildSkillReadAccess } from "./skillAccessService.ts";
@@ -239,6 +240,7 @@ export const chatService = {
     const agent = getAdapter(input.agentId);
     if (!agent) throw new Error("找不到这个 Agent");
     if (!agent.isConfigured()) throw new Error("这个 Agent 还没有配置好");
+    assertConnected(agent);
     const title = input.title?.trim() ?? "";
     const role = agent.roleInfo ?? null;
     const model = input.model?.trim() || role?.model || null;
@@ -331,6 +333,7 @@ export const chatService = {
     const agent = getAdapter(agentId);
     if (!agent) throw new Error("找不到这个 Agent");
     if (!agent.isConfigured()) throw new Error("这个 Agent 还没有配置好");
+    assertConnected(agent);
     const now = new Date().toISOString();
     db.prepare("UPDATE chats SET agent_id = ?, agent_kind = ?, model = NULL, updated_at = ? WHERE id = ?").run(agentId, agent.kind, now, id);
     announceChange(id);
@@ -366,6 +369,7 @@ export const chatService = {
     const agent = getAdapter(chat.agentId);
     if (!agent) throw new Error("找不到这个 Agent");
     if (!agent.isConfigured()) throw new Error("这个 Agent 还没有配置好");
+    assertConnected(agent);
     if (!agent.ask) throw new Error("这个 Agent 暂不支持纯聊天");
 
     const history = this.listMessages(chatId);

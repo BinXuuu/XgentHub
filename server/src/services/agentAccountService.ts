@@ -57,7 +57,7 @@ function targetOf(agentId: string): AccountTarget {
   if (isCliAccountKind(agentId)) return { kind: "cli", cliKind: agentId, home: null };
   const cliAccount = getCliAccount(agentId);
   if (cliAccount) return { kind: "cli", cliKind: cliAccount.kind, home: cliAccount.home };
-  throw new Error("这个 Agent 没有账号可以管理");
+  throw new Error("这个底座没有账号可以管理");
 }
 
 export function createAgentAccount(input: { kind?: string; name?: string; copyConfig?: boolean }): { id: string } {
@@ -107,7 +107,7 @@ export async function loginAgentAccount(
     return result.opened ? { opened: true, message: "已在这台电脑上打开 Antigravity，按窗口里的提示登录。" } : result;
   }
   if (target.kind === "cli") {
-    if (input.method === "apikey") throw new Error("这个 Agent 只能用账号登录");
+    if (input.method === "apikey") throw new Error("这个底座只能用账号登录");
     return openCliLoginWindow(target.cliKind, target.home, label);
   }
   if (input.method === "apikey") {
@@ -131,7 +131,7 @@ export async function logoutAgentAccount(agentId: string): Promise<void> {
   else if (target.kind === "doubao-cli") { await runDoubaoCommand(["logout"]); await refreshDoubaoLogin(); }
   else if (target.kind === "codex") await logoutCodex(target.home);
   else if (target.kind === "claude-code") await logoutClaude(agentId);
-  else if (target.kind === "cli") throw new Error("这个 Agent 没有单独的退出登录，要换账号点「换个账号登录」");
+  else if (target.kind === "cli") throw new Error("这个底座没有单独的退出登录，要换账号点「换个账号登录」");
   else throw new Error("Antigravity 请在 agy 里退出登录");
 }
 

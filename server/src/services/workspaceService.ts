@@ -97,6 +97,15 @@ export function createWorkspace(input: { name: string; path: string; allowedAgen
   return getWorkspace(id)!;
 }
 
+/** 只改显示的名字：文件夹、会话和任务都不受影响。 */
+export function renameWorkspace(workspaceId: string, name: string): Workspace {
+  if (!getWorkspace(workspaceId)) throw new Error(`未知 workspace: ${workspaceId}`);
+  const value = name.trim();
+  if (!value) throw new WorkspaceInputError("请填写工作区名字");
+  db.prepare("UPDATE workspaces SET name = ? WHERE id = ?").run(value, workspaceId);
+  return getWorkspace(workspaceId)!;
+}
+
 export function updateWorkspaceAccessPaths(workspaceId: string, paths: string[]): Workspace {
   const workspace = getWorkspace(workspaceId);
   if (!workspace) throw new Error(`未知 workspace: ${workspaceId}`);
@@ -148,6 +157,8 @@ function resetWorkspaceTaskSessions(workspaceId: string): void {
      WHERE workspace_id = ?
        AND status NOT IN ('running', 'needs_approval')`
   ).run(new Date().toISOString(), workspaceId);
+  // 别的 Agent 留着备用的会话也一起作废：它们是在改动前的目录设置下开的
+  db.prepare("UPDATE tasks SET agent_sessions = NULL WHERE workspace_id = ?").run(workspaceId);
 }
 
 export function getWorkspacePrompt(workspaceId: string): WorkspacePrompt {

@@ -97,12 +97,26 @@ export interface AgentRuntimeProfile {
   notes: string[];
 }
 
+/** 在 Xgent 外面聊过的一个 Claude Code / Codex 对话（新建任务时可以接着做）。 */
+export interface PastConversation {
+  id: string;
+  title: string;
+  updatedAt: string;
+  /** 从哪个客户端开的：桌面版 / 终端 / VS Code / 其他 */
+  from: string;
+  folder: string;
+}
+
 export interface AgentDescriptor {
   id: string;
   kind: AgentKind;
   name: string;
   description: string;
   configured: boolean;
+  /** 靠本地服务干活的底座（Hermes、Ollama、Strata）：问过了，服务没开。 */
+  offline?: boolean;
+  /** 在设置页里点了「断开连接」（用它当底座的 Agent 也算）。 */
+  disconnected?: boolean;
   configHint?: string;
   custom?: boolean;
   official?: boolean;
@@ -119,6 +133,8 @@ export interface AgentDescriptor {
   supportsSubAgentSelection: boolean;
   supportsMcp: boolean;
   supportsAsk: boolean;
+  /** 能接着自己在 Xgent 外面聊过的对话（新建任务时可选）。 */
+  resumesConversations?: boolean;
   defaultModel: string | null;
   enforcesPlanMode: boolean;
   role: {
@@ -808,6 +824,7 @@ export interface KnowledgeEntry {
 
 export type ResourceLibraryKind = "skill" | "tool" | "mcp";
 
+// 界面上叫「Agent」（2026-12-29 前叫「角色」）；代码里的 agent 多指界面上的「底座」（Codex、Claude Code 这些）。
 export interface AgentRole {
   id: string;
   name: string;

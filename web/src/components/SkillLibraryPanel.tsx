@@ -67,7 +67,7 @@ export function SkillLibraryPanel({ onOpenStore }: { onOpenStore?: () => void } 
     });
   }
   async function removeGroup(group: SkillGroup) {
-    if (!(await confirmDialog("组内技能会移到「未分组」，已给角色和工作区勾选的技能继续保留。", { title: `删除技能组「${group.name}」？`, danger: true }))) return;
+    if (!(await confirmDialog("组内技能会移到「未分组」，已给 Agent 和工作区勾选的技能继续保留。", { title: `删除技能组「${group.name}」？`, danger: true }))) return;
     void run(async () => {
       await api.deleteSkillGroup(group.id);
       if (filter === group.id) setFilter("");
@@ -83,7 +83,7 @@ export function SkillLibraryPanel({ onOpenStore }: { onOpenStore?: () => void } 
   }
   return <div className="skill-library">
     <div className="skill-library-topbar">
-      <div><strong>{groups.length} 个技能组 · {skills.length} 个 Skill</strong><span>按插件管理，在角色中一键整组选入。</span></div>
+      <div><strong>{groups.length} 个技能组 · {skills.length} 个 Skill</strong><span>按插件管理，在 Agent 中一键整组选入。</span></div>
       <button className="btn" disabled={busy || loading} onClick={() => void run(async () => {
         const result = await api.importInstalledSkills();
         setNotice(`已导入 ${result.imported} 个 Skill，跳过 ${result.skipped} 个已有条目，涉及 ${result.groups} 个组。${result.warnings.length ? ` 提示：${result.warnings.join("；")}` : ""}`);

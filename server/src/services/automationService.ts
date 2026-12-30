@@ -129,7 +129,7 @@ function normalize(input: AutomationInput) {
     return { name: name.slice(0, 80), prompt, kind: input.kind, rrule, agentId: null, workspaceId: null, model: null, permissionMode, targetTaskId };
   }
   const agentId = input.agentId?.trim();
-  if (!agentId || !getAdapter(agentId)) throw new Error("请选择 Agent 或角色");
+  if (!agentId || !getAdapter(agentId)) throw new Error("请选择 Agent 或底座");
   const workspaceId = input.workspaceId?.trim();
   if (!workspaceId || !getWorkspace(workspaceId)) throw new Error("请选择工作区");
   return {

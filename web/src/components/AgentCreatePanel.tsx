@@ -18,8 +18,8 @@ const CUSTOM_TEMPLATES: { value: CustomTemplate; label: string; desc: string }[]
   { value: "api", label: "API / 中转站", desc: "OpenAI 兼容接口：Base URL + API Key + 模型名" },
   {
     value: "acp",
-    label: "ACP Agent（通用）",
-    desc: "支持 ACP 协议的 Agent：Gemini CLI、Qwen Code、Kimi、Copilot、OpenCode 等，填启动命令就能用，审批、MCP、续聊都走 Xgent",
+    label: "ACP（通用）",
+    desc: "支持 ACP 协议的命令行工具：Gemini CLI、Qwen Code、Kimi、Copilot、OpenCode 等，填启动命令就能用，审批、MCP、续聊都走 Xgent",
   },
   { value: "cli", label: "通用 CLI", desc: "任意本机命令，通过参数模板把任务交给它" },
   { value: "codex-cli", label: "Codex CLI（高级）", desc: "自己写 codex 命令参数模板；不是添加登录账号，加账号用最上面的「添加登录账号」" },
@@ -223,11 +223,11 @@ export function AgentCreatePanel({ onBack, onCreated }: Props) {
           <button className="btn btn-ghost btn-sm back-btn" onClick={onBack}>
             ← 返回
           </button>
-          <h2>新增 Agent</h2>
+          <h2>新增底座</h2>
           <span className="config-state warn">自定义接入</span>
         </div>
         <div className="meta-row">
-          <span>选择一种接入方式，然后填写右侧配置。创建后会出现在左侧 Agent 列表里。</span>
+          <span>选择一种接入方式，然后填写右侧配置。创建后会出现在左侧底座列表里。</span>
         </div>
       </div>
 
@@ -236,7 +236,7 @@ export function AgentCreatePanel({ onBack, onCreated }: Props) {
           <div className="config-section-head">
             <div>
               <h3>本机发现</h3>
-              <p>扫描 PATH、常见安装目录和本地服务。内置 Agent 已经在左侧列表里；这里主要用于快速创建第二套自定义 CLI 接入。</p>
+              <p>扫描 PATH、常见安装目录和本地服务。内置底座已经在左侧列表里；这里主要用于快速创建第二套自定义 CLI 接入。</p>
             </div>
             <div className="config-tools">
               <button className="btn btn-sm" type="button" onClick={scanLocalAgents} disabled={discovering}>
@@ -325,8 +325,8 @@ export function AgentCreatePanel({ onBack, onCreated }: Props) {
           <section className="config-section">
             <div className="config-section-head">
               <div>
-                <h3>恢复内置 Agent</h3>
-                <p>这些是你从左侧列表删掉的内置 Agent，配置都还在，点「恢复」就回到列表里。</p>
+                <h3>恢复内置底座</h3>
+                <p>这些是你从左侧列表删掉的内置底座，配置都还在，点「恢复」就回到列表里。</p>
               </div>
             </div>
             <div className="agent-template-grid">
@@ -351,7 +351,7 @@ export function AgentCreatePanel({ onBack, onCreated }: Props) {
           <div className="config-section-head">
             <div>
               <h3>接入类型</h3>
-              <p>API 适合中转站和模型服务；ACP 适合支持 ACP 协议的 Agent（Gemini CLI、Qwen Code、Kimi 等），审批、MCP、续聊都能用；CLI 适合其它本机命令。</p>
+              <p>API 适合中转站和模型服务；ACP 适合支持 ACP 协议的命令行工具（Gemini CLI、Qwen Code、Kimi 等），审批、MCP、续聊都能用；CLI 适合其它本机命令。</p>
             </div>
           </div>
 
@@ -491,7 +491,7 @@ export function AgentCreatePanel({ onBack, onCreated }: Props) {
             {error && <div className="login-error">{error}</div>}
             <div className="config-actions">
               <button className="btn btn-primary" type="submit" disabled={saving || !values.name?.trim() || (isAcp && !values.command?.trim())}>
-                {saving ? "创建中..." : "创建 Agent"}
+                {saving ? "创建中..." : "创建底座"}
               </button>
               <button className="btn btn-ghost" type="button" onClick={onBack}>
                 取消
@@ -573,7 +573,7 @@ function AcpFields({ values, setField }: { values: CreateCustomAgentInput; setFi
     <>
       <label className="config-field">
         <span className="config-label-row">
-          <span>从常见 Agent 填入</span>
+          <span>从常见的填入</span>
         </span>
         <select className="field" value={presetId} onChange={(e) => applyPreset(e.target.value)}>
           <option value="">自己填…</option>

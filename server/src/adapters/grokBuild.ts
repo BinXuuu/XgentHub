@@ -76,7 +76,7 @@ export class GrokBuildAdapter implements AgentAdapter {
   }
   usageAuthenticated() { return grokLoggedIn(this.kind); }
   private async dispatch(ctx: TaskRuntimeContext, input: TurnInput) {
-    if (!this.isConfigured()) throw new Error("尚未安装 Grok Build CLI，请在 Agent 配置页安装");
+    if (!this.isConfigured()) throw new Error("尚未安装 Grok Build CLI，请在底座配置页安装");
     await refreshGrokLogin(this.kind);
     if (!grokLoggedIn(this.kind)) throw new Error("Grok Build 尚未登录，请在 Agent → Grok Build → 账号中登录");
     const args = [

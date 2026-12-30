@@ -8,6 +8,7 @@ import {
   getWorkspacePrompt,
   listHosts,
   listWorkspaces,
+  renameWorkspace,
   updateWorkspaceAccessPaths,
   updateWorkspacePath,
   WorkspaceInputError,
@@ -137,6 +138,22 @@ export function registerWorkspaceRoutes(app: FastifyInstance) {
         return workspace;
       } catch (err) {
         reply.code(404);
+        return { error: (err as Error).message };
+      }
+    }
+  );
+
+  app.put<{ Params: { id: string }; Body: { name?: string } }>(
+    "/api/workspaces/:id/name",
+    { preHandler: requireAuth },
+    async (req, reply) => {
+      try {
+        const before = listWorkspaces().find((item) => item.id === req.params.id)?.name ?? null;
+        const workspace = renameWorkspace(req.params.id, String(req.body?.name ?? ""));
+        recordAudit({ actor: "admin", agentId: null, taskId: null, action: "rename_workspace", detail: { workspaceId: req.params.id, from: before, to: workspace.name } });
+        return workspace;
+      } catch (err) {
+        reply.code(err instanceof WorkspaceInputError ? 400 : 404);
         return { error: (err as Error).message };
       }
     }

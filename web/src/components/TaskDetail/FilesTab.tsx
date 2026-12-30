@@ -32,7 +32,7 @@ interface Props {
 }
 
 export function FilesTab({ view, onView, files, groups, wall, picked, backdrop, onBackdrop, onTogglePick, onClearPicks, onUsePicks, onOpenDiff, onPreview }: Props) {
-  if (files.length === 0) return <div className="empty-state">agent 尚未修改任何文件</div>;
+  if (files.length === 0) return <div className="empty-state">Agent 尚未修改任何文件</div>;
   // 没有图片的任务还是原来的列表，不多出一排切换
   if (groups.length === 0) return <FileList files={files} onOpenDiff={onOpenDiff} onPreview={onPreview} />;
   // 图都不在了的时候，换底色和勾选都用不上

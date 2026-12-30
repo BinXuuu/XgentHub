@@ -36,7 +36,7 @@ test("planMultiAgentTask uses the planner agent's ask() and returns an llm-sourc
 
 test("planMultiAgentTask falls back to local heuristic when the planner agent has no usable ask()", async () => {
   const workspace = createWorkspace({ name: "Multi Agent Heuristic Workspace", path: env.root, allowedAgentKinds: ["mock", "ollama"] });
-  // ollama.ask() 在没配置 OLLAMA_MODEL 时会直接返回 null（测试环境没有配置），走本地启发式兜底。
+  // 测试环境里 Ollama 连不上、也没配模型，ask() 会报错，走本地启发式兜底。
   const plan = await planMultiAgentTask({ prompt: "请分阶段完成：\n1. 收集素材\n2. 生成文案\n3. 验收交付", workspaceId: workspace.id, plannerAgentId: "ollama" });
 
   assert.equal(plan.source, "heuristic");
@@ -229,7 +229,7 @@ test("planMultiAgentTask (heuristic fallback) matches a skill by keyword and inj
   });
 
   try {
-    // ollama 在测试环境没配置 OLLAMA_MODEL，ask() 返回 null，必然走本地启发式兜底。
+    // 测试环境里 Ollama 连不上、也没配模型，ask() 会报错，必然走本地启发式兜底。
     const plan = await planMultiAgentTask({
       prompt: "请分阶段完成：\n1. 收集素材\n2. 撰写文案\n3. 验收交付",
       workspaceId: workspace.id,

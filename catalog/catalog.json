@@ -5,7 +5,7 @@
   "updatedAt": "2026-10-26",
   "groups": [
     { "id": "anthropic-skills", "name": "Anthropic 官方 Skill", "description": "来自 github.com/anthropics/skills，Apache-2.0 许可。文档类（docx / pdf / pptx / xlsx）是专有许可，没有收录。" },
-    { "id": "mcp-common", "name": "常用 MCP", "description": "装好后在工作区、聊天或角色里勾选就能用。大多需要本机装有 Node.js（npx）。" },
+    { "id": "mcp-common", "name": "常用 MCP", "description": "装好后在工作区、聊天或 Agent 里勾选就能用。大多需要本机装有 Node.js（npx）。" },
     { "id": "tools-common", "name": "常用工具", "description": "给 Agent 的命令行工具说明，命令本身需要本机已安装。" }
   ],
   "items": [

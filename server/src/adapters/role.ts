@@ -21,6 +21,7 @@ export class RoleAdapter implements AgentAdapter {
   readonly listModels?: () => Promise<ModelOption[]>;
   readonly getUsageSummary?: () => Promise<string | null>;
   readonly defaultModel: () => string | null;
+  readonly autoModel?: () => Promise<string | null>;
   private readonly role: AgentRole;
   private readonly resolveAdapter: ResolveAdapter;
 
@@ -49,6 +50,7 @@ export class RoleAdapter implements AgentAdapter {
     if (base?.getUsageSummary) this.getUsageSummary = () => base.getUsageSummary!();
     // 角色设了模型就用角色的，没设就跟底座的默认走。
     this.defaultModel = () => role.model || base?.defaultModel?.() || null;
+    if (base?.autoModel) this.autoModel = () => base.autoModel!();
   }
 
   /** 这个任务该用哪个底座：任务本身就是这个角色、且建任务时记下了底座，就用记下的；否则用角色当前的底座。 */
@@ -61,7 +63,7 @@ export class RoleAdapter implements AgentAdapter {
       if (row?.agent_id === this.id && row.base_agent_id) baseId = row.base_agent_id;
     }
     const base = this.resolveAdapter(baseId);
-    if (!base) throw new Error(`角色「${this.role.name}」的底座 Agent（${baseId}）不存在了，请到角色设置里重新选一个`);
+    if (!base) throw new Error(`Agent「${this.role.name}」的底座（${baseId}）不存在了，请到它的设置里重新选一个`);
     return base;
   }
 
@@ -87,14 +89,23 @@ export class RoleAdapter implements AgentAdapter {
     };
   }
 
+  /** 接上旧对话跟着底座走。 */
+  get conversations() {
+    return this.resolveAdapter(this.role.baseAgentId)?.conversations;
+  }
+
+  hasSession(sessionKey: string, workDir: string): boolean {
+    return this.resolveAdapter(this.role.baseAgentId)?.hasSession?.(sessionKey, workDir) ?? false;
+  }
+
   isConfigured(): boolean {
     return this.role.enabled && Boolean(this.resolveAdapter(this.role.baseAgentId)?.isConfigured());
   }
 
   configHint(): string {
     const base = this.resolveAdapter(this.role.baseAgentId);
-    if (!base) return `底座 Agent（${this.role.baseAgentId}）不存在了，请在角色设置里重新选择`;
-    if (!this.role.enabled) return "这个角色已停用";
+    if (!base) return `底座（${this.role.baseAgentId}）不存在了，请在 Agent 设置里重新选择`;
+    if (!this.role.enabled) return "这个 Agent 已停用";
     return base.configHint();
   }
 

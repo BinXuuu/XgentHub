@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { PanelLeftClose } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { copyText } from "../utils/clipboard";
 import type { ChatConversation } from "../api/types";
@@ -28,12 +29,12 @@ interface Props {
   onNewChat: () => void;
   onChanged: () => void;
   onDeleted: (id: string) => void;
+  /** 收起这一栏，只看右边的聊天；没选聊天时不给。 */
+  onCollapse?: () => void;
 }
 
-export function ChatList({ chats, agentNames, selectedChatId, onSelect, onNewChat, onChanged, onDeleted }: Props) {
+export function ChatList({ chats, agentNames, selectedChatId, onSelect, onNewChat, onChanged, onDeleted, onCollapse }: Props) {
   const [keyword, setKeyword] = useState("");
-  const [agentFilter, setAgentFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [busyChatId, setBusyChatId] = useState<string | null>(null);
@@ -45,29 +46,12 @@ export function ChatList({ chats, agentNames, selectedChatId, onSelect, onNewCha
   const normalizedKeyword = keyword.trim().toLocaleLowerCase();
   const searchRevision = `${chats.length}:${chats[0]?.updatedAt ?? ""}`;
   const { hits: contentHits, searching } = useMessageSearch("chats", keyword, searchRevision);
-  const agentOptions = useMemo(() => {
-    const seen = new Set<string>();
-    return chats
-      .filter((chat) => {
-        const key = chat.agentId || chat.agentKind;
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .map((chat) => ({
-        value: chat.agentId || chat.agentKind,
-        label: agentNameOf(agentNames, chat),
-      }));
-  }, [agentNames, chats]);
   const filteredChats = useMemo(() => {
     return chats.filter((chat) => {
-      const agentKey = chat.agentId || chat.agentKind;
-      const matchesAgent = agentFilter === "all" || agentKey === agentFilter;
-      const matchesStatus = statusFilter === "all" || chat.status === statusFilter;
       const searchText = [chat.title, agentNameOf(agentNames, chat), chat.agentId, chat.agentKind, chat.status].join(" ").toLocaleLowerCase();
-      return matchesAgent && matchesStatus && (!normalizedKeyword || searchText.includes(normalizedKeyword) || contentHits.has(chat.id));
+      return !normalizedKeyword || searchText.includes(normalizedKeyword) || contentHits.has(chat.id);
     });
-  }, [agentFilter, agentNames, chats, contentHits, normalizedKeyword, statusFilter]);
+  }, [agentNames, chats, contentHits, normalizedKeyword]);
 
   function beginRename(chat: ChatConversation) {
     setEditingChatId(chat.id);
@@ -152,31 +136,18 @@ export function ChatList({ chats, agentNames, selectedChatId, onSelect, onNewCha
           <strong>聊天</strong>
           <span>{chats.length} 个</span>
         </div>
-        <button className="btn btn-primary btn-sm" type="button" onClick={onNewChat}>
-          + 新建聊天
-        </button>
+        <div className="task-list-head-actions">
+          {onCollapse && (
+            <button className="list-collapse-btn" type="button" aria-label="收起聊天列表" title="收起聊天列表，只看当前聊天" onClick={onCollapse}>
+              <PanelLeftClose size={16} />
+            </button>
+          )}
+          <button className="btn btn-primary btn-sm" type="button" onClick={onNewChat}>
+            + 新建聊天
+          </button>
+        </div>
       </div>
       <div className="list-tools chat-list-tools">
-        <label className="list-select-wrap">
-          <span className="sr-only">按 Agent 筛选聊天</span>
-          <select className="list-select" value={agentFilter} onChange={(event) => setAgentFilter(event.target.value)}>
-            <option value="all">全部 Agent</option>
-            {agentOptions.map((agent) => (
-              <option key={agent.value} value={agent.value}>
-                {agent.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="list-select-wrap list-select-wrap-sm">
-          <span className="sr-only">按状态筛选聊天</span>
-          <select className="list-select" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-            <option value="all">全部状态</option>
-            <option value="idle">空闲</option>
-            <option value="running">回复中</option>
-            <option value="failed">失败</option>
-          </select>
-        </label>
         <label className="list-search">
           <span className="sr-only">查找聊天</span>
           <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="查找聊天和对话内容" />

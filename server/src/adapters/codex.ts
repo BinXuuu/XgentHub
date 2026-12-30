@@ -14,6 +14,7 @@ import { codexEnvForHome, defaultCodexHome, readCodexAccountInfo } from "../serv
 import { probeHttpMcpServer } from "../services/mcpServerService.ts";
 import { ASK_TIMEOUT_MS, ASK_TIMEOUT_SEC, cliAskError } from "./askErrors.ts";
 import { codexFailedRequiredMcp, codexMcpFailureNote, dispatchViaAppServer } from "./codexAppServer.ts";
+import { codexConversations, codexHasSession, forkCodexThread } from "./codexHistory.ts";
 import { safeMcpName } from "./mcpNames.ts";
 import { askWorkDir } from "./askWorkDir.ts";
 import { codexQuotaCache, type CodexRateLimitSnapshot } from "./codexQuota.ts";
@@ -467,6 +468,8 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
   }
   const extraDirs = additionalWorkspaceDirs(ctx);
   if (extraDirs.length && !resumeSessionId) ctx.log(`额外允许目录: ${extraDirs.join(", ")}`);
+  // 接旧对话的第一轮：复制一份接着聊
+  const forkId = resumeSessionId ? null : (ctx.forkSessionId ?? null);
 
   // 默认走 app-server（能逐条审批、带 diff、MCP 只挂在这个对话上）；本机 Codex 太老没有 app-server、
   // 或者设了 CODEX_TRANSPORT=exec，就用下面原来的 `codex exec --json`。
@@ -477,6 +480,7 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
       prompt,
       images: input.images,
       resumeThreadId: resumeSessionId,
+      forkThreadId: forkId,
       model: resolvedModel.model,
       extraDirs,
       register: (run) => runningCodexProcesses.set(runtimeKeyOf(ctx), { child: run.child, kill: run.stop, steer: run.steer }),
@@ -484,6 +488,17 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, resumeSession
     });
     if (outcome.kind === "done") return;
     ctx.log(`Codex app-server 用不了（${outcome.reason}），这一轮改用 codex exec`);
+  }
+  if (forkId) {
+    // codex exec 没法边接边复制：先复制好，再按新对话续接
+    try {
+      resumeSessionId = await forkCodexThread(home, forkId, ctx.workspacePath);
+    } catch (err) {
+      ctx.agentMessage(`接不上旧对话：${(err as Error).message}`);
+      ctx.setStatus("failed");
+      return;
+    }
+    ctx.setSessionKey(resumeSessionId);
   }
 
   let requiredMcp: string[] = [];
@@ -662,6 +677,7 @@ export class CodexAdapter implements AgentAdapter {
   readonly name: string;
   readonly description = "通过 `codex app-server` 驱动任务（逐条审批、真实 OS 沙箱），用不了时退回 `codex exec --json`";
   readonly supportsMcp = true as const;
+  readonly conversations = codexConversations(() => this.home);
   private readonly accountOptions: CodexAccountOptions | null;
 
   constructor(account?: CodexAccountOptions) {
@@ -677,6 +693,10 @@ export class CodexAdapter implements AgentAdapter {
   /** 这个账号的 CODEX_HOME。默认账号每次现取：测试会改 CODEX_HOME 环境变量。 */
   get home(): string {
     return this.accountOptions?.home ?? defaultCodexHome();
+  }
+
+  hasSession(sessionKey: string): boolean {
+    return codexHasSession(this.home, sessionKey);
   }
 
   account(): AgentAccountInfo {
@@ -723,7 +743,7 @@ export class CodexAdapter implements AgentAdapter {
    */
   private notLoggedInMessage(): string | null {
     if (!this.accountOptions || this.account().loggedIn) return null;
-    return `「${this.name}」还没登录。请在左侧打开这个 Agent，在「Codex 账号」里点「登录 ChatGPT 账号」或「用 API Key 登录」，登录后再重试。`;
+    return `「${this.name}」还没登录。请在左侧打开这个底座，在「Codex 账号」里点「登录 ChatGPT 账号」或「用 API Key 登录」，登录后再重试。`;
   }
 
   async run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {

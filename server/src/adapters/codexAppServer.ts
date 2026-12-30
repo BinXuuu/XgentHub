@@ -42,6 +42,8 @@ export interface AppServerDispatchOptions {
   prompt: string;
   images: string[];
   resumeThreadId: string | null;
+  /** 接旧对话的第一轮：从这个对话复制一份接着聊（原对话不动）。 */
+  forkThreadId?: string | null;
   model: string | null;
   extraDirs: string[];
   register(run: CodexAppServerRun): void;
@@ -387,13 +389,15 @@ export async function dispatchViaAppServer(opts: AppServerDispatchOptions): Prom
       },
     };
     ctx.terminal(
-      `$ codex app-server  (${opts.resumeThreadId ? `续接 ${opts.resumeThreadId}` : "新对话"}，审批=${policy.approvalPolicy}${policy.approvalsReviewer === "auto_review" ? "/自动审核" : ""}，沙箱=${policy.sandbox})\n`
+      `$ codex app-server  (${opts.resumeThreadId ? `续接 ${opts.resumeThreadId}` : opts.forkThreadId ? `复制旧对话 ${opts.forkThreadId} 接着聊` : "新对话"}，审批=${policy.approvalPolicy}${policy.approvalsReviewer === "auto_review" ? "/自动审核" : ""}，沙箱=${policy.sandbox})\n`
     );
     ctx.setStatus("running");
     const startThread = () =>
       opts.resumeThreadId
         ? rpc.request("thread/resume", { threadId: opts.resumeThreadId, ...threadParams, excludeTurns: true }, INIT_TIMEOUT_MS)
-        : rpc.request("thread/start", threadParams, INIT_TIMEOUT_MS);
+        : opts.forkThreadId
+          ? rpc.request("thread/fork", { threadId: opts.forkThreadId, ...threadParams, excludeTurns: true }, INIT_TIMEOUT_MS)
+          : rpc.request("thread/start", threadParams, INIT_TIMEOUT_MS);
     let started;
     try {
       started = await startThread();

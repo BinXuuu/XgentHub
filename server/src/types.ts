@@ -215,6 +215,10 @@ export interface AgentDescriptor {
   name: string;
   description: string;
   configured: boolean;
+  /** 靠本地服务干活的底座（Hermes、Ollama、Strata）：问过了，服务没开。 */
+  offline?: boolean;
+  /** 在设置页里点了「断开连接」（用它当底座的 Agent 也算）。 */
+  disconnected?: boolean;
   configHint?: string;
   custom?: boolean;
   official?: boolean;
@@ -232,6 +236,8 @@ export interface AgentDescriptor {
   supportsMcp: boolean;
   /** 支持一次性问答（ask）：能用来聊天，也能当 AI 智能拆分的规划 Agent。 */
   supportsAsk: boolean;
+  /** 能接着自己在 Xgent 外面聊过的对话（新建任务时可选）。 */
+  resumesConversations: boolean;
   /** 不指定模型时实际用的模型；Agent 自己决定（如 Claude Code）时为 null。 */
   defaultModel: string | null;
   enforcesPlanMode: boolean;

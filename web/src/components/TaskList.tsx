@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PanelLeftClose, Pin } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { readPinnedWorkspaces, savePinnedWorkspaces } from "../utils/taskListPrefs";
 import { copyText } from "../utils/clipboard";
 import type { Task, Workspace } from "../api/types";
 import { StatusBadge } from "./StatusBadge";
@@ -12,14 +14,14 @@ import { SearchSnippet } from "./SearchSnippet";
 
 type Filter = "all" | "running" | "needs_approval" | "review" | "done" | "failed";
 
-const FILTERS: { key: Filter; label: string }[] = [
-  { key: "all", label: "全部" },
-  { key: "running", label: "运行中" },
-  { key: "needs_approval", label: "待审批" },
-  { key: "review", label: "待复核" },
-  { key: "done", label: "已完成" },
-  { key: "failed", label: "失败" },
-];
+/** 列表里不放筛选按钮；从工作台的数字点进来时只看那一种，上面给一条提示可以取消。 */
+const FILTER_LABELS: Record<Exclude<Filter, "all">, string> = {
+  running: "运行中",
+  needs_approval: "待审批",
+  review: "待复核",
+  done: "已完成",
+  failed: "失败",
+};
 
 function matchesFilter({ status, notStarted, autoRetry }: Task, filter: Filter): boolean {
   if (filter === "all") return true;
@@ -29,15 +31,7 @@ function matchesFilter({ status, notStarted, autoRetry }: Task, filter: Filter):
   return status === filter;
 }
 
-type DateSection = "pinned" | "today" | "yesterday" | "earlier" | "archived";
-
-const DATE_SECTION_LABELS: Record<DateSection, string> = {
-  pinned: "置顶",
-  today: "今天",
-  yesterday: "昨天",
-  earlier: "更早",
-  archived: "已归档",
-};
+type DateSection = "today" | "yesterday" | "earlier";
 
 function isSameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
@@ -61,11 +55,47 @@ function getDateSection(iso: string): DateSection {
   return "earlier";
 }
 
-/** 任务在列表里归到哪一段：置顶的在最上面，归档的在最下面（默认收起），其余按最近活动的日子分。 */
-function taskSection(task: Task): DateSection {
-  if (task.archivedAt) return "archived";
-  if (task.pinnedAt) return "pinned";
-  return getDateSection(task.updatedAt);
+interface TaskGroup {
+  key: string;
+  label: string;
+  /** 工作区组才有，组头的「置顶」「+」就用它；置顶、归档和工作区已经删掉的组没有。 */
+  workspace?: Workspace;
+  /** 这个工作区组置顶了。 */
+  pinned?: boolean;
+  /** 置顶、归档里混着不同工作区的任务，行里要写出工作区名。 */
+  mixed: boolean;
+  tasks: Task[];
+}
+
+/**
+ * 置顶的任务在最上面，归档的在最下面（默认收起），其余按工作区分组：置顶的工作区排前面，
+ * 剩下的按 tasks 的顺序（最近动过的在前），所以最近用过的工作区靠前。
+ */
+function groupTasks(tasks: Task[], workspaces: Workspace[], pinnedWorkspaces: string[]): TaskGroup[] {
+  const pinned = tasks.filter((task) => !task.archivedAt && task.pinnedAt).sort((a, b) => (b.pinnedAt ?? "").localeCompare(a.pinnedAt ?? ""));
+  const archived = tasks.filter((task) => task.archivedAt);
+  const byWorkspace = new Map<string, Task[]>();
+  for (const task of tasks) {
+    if (task.archivedAt || task.pinnedAt) continue;
+    const list = byWorkspace.get(task.workspaceId);
+    if (list) list.push(task);
+    else byWorkspace.set(task.workspaceId, [task]);
+  }
+  const rank = (id: string) => {
+    const index = pinnedWorkspaces.indexOf(id);
+    return index < 0 ? pinnedWorkspaces.length : index;
+  };
+  const workspaceGroups = [...byWorkspace]
+    .sort(([a], [b]) => rank(a) - rank(b))
+    .map(([id, list]) => {
+      const workspace = workspaces.find((item) => item.id === id);
+      return { key: `workspace:${id}`, label: workspace?.name ?? "未知工作区", workspace, pinned: pinnedWorkspaces.includes(id), mixed: false, tasks: list };
+    });
+  return [
+    { key: "pinned", label: "置顶", mixed: true, tasks: pinned },
+    ...workspaceGroups,
+    { key: "archived", label: "已归档", mixed: true, tasks: archived },
+  ].filter((group) => group.tasks.length > 0);
 }
 
 function formatTaskTime(iso: string): string {
@@ -85,13 +115,22 @@ interface Props {
   onFilterChange: (f: Filter) => void;
   selectedTaskId: string | null;
   onSelect: (id: string) => void;
-  onNewTask: () => void;
+  /** 带上 workspaceId：新建任务时默认选这个工作区。 */
+  onNewTask: (workspaceId?: string) => void;
   onTaskChanged: () => void;
   onDeleted: (id: string) => void;
+  /** 收起这一栏，只看右边的任务；没选任务时不给。 */
+  onCollapse?: () => void;
 }
 
-export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTaskId, onSelect, onNewTask, onTaskChanged, onDeleted }: Props) {
+export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTaskId, onSelect, onNewTask, onTaskChanged, onDeleted, onCollapse }: Props) {
   const [keyword, setKeyword] = useState("");
+  const [pinnedWorkspaces, setPinnedWorkspaces] = useState(readPinnedWorkspaces);
+  function toggleWorkspacePin(id: string) {
+    const next = pinnedWorkspaces.includes(id) ? pinnedWorkspaces.filter((item) => item !== id) : [id, ...pinnedWorkspaces];
+    setPinnedWorkspaces(next);
+    savePinnedWorkspaces(next);
+  }
   const [workspaceFilter, setWorkspaceFilter] = useState("all");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
@@ -125,32 +164,9 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
     });
   }, [contentHits, normalizedKeyword, tasks, workspaceFilter, workspaces]);
   const archivedCount = baseFiltered.filter((task) => task.archivedAt).length;
-  // 归档的平时不算进各个筛选的数字；在找东西时照样能搜出来（显示在「已归档」那一段）
-  const activeTasks = baseFiltered.filter((task) => !task.archivedAt);
-  const counts: Record<Filter, number> = {
-    all: activeTasks.length,
-    running: 0,
-    needs_approval: 0,
-    review: 0,
-    done: 0,
-    failed: 0,
-  };
-  for (const t of activeTasks) {
-    if (t.autoRetry) counts.running++;
-    else if (matchesFilter(t, "failed")) counts.failed++;
-    else if (t.status in counts) (counts as any)[t.status]++;
-  }
-
+  // 归档的平时收着；在找东西时照样能搜出来（显示在「已归档」那一段）
   const filtered = baseFiltered.filter((t) => matchesFilter(t, filter) && (!t.archivedAt || showArchived || Boolean(normalizedKeyword)));
-  const sections = (Object.keys(DATE_SECTION_LABELS) as DateSection[])
-    .map((section) => ({
-      section,
-      label: DATE_SECTION_LABELS[section],
-      tasks: filtered
-        .filter((task) => taskSection(task) === section)
-        .sort((a, b) => (section === "pinned" ? (b.pinnedAt ?? "").localeCompare(a.pinnedAt ?? "") : 0)),
-    }))
-    .filter((section) => section.tasks.length > 0);
+  const groups = groupTasks(filtered, workspaces, pinnedWorkspaces);
 
   async function setFlags(task: Task, flags: { pinned?: boolean; archived?: boolean }, undoText?: string) {
     closeMenu();
@@ -265,9 +281,16 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
           <strong>任务</strong>
           <span>{tasks.filter((task) => !task.archivedAt).length} 个</span>
         </div>
-        <button className="btn btn-primary btn-sm" type="button" onClick={onNewTask}>
-          + 新建任务
-        </button>
+        <div className="task-list-head-actions">
+          {onCollapse && (
+            <button className="list-collapse-btn" type="button" aria-label="收起任务列表" title="收起任务列表，只看当前任务" onClick={onCollapse}>
+              <PanelLeftClose size={16} />
+            </button>
+          )}
+          <button className="btn btn-primary btn-sm" type="button" onClick={() => onNewTask()}>
+            + 新建任务
+          </button>
+        </div>
       </div>
       <div className="list-tools">
         <label className="list-select-wrap">
@@ -290,14 +313,14 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
           />
         </label>
       </div>
-      <div className="filter-tabs">
-        {FILTERS.map((f) => (
-          <button key={f.key} className={`filter-tab ${filter === f.key ? "active" : ""}`} onClick={() => onFilterChange(f.key)}>
-            {f.label}
-            <span className="count">{counts[f.key]}</span>
+      {filter !== "all" && (
+        <div className="task-filter-note">
+          <span>只看：{FILTER_LABELS[filter]}</span>
+          <button type="button" onClick={() => onFilterChange("all")}>
+            看全部
           </button>
-        ))}
-      </div>
+        </div>
+      )}
       <div className="task-list">
         {filtered.length === 0 && (
           <div className="empty-state">
@@ -310,10 +333,35 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
                   : "没有匹配的任务"}
           </div>
         )}
-        {sections.map((group) => (
-          <div className="task-date-section" key={group.section}>
-            <div className="task-date-label">
-              {group.label} ({group.tasks.length})
+        {groups.map((group) => (
+          <div className="task-date-section" key={group.key}>
+            <div className="task-date-label task-group-label">
+              <span className="task-group-name" title={group.workspace?.path}>
+                {group.label} ({group.tasks.length})
+              </span>
+              {group.workspace && (
+                <span className="task-group-actions">
+                  <button
+                    className={`task-group-pin ${group.pinned ? "active" : ""}`}
+                    type="button"
+                    aria-pressed={group.pinned}
+                    aria-label={`置顶「${group.label}」`}
+                    title={group.pinned ? `取消置顶「${group.label}」` : `把「${group.label}」的任务置顶`}
+                    onClick={() => toggleWorkspacePin(group.workspace!.id)}
+                  >
+                    <Pin size={14} fill={group.pinned ? "currentColor" : "none"} />
+                  </button>
+                  <button
+                    className="task-group-add"
+                    type="button"
+                    aria-label={`在「${group.label}」里新建任务`}
+                    title={`在「${group.label}」里新建任务`}
+                    onClick={() => onNewTask(group.workspace?.id)}
+                  >
+                    +
+                  </button>
+                </span>
+              )}
             </div>
             {group.tasks.map((t) => (
               <div
@@ -370,10 +418,14 @@ export function TaskList({ tasks, workspaces, filter, onFilterChange, selectedTa
                   {rowMessage?.id === t.id && <span className="task-row-inline-message">{rowMessage.text}</span>}
                   <span className="sub">
                     <span>{agentKindLabel(t.agentKind)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="workspace-tag" title={t.workspaceId}>
-                      {workspaceName(t.workspaceId)}
-                    </span>
+                    {group.mixed && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="workspace-tag" title={t.workspaceId}>
+                          {workspaceName(t.workspaceId)}
+                        </span>
+                      </>
+                    )}
                   </span>
                 </div>
                 <div className="task-row-aside">

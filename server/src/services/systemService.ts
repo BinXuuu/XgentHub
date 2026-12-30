@@ -335,7 +335,7 @@ export async function getMachineConfigDiscovery(): Promise<MachineConfigDiscover
       label: "API 中转站 / 云模型密钥",
       envKey: "API_KEYS",
       currentValue: "",
-      manualNote: "推荐 API 中转站、Hermes、豆包和自定义 API 的 Key 不会自动发现，需要在对应 Agent 配置页手动填写。",
+      manualNote: "推荐 API 中转站、Hermes、豆包和自定义 API 的 Key 不会自动发现，需要在对应底座的配置页手动填写。",
     }),
   ];
 
@@ -559,7 +559,7 @@ export async function getPostInstallStatus(): Promise<PostInstallStatus> {
       check("ollama-health", "Ollama 本地服务", ollamaOk ? "ok" : "warn", ollamaOk ? "Ollama API 正常。" : "Ollama 未响应；如需本地模型，请启动 Ollama。"),
       check(
         "machine-config",
-        "本机 Agent 路径",
+        "本机底座路径",
         machineReady ? "ok" : "warn",
         machineReady
           ? `已识别 ${machineConfig.summary.configured} 项本机配置；${machineConfig.summary.different} 项可按需覆盖为完整路径。`

@@ -30,7 +30,7 @@ export function targetsFromPool(pool: AgentPool): TaskFailoverTarget[] {
 }
 
 export function agentLabel(agent: AgentDescriptor): string {
-  return `${agent.role?.icon ? `${agent.role.icon} ` : ""}${agent.name}`;
+  return `${agent.role?.icon ? `${agent.role.icon} ` : ""}${agent.name}${agent.disconnected ? "（已断开）" : ""}`;
 }
 
 // ---- 下拉外壳：点按钮在下面展开，点外面或按 Esc 收起，不弹新窗口 ----

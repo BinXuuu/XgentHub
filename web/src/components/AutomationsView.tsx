@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { ModelPicker } from "./ModelPicker";
+import { defaultModelLabel, useDefaultModel } from "../hooks/useDefaultModel";
 import { api } from "../api/client";
 import type { AgentDescriptor, Automation, AutomationInput, AutomationKind, AutomationRun, ModelOption, PermissionMode, Task, Workspace } from "../api/types";
 import { agentDisplayName } from "../utils/agentAccount";
@@ -90,7 +91,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
   const [notice, setNotice] = useState<string | null>(null);
 
   const selected = automations.find((item) => item.id === selectedId) ?? null;
-  const usableAgents = useMemo(() => agents.filter((agent) => agent.configured), [agents]);
+  const usableAgents = useMemo(() => agents.filter((agent) => agent.configured && !agent.disconnected), [agents]);
   const agentName = useCallback((id: string | null) => {
     const agent = agents.find((item) => item.id === id);
     return agent ? agentDisplayName(agent) : id ?? "—";
@@ -129,6 +130,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
 
   // 选的 Agent 支持选模型就拉一下模型列表。
   const draftAgent = draft ? agents.find((agent) => agent.id === draft.agentId) : undefined;
+  const defaultModel = useDefaultModel(draftAgent);
   useEffect(() => {
     setModelOptions([]);
     if (!draftAgent?.supportsModelSelection) return;
@@ -366,12 +368,13 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
 
             {draft.kind === "cron" ? (
               <>
-                <label className="field-label">Agent / 角色</label>
+                <label className="field-label">Agent / 底座</label>
                 <select className="field" value={draft.agentId} onChange={(e) => patchDraft({ agentId: e.target.value, model: "" })}>
-                  {usableAgents.length === 0 && <option value="">（没有已配置的 Agent）</option>}
+                  {usableAgents.length === 0 && <option value="">（没有配置好的底座）</option>}
+                  {draftAgent?.disconnected && <option value={draftAgent.id}>{draftAgent.name}（已断开）</option>}
                   {usableAgents.map((agent) => (
                     <option key={agent.id} value={agent.id}>
-                      {agent.role ? `角色 · ${agent.name}（${agent.role.baseAgentName}）` : agentDisplayName(agent)}
+                      {agent.role ? `Agent · ${agent.name}（${agent.role.baseAgentName}）` : agentDisplayName(agent)}
                     </option>
                   ))}
                 </select>
@@ -389,7 +392,7 @@ export function AutomationsView({ agents, workspaces, tasks, version, onOpenTask
                 {draftAgent && draftAgent.kind !== "mock" && (
                   <>
                     <label className="field-label">模型（可选，留空用默认）</label>
-                    <ModelPicker value={draft.model} onChange={(value) => patchDraft({ model: value })} options={draftAgent.supportsModelSelection ? modelOptions : []} />
+                    <ModelPicker value={draft.model} onChange={(value) => patchDraft({ model: value })} options={draftAgent.supportsModelSelection ? modelOptions : []} defaultLabel={defaultModelLabel(defaultModel)} />
                   </>
                 )}
 

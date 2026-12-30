@@ -7,6 +7,7 @@ import type { AgentKind } from "../types.ts";
 
 export const ROLE_AGENT_PREFIX = "role:";
 
+// 界面上叫「Agent」（2026-12-29 前叫「角色」）；代码里的 agent 多指界面上的「底座」（Codex、Claude Code 这些）。
 export interface AgentRole {
   id: string;
   name: string;
@@ -70,8 +71,8 @@ function rowToRole(row: any): AgentRole {
 
 function normalize(input: AgentRoleInput) {
   const name = input.name?.trim();
-  if (!name) throw new Error("角色名称为必填项");
-  if (!input.baseAgentId?.trim()) throw new Error("请选择底座 Agent");
+  if (!name) throw new Error("Agent 名称为必填项");
+  if (!input.baseAgentId?.trim()) throw new Error("请选择底座");
   return {
     name: name.slice(0, 40),
     icon: (input.icon ?? "").trim().slice(0, 8),
@@ -131,7 +132,7 @@ export function createRole(input: AgentRoleInput): AgentRole {
 }
 
 export function updateRole(id: string, input: AgentRoleInput): AgentRole {
-  if (!getRole(id)) throw new Error("找不到这个角色");
+  if (!getRole(id)) throw new Error("找不到这个 Agent");
   const role = normalize(input);
   db.prepare(
     `UPDATE agent_roles SET name = ?, icon = ?, description = ?, base_agent_id = ?, base_agent_kind = ?, model = ?, prompt = ?,
@@ -155,7 +156,7 @@ export function updateRole(id: string, input: AgentRoleInput): AgentRole {
 }
 
 export function setRoleEnabled(id: string, enabled: boolean): AgentRole {
-  if (!getRole(id)) throw new Error("找不到这个角色");
+  if (!getRole(id)) throw new Error("找不到这个 Agent");
   db.prepare("UPDATE agent_roles SET enabled = ?, updated_at = ? WHERE id = ?").run(enabled ? 1 : 0, new Date().toISOString(), id);
   return getRole(id)!;
 }
@@ -163,7 +164,7 @@ export function setRoleEnabled(id: string, enabled: boolean): AgentRole {
 /** 有任务或聊天在用的角色不能删（删了这些任务就找不到 Agent 了），只能停用。 */
 export function deleteRole(id: string): void {
   const role = getRole(id);
-  if (!role) throw new Error("找不到这个角色");
+  if (!role) throw new Error("找不到这个 Agent");
   const agentId = roleAgentId(id);
   const taskCount = (db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE agent_id = ?").get(agentId) as { c: number }).c;
   const chatCount = (db.prepare("SELECT COUNT(*) AS c FROM chats WHERE agent_id = ?").get(agentId) as { c: number }).c;
@@ -224,7 +225,7 @@ export function addRoleMemory(input: {
   source: RoleMemorySource;
   taskId?: string | null;
 }): RoleMemory {
-  if (!getRole(input.roleId)) throw new Error("找不到这个角色");
+  if (!getRole(input.roleId)) throw new Error("找不到这个 Agent");
   const content = input.content.trim().slice(0, MEMORY_MAX_CHARS);
   if (!content) throw new Error("记忆内容不能为空");
   const existing = db.prepare("SELECT * FROM role_memories WHERE role_id = ? AND content = ?").get(input.roleId, content);

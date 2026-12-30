@@ -1,6 +1,7 @@
 import { AgentPoolGrid, EMPTY_POOL, FailoverModeFields, MaxSwitchesField, OrderByQuotaField, targetsFromPool, type AgentPool } from "./AgentPool";
 import { useEffect, useState } from "react";
 import { ModelPicker } from "./ModelPicker";
+import { defaultModelLabel, useDefaultModel } from "../hooks/useDefaultModel";
 import type {
   TaskFailoverPolicy,
   AgentDescriptor,
@@ -14,11 +15,12 @@ import type {
   Workspace,
 } from "../api/types";
 import { api } from "../api/client";
+import PastConversationPicker from "./PastConversationPicker";
 import { confirmDialog } from "../utils/dialog";
 import { useModalKeyboard } from "../hooks/useModalKeyboard";
 import { useAgentOrder } from "../hooks/useAgentOrder";
 import { orderAgents } from "../utils/agentOrder";
-import { agentDisplayName, loginIssue } from "../utils/agentAccount";
+import { agentDisplayName, isConnected, loginIssue } from "../utils/agentAccount";
 
 interface Props {
   agents: AgentDescriptor[];
@@ -26,12 +28,14 @@ interface Props {
   onClose: () => void;
   onCreated: (taskId: string) => void;
   onOpenWorkspace: (workspaceId: string) => void;
+  /** 从任务列表某个工作区组的「+」打开时默认选它；不传就用上次用的。 */
+  initialWorkspaceId?: string;
 }
 
 const PERMISSION_OPTIONS: { key: PermissionMode; icon: string; title: string; desc: string }[] = [
   { key: "supervised", icon: "🖐", title: "请求批准", desc: "有风险的操作（装依赖、跑命令、git push 等）都会先进审批队列询问你" },
   { key: "auto", icon: "🤝", title: "帮我批准", desc: "只对检测到的高风险操作（比如 git push、rm -rf）询问，其余自动放行" },
-  { key: "full", icon: "⚠️", title: "完全访问权限", desc: "不设限，agent 可以不经确认执行任何命令 / 改任何文件，风险自负" },
+  { key: "full", icon: "⚠️", title: "完全访问权限", desc: "不设限，Agent 可以不经确认执行任何命令 / 改任何文件，风险自负" },
 ];
 
 interface OptionCacheEntry {
@@ -83,19 +87,22 @@ function resourceSummary(label: string, ids: string[], names: Map<string, string
   return `${label} ${known.join("、")}`;
 }
 
-export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWorkspace }: Props) {
+export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWorkspace, initialWorkspaceId }: Props) {
   const [agentOrder] = useAgentOrder();
   const [lastChoice] = useState(readLastChoice);
-  // 默认选上次用的 Agent；没有（或者删了、没配好）就选左边栏排在最前面、已经配好的那个。
+  // 默认选上次用的 Agent；没有（或者删了、没连上）就选左边栏排在最前面、连得上的那个。
   const [agentId, setAgentId] = useState(() => {
     const ordered = orderAgents(agents, agentOrder);
-    return (ordered.find((agent) => agent.configured && agent.id === lastChoice.agentId) ?? ordered.find((agent) => agent.configured) ?? ordered[0] ?? agents[0])?.id ?? "";
+    const usable = ordered.filter((agent) => isConnected(agent, agents));
+    return (usable.find((agent) => agent.id === lastChoice.agentId) ?? usable[0] ?? ordered.find((agent) => !agent.disconnected))?.id ?? "";
   });
   const [autoPick, setAutoPick] = useState(readAutoPickChoice);
   const [autoPickResult, setAutoPickResult] = useState<AutoPickResult | null>(null);
   const [autoPickLoading, setAutoPickLoading] = useState(false);
   const [autoPickError, setAutoPickError] = useState<string | null>(null);
-  const [workspaceId, setWorkspaceId] = useState((workspaces.find((workspace) => workspace.id === lastChoice.workspaceId) ?? workspaces[0])?.id ?? "");
+  const [workspaceId, setWorkspaceId] = useState(
+    (workspaces.find((workspace) => workspace.id === initialWorkspaceId) ?? workspaces.find((workspace) => workspace.id === lastChoice.workspaceId) ?? workspaces[0])?.id ?? ""
+  );
   const [title, setTitle] = useState("");
   const [model, setModel] = useState("");
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
@@ -120,10 +127,12 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   const [error, setError] = useState<string | null>(null);
   const [agentQuery, setAgentQuery] = useState("");
   const [showAllAgents, setShowAllAgents] = useState(false);
-  const preferredAgents = [...agents.filter((agent) => agent.role), ...agents.filter((agent) => !agent.role && agent.configured), ...agents.filter((agent) => !agent.role && !agent.configured)];
+  // 平时只列连得上的（自己建的 Agent 排前面）；没连上的点开才看，搜索能搜到全部。
+  const connectedAgents = [...agents.filter((agent) => agent.role), ...agents.filter((agent) => !agent.role)].filter((agent) => isConnected(agent, agents));
+  const otherAgents = agents.filter((agent) => !agent.disconnected && !isConnected(agent, agents));
   const visibleAgents = agentQuery.trim()
-    ? agents.filter((agent) => `${agent.name} ${agent.description}`.toLocaleLowerCase().includes(agentQuery.trim().toLocaleLowerCase()))
-    : showAllAgents ? agents : preferredAgents.filter((agent, index) => index < 6 || agent.id === agentId);
+    ? agents.filter((agent) => !agent.disconnected && `${agent.name} ${agent.description}`.toLocaleLowerCase().includes(agentQuery.trim().toLocaleLowerCase()))
+    : [...connectedAgents, ...otherAgents.filter((agent) => showAllAgents || agent.id === agentId)];
   // AI 智能拆分：所选 Agent 当总管家。建任务时只勾这次能分给谁，需求在任务里发第一条消息时再拆，
   // 拆完依赖满足的子任务同时派发，最后交回总管家汇总；拆分结果在流程图里看、能改派和重做。
   const [smartSplit, setSmartSplit] = useState(false);
@@ -135,6 +144,13 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   const [coordPool, setCoordPool] = useState<AgentPool>(EMPTY_POOL);
   const [failoverMode, setFailoverMode] = useState<TaskFailoverPolicy>({ mode: "auto", targets: [], maxSwitches: 2, coordinatorTargets: [], orderByQuota: true });
   const selectedAgent = agents.find((a) => a.id === agentId);
+  const defaultModel = useDefaultModel(selectedAgent);
+  // 接上已有对话（只有 Claude Code、Codex 底座的支持）。选中项跟着「Agent + 工作区」走，换了就作废。
+  const [continueOld, setContinueOld] = useState(false);
+  const [importChoice, setImportChoice] = useState({ key: "", id: "" });
+  const importKey = `${agentId}|${workspaceId}`;
+  const importing = continueOld && !smartSplit && Boolean(selectedAgent?.resumesConversations) && Boolean(workspaceId);
+  const importConversationId = importing && importChoice.key === importKey ? importChoice.id : "";
   const agentName = (id: string, fallback: string) => {
     const agent = agents.find((a) => a.id === id);
     return agent ? agentDisplayName(agent) : fallback;
@@ -171,7 +187,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
   const selectedWorkspace = workspaces.find((w) => w.id === workspaceId) ?? null;
   const planAgents = agents.filter(
     (agent) =>
-      agent.configured &&
+      isConnected(agent, agents) &&
       (!selectedWorkspace || selectedWorkspace.allowedAgentKinds.length === 0 || selectedWorkspace.allowedAgentKinds.includes(agent.kind))
   );
   const planAgentIds = planAgents.map((agent) => agent.id).join("|");
@@ -322,11 +338,11 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
 
   async function submit() {
     if (autoPick && (autoPickLoading || !autoPickResult?.pick)) {
-      setError(autoPickLoading ? "还在读取各账号额度，请稍等" : "自动挑选没有找到能用的账号，请手动选一个 Agent");
+      setError(autoPickLoading ? "还在读取各账号额度，请稍等" : "自动挑选没有找到能用的账号，请手动选一个");
       return;
     }
     if (!agentId || !workspaceId) {
-      setError("请选择 agent 和 workspace");
+      setError("请选择 Agent（或底座）和工作区");
       return;
     }
     if (failoverOn && coordPool.agentIds.length === 0) {
@@ -335,6 +351,10 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
     }
     if (smartSplit && splitPool.length === 0) {
       setError("AI 智能拆分至少要勾一个能分配的 Agent，或者关掉智能拆分");
+      return;
+    }
+    if (importing && !importConversationId) {
+      setError("请选一个要接上的对话，或者取消勾选「接上已有对话」");
       return;
     }
     const budgetValue = budgetLimitCny.trim() ? Number(budgetLimitCny) : null;
@@ -361,6 +381,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
             ? { mode: "manual", targets: [], maxSwitches: failoverMode.maxSwitches, coordinatorTargets: targetsFromPool(coordPool), orderByQuota: failoverMode.orderByQuota }
             : undefined,
         useWorktree: useWorktree || undefined,
+        importConversationId: importConversationId || undefined,
       });
       // 自动挑选的账号是系统定的，不算「上次选的」
       saveLastChoice({ agentId: autoPick ? lastChoice.agentId : agentId, workspaceId, permissionMode });
@@ -380,15 +401,15 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         <label className="field-label">任务名称</label>
         <input
           className="field"
-          placeholder="可以不填：不填就用工作区的名字（重名的自动加 1、2、3）"
+          placeholder={importConversationId ? "可以不填：不填就用那个对话的标题" : "可以不填：不填就用工作区的名字（重名的自动加 1、2、3）"}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           maxLength={160}
           autoFocus
         />
 
-        <label className="field-label">选择 Agent</label>
-        <input className="field agent-picker-search" aria-label="搜索 Agent 或角色" placeholder="搜索 Agent 或角色" value={agentQuery} onChange={(event) => setAgentQuery(event.target.value)} />
+        <label className="field-label">选择 Agent 或底座</label>
+        <input className="field agent-picker-search" aria-label="搜索 Agent 或底座" placeholder="搜索 Agent 或底座" value={agentQuery} onChange={(event) => setAgentQuery(event.target.value)} />
         <div className="agent-grid">
           {!agentQuery.trim() && (
             <button type="button" aria-pressed={autoPick} className={`agent-card auto-pick-card ${autoPick ? "selected" : ""}`} onClick={() => chooseAutoPick(true)}>
@@ -408,16 +429,17 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
                   {a.name}
                 </span>
                 {a.official && <span className="official-badge">推荐</span>}
-                {a.role && <span className="agent-role-badge">角色 · {a.role.baseAgentName}</span>}
+                {a.role && <span className="agent-role-badge">Agent · {a.role.baseAgentName}</span>}
               </div>
               <div className="agent-desc">{a.description}</div>
               {!a.configured && <div className="not-configured">未配置 · {a.configHint}</div>}
               {loginIssue(a, agents) && <div className="not-configured">{loginIssue(a, agents)} · 先到 Agent 页看账号</div>}
+              {a.configured && !loginIssue(a, agents) && !isConnected(a, agents) && <div className="not-configured">服务没开 · {a.configHint}</div>}
             </button>
           ))}
         </div>
-        {!visibleAgents.length && <p className="agent-picker-note">没有匹配的 Agent 或角色</p>}
-        {!agentQuery && agents.length > 6 && <button className="btn btn-ghost btn-sm" type="button" aria-expanded={showAllAgents} onClick={() => setShowAllAgents((all) => !all)}>{showAllAgents ? "收起列表" : `查看全部 ${agents.length} 个 Agent / 角色`}</button>}
+        {!visibleAgents.length && <p className="agent-picker-note">{agentQuery.trim() ? "没有匹配的 Agent 或底座" : "还没有连上的底座，先到 Agent 页登录或配置一个"}</p>}
+        {!agentQuery && otherAgents.length > 0 && <button className="btn btn-ghost btn-sm" type="button" aria-expanded={showAllAgents} onClick={() => setShowAllAgents((all) => !all)}>{showAllAgents ? "只看已连接的" : `还有 ${otherAgents.length} 个没连上，点开查看`}</button>}
         {autoPick && (
           <div className="auto-pick-panel" aria-live="polite">
             <div className="auto-pick-panel-head">
@@ -455,6 +477,27 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
           ))}
         </select>
 
+        {selectedAgent?.resumesConversations && (
+          <>
+            <label className="plan-mode-check">
+              <input type="checkbox" checked={continueOld && !smartSplit} disabled={smartSplit} onChange={(e) => setContinueOld(e.target.checked)} />
+              <span>
+                <strong>接上已有对话</strong>：接着以前在 {selectedAgent.role?.baseAgentName ?? selectedAgent.name} 里聊过的那个对话做，聊天记录会搬过来；用的是复制出来的一份，原对话不受影响
+                {smartSplit && <em>（和 AI 智能拆分不能同时用）</em>}
+              </span>
+            </label>
+            {importing && (
+              <PastConversationPicker
+                key={importKey}
+                agentId={agentId}
+                workspaceId={workspaceId}
+                value={importConversationId}
+                onChange={(id) => setImportChoice({ key: importKey, id })}
+              />
+            )}
+          </>
+        )}
+
         {selectedAgent && selectedAgent.supportsSubAgentSelection && (
           <>
             <div className="field-label-row">
@@ -472,7 +515,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
               ))}
             </select>
             {!loadingSubAgents && subAgentOptions.length === 0 && (
-              <div className="not-configured">没探测到已配置的子 agent，会走默认路由</div>
+              <div className="not-configured">没探测到已配置的子 Agent，会走默认路由</div>
             )}
           </>
         )}
@@ -480,7 +523,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
         {selectedAgent && selectedAgent.kind !== "mock" && (
           <>
             <div className="field-label-row">
-              <label className="field-label">模型（可选，留空用 agent 默认）</label>
+              <label className="field-label">模型（可选，留空用默认）</label>
               {selectedAgent.supportsModelSelection && (
                 <button className="btn btn-ghost btn-sm" type="button" onClick={refreshModels} disabled={loadingModels}>
                   刷新
@@ -492,13 +535,14 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
               onChange={setModel}
               options={selectedAgent.supportsModelSelection ? modelOptions : []}
               loading={selectedAgent.supportsModelSelection && loadingModels}
+              defaultLabel={defaultModelLabel(defaultModel)}
               placeholder={selectedAgent.supportsModelSelection ? undefined : `比如 ${selectedAgent.kind === "codex" ? "gpt-5.1-codex" : "opus"}，留空用默认模型`}
             />
             {selectedAgent.supportsModelSelection && !loadingModels && modelOptions.length === 0 && (
               <div className="not-configured">
                 {selectedAgent.kind === "antigravity"
-                  ? "模型列表读取本地额度快照；点击左侧额度刷新后会在后台更新。留空会用 agent 默认设置。"
-                  : "没探测到可用模型（服务没起来，或者还没装/配置模型），留空会用 agent 默认设置"}
+                  ? "模型列表读取本地额度快照；点击左侧额度刷新后会在后台更新。留空会用默认设置。"
+                  : "没探测到可用模型（服务没起来，或者还没装/配置模型），留空会用默认设置"}
               </div>
             )}
           </>
@@ -523,7 +567,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
                 </div>
                 {selectedAgent?.role && (
                   <div>
-                    再加上角色「{selectedAgent.name}」自带的：知识组 {selectedAgent.role.knowledgeGroupIds.length} 个、MCP {selectedAgent.role.mcpServerIds.length} 个、工具 {selectedAgent.role.toolIds.length} 个、Skill{" "}
+                    再加上 Agent「{selectedAgent.name}」自带的：知识组 {selectedAgent.role.knowledgeGroupIds.length} 个、MCP {selectedAgent.role.mcpServerIds.length} 个、工具 {selectedAgent.role.toolIds.length} 个、Skill{" "}
                     {selectedAgent.role.skillIds.length} 个。
                   </div>
                 )}
@@ -587,7 +631,7 @@ export function NewTaskModal({ agents, workspaces, onClose, onCreated, onOpenWor
           </div>
         )}
 
-        <label className="field-label">应如何批准 agent 的操作？</label>
+        <label className="field-label">应如何批准 Agent 的操作？</label>
         <div className="permission-options">
           {PERMISSION_OPTIONS.map((opt) => (
             <div

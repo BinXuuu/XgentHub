@@ -4,6 +4,7 @@ import type { ChildProcess } from "node:child_process";
 import { config } from "../config.ts";
 import { scanRisk, shouldGate } from "./riskPolicy.ts";
 import { cliAvailable, killOnAbort, killProcessTree, spawnCli } from "./winSpawn.ts";
+import { claudeConversations, claudeHasSession } from "./claudeHistory.ts";
 import { buildWorkspacePrompt } from "./workspacePrompt.ts";
 import { askWorkDir } from "./askWorkDir.ts";
 import { workspaceRelative } from "./workspacePath.ts";
@@ -541,6 +542,8 @@ export async function dispatchStreamJson(ctx: TaskRuntimeContext, input: TurnInp
     ctx.log(`额外允许目录: ${extraDirs.join(", ")}`);
   }
   if (resumeSessionId) args.push("--resume", resumeSessionId);
+  // 接旧对话的第一轮：复制出一个新对话接着聊，原对话不动
+  if (resumeSessionId && resumeSessionId === ctx.forkSessionId) args.push("--fork-session");
   const model = ctx.model || cli.defaultModel;
   if (model) args.push("--model", model);
   // full 权限对应 claude CLI 真实的跳过权限模式。--allow-dangerously-skip-permissions 只是在交互 UI 里允许选择，
@@ -745,6 +748,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   readonly name: string;
   readonly description = "通过本机 claude CLI 的 headless 模式（stream-json）驱动任务";
   readonly supportsMcp = true as const;
+  readonly conversations = claudeConversations(() => this.home);
   private readonly accountOptions: ClaudeAccountOptions | null;
 
   constructor(account?: ClaudeAccountOptions) {
@@ -765,6 +769,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return this.accountOptions?.home ?? defaultClaudeConfigDir();
   }
 
+  hasSession(sessionKey: string, workDir: string): boolean {
+    return claudeHasSession(this.home, workDir, sessionKey);
+  }
+
   /** 每次现取：改用 / 清除 API Key 后马上生效。 */
   private env(): NodeJS.ProcessEnv | undefined {
     return claudeEnvForAgent(this.agentId);
@@ -782,7 +790,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** 另外添加的账号没登录时直接拦下：不然 claude 只会回一句 "Not logged in"，用户不知道该去哪登录。默认账号不拦（可能用环境变量里的 Key）。 */
   private notLoggedInMessage(): string | null {
     if (!this.accountOptions || this.account().loggedIn) return null;
-    return `「${this.name}」还没登录。请在左侧打开这个 Agent，在「账号」里点「登录 Claude 账号」或「用 API Key / 中转站」，登录后再重试。`;
+    return `「${this.name}」还没登录。请在左侧打开这个底座，在「账号」里点「登录 Claude 账号」或「用 API Key / 中转站」，登录后再重试。`;
   }
 
   isConfigured() {
@@ -819,8 +827,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ctx.setStatus("failed");
       return;
     }
-    ctx.setSessionKey(`claude-code-${runtimeKeyOf(ctx)}`);
-    await dispatchStreamJson(ctx, input, null, claudeCli(this.env()));
+    if (!ctx.forkSessionId) ctx.setSessionKey(`claude-code-${runtimeKeyOf(ctx)}`);
+    await dispatchStreamJson(ctx, input, ctx.forkSessionId ?? null, claudeCli(this.env()));
   }
 
   async continueTask(ctx: TaskRuntimeContext, input: TurnInput): Promise<void> {
@@ -830,7 +838,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ctx.setStatus("failed");
       return;
     }
-    await dispatchStreamJson(ctx, input, ctx.sessionKey, claudeCli(this.env()));
+    await dispatchStreamJson(ctx, input, ctx.forkSessionId ?? ctx.sessionKey, claudeCli(this.env()));
   }
 
   async ask(prompt: string, options?: AskOptions): Promise<string | null> {

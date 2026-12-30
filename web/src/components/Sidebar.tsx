@@ -227,9 +227,10 @@ function AgentRow({
           {agentDisplayName(agent)}
         </span>
         {agent.official && <span className="official-badge">推荐</span>}
-        {!agent.configured && <span className="meta">未配置</span>}
-        {agent.configured && agent.account && !agent.account.loggedIn && !agent.account.isDefault && <span className="meta">未登录</span>}
-        {agent.supportsUsage && (
+        {agent.disconnected && <span className="meta">已断开</span>}
+        {!agent.disconnected && !agent.configured && <span className="meta">未配置</span>}
+        {!agent.disconnected && agent.configured && agent.account && !agent.account.loggedIn && !agent.account.isDefault && <span className="meta">未登录</span>}
+        {!agent.disconnected && agent.supportsUsage && (
           <button
             className="sidebar-meta-button"
             type="button"
@@ -353,11 +354,11 @@ export function Sidebar({
       ))}
 
       <h3 className="sidebar-section-title">
-        Agent
+        底座
         <button
           className="btn btn-ghost btn-sm"
           onClick={onCreateAgentRequested}
-          title="新增 Agent 或登录账号"
+          title="新增底座或登录账号"
         >
           +
         </button>
@@ -377,12 +378,12 @@ export function Sidebar({
       ))}
 
       <h3 className="sidebar-section-title">
-        角色
-        <button className="btn btn-ghost btn-sm" onClick={onCreateRoleRequested} title="新建角色">
+        Agent
+        <button className="btn btn-ghost btn-sm" onClick={onCreateRoleRequested} title="新建 Agent">
           +
         </button>
       </h3>
-      {roles.length === 0 && <div className="sidebar-help">还没有角色。点 + 把一个 Agent 包装成"美工""文案"这类固定身份。</div>}
+      {roles.length === 0 && <div className="sidebar-help">还没有 Agent。点 + 选一个底座，配上"美工""文案"这类固定身份。</div>}
       {roles.map((role) => (
         <div
           key={role.id}
@@ -391,7 +392,7 @@ export function Sidebar({
         >
           <span className="role-row-icon">{role.icon || "◆"}</span>
           <span className="name">{role.name}</span>
-          <span className="role-row-base">{role.enabled ? baseNames.get(role.baseAgentId) ?? role.baseAgentId : "已停用"}</span>
+          <span className="role-row-base">{!role.enabled ? "已停用" : agents.some((agent) => agent.id === role.baseAgentId && agent.disconnected) ? "底座已断开" : baseNames.get(role.baseAgentId) ?? role.baseAgentId}</span>
         </div>
       ))}
 

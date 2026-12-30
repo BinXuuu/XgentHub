@@ -313,6 +313,101 @@ html body {
   background: transparent;
   border: 0;
 }
+/* 任务按工作区分组：组名在左，右边是在这个工作区新建任务的「+」 */
+#root .task-date-label.task-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 8px 6px 2px 10px;
+  color: var(--rd-ink-2);
+  font-weight: 600;
+}
+#root .task-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#root .task-group-actions {
+  flex: none;
+  display: flex;
+  gap: 2px;
+}
+#root .task-group-add,
+#root .task-group-pin,
+#root .list-collapse-btn,
+#root .list-expand-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rd-ink-3);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+#root .task-group-add:hover,
+#root .task-group-add:focus-visible,
+#root .task-group-pin:hover,
+#root .task-group-pin:focus-visible,
+#root .list-collapse-btn:hover,
+#root .list-collapse-btn:focus-visible,
+#root .list-expand-btn:hover,
+#root .list-expand-btn:focus-visible {
+  background: var(--rd-hover);
+  color: var(--rd-ink);
+}
+#root .task-group-pin.active {
+  color: var(--rd-ink);
+}
+/* 列表顶上的「收起」和「新建任务」排一行 */
+#root .task-list-head > div.task-list-head-actions {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+/* 从工作台的数字点进来、只看某一种状态时的提示 */
+#root .task-filter-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 12px 6px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 8px;
+  background: var(--rd-hover);
+  color: var(--rd-ink-2);
+  font-size: 12.5px;
+}
+#root .task-filter-note button {
+  border: 0;
+  border-radius: 6px;
+  padding: 2px 8px;
+  background: transparent;
+  color: var(--rd-ink);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+/* 收起任务列表：手机上本来就是列表和详情换着显示，用不着 */
+@media (min-width: 761px) {
+  #root .view-container > .secondary-sidebar.collapsed {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  #root .list-collapse-btn,
+  #root .list-expand-btn {
+    display: none;
+  }
+}
 #root .task-list {
   padding: 0 6px 12px;
 }
@@ -1199,10 +1294,12 @@ html body {
 #root .pool-model-use { flex: none; padding: 0 6px; min-height: 0; font-size: 11.5px; color: var(--rd-ink-3); visibility: hidden; }
 #root .pool-model-row:hover .pool-model-use, #root .pool-model-use:focus-visible { visibility: visible; }
 @media (hover: none) { #root .pool-model-use { visibility: visible; } }
-/* 「管家 ▾」里手动换人收在下面，点开才有表单；「模型 ▾」里上下两块用细线隔开 */
-#root .meta-dropdown-panel .manual-switch { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rd-line); }
-#root .meta-dropdown-panel .manual-switch > summary { cursor: pointer; color: var(--rd-ink-2); font-size: 13px; }
-#root .meta-dropdown-panel .manual-switch[open] > summary { margin-bottom: 10px; }
+/* 「管家 ▾」里手动换人在上面，失败自动换收在下面点开才看；「模型 ▾」里上下两块用细线隔开 */
+/* 固定宽度：收起和展开时面板一样宽，不跳 */
+#root .meta-dropdown-panel .failover-fold { width: min(410px, calc(92vw - 26px)); margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rd-line); }
+#root .meta-dropdown-panel .failover-fold > summary { cursor: pointer; color: var(--rd-ink-2); font-size: 13px; }
+#root .meta-dropdown-panel .failover-fold[open] > summary { margin-bottom: 10px; }
+#root .meta-dropdown-panel .manual-switch-note { margin: 0; color: var(--rd-ink-3); font-size: 13px; }
 #root .meta-dropdown-panel .workspace-switch-panel + .pool-panel { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rd-line); }
 /* 任务头那一行原来是横向滚动条，会把下拉裁掉：改成放不下就换行 */
 #root .detail-header .meta-row { overflow: visible; flex-wrap: wrap; }
@@ -1564,4 +1661,37 @@ button.model-chip:hover { border-color: var(--accent); }
   /* 大图底下这一排要一直是一行：折成两行会把图往上顶 */
   #root .file-preview-gallery { gap: 6px; }
   #root .file-preview-gallery .image-backdrop-toggle span { display: none; }
+}
+
+/* 左侧栏分组标题：「Agent」不要被全局样式变成「AGENT」 */
+#root .sidebar h3 { text-transform: none; }
+
+/* ---- 页面级的操作（删除、停用、断开连接）统一放在最底下 ---- */
+#root .page-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 14px 0;
+  border-top: 1px solid var(--ui-line);
+  background: var(--ui-page);
+}
+/* 贴底的按钮条下面还有页面的内边距，用同色阴影盖住，内容不会从那里漏出来 */
+#root .page-actions,
+#root .role-actions { box-shadow: 0 60px 0 var(--ui-page); }
+/* 底座设置页内容不满一屏时，按钮条也在最底下 */
+#root .agent-config-content > .page-actions { margin-top: auto; flex-shrink: 0; }
+
+/* 工作区名字双击改名；手机上才需要「返回」 */
+#root .workspace-detail-header h2.workspace-name { cursor: text; user-select: none; touch-action: manipulation; }
+#root .workspace-back { display: none; }
+/* 路径很长时省略号截断，不把页面撑出横向滚动条 */
+#root .workspace-detail-header > div { min-width: 0; }
+#root .workspace-detail-header .workspace-detail-path { max-width: 100%; }
+@media (max-width: 760px) {
+  #root .workspace-back { display: inline-flex; }
 }

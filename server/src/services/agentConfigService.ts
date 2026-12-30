@@ -593,7 +593,7 @@ export function writeEnvValues(updates: Map<string, string>) {
 
 export function getAgentConfig(agentId: string): AgentConfigResponse {
   const adapter = getAdapter(agentId);
-  if (!adapter) throw new Error(`未知 agent: ${agentId}`);
+  if (!adapter) throw new Error(`找不到这个底座：${agentId}`);
   const custom = getCustomAgent(agentId);
   if (custom) {
     return {
@@ -609,7 +609,7 @@ export function getAgentConfig(agentId: string): AgentConfigResponse {
     editable: fields.length > 0,
     fields,
     envPath,
-    note: fields.length > 0 ? undefined : "这个 Agent 不需要额外配置。",
+    note: fields.length > 0 ? undefined : "这个底座不需要额外配置。",
   };
 }
 

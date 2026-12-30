@@ -575,7 +575,7 @@ async function collectModels(checks: AgentDiagnosticCheck[], agentId: string): P
   if (models.length > 0) {
     addCheck(checks, "模型列表", "ok", `检测到 ${models.length} 个模型`);
   } else {
-    addCheck(checks, "模型列表", "warn", "没有检测到可选模型；如果该 Agent 支持手动模型名，可在配置里填写默认模型。");
+    addCheck(checks, "模型列表", "warn", "没有检测到可选模型；如果这个底座支持手动模型名，可在配置里填写默认模型。");
   }
   return summarizeOptions(models);
 }
@@ -945,7 +945,7 @@ function statusText(status: AgentDiagnosticStatus): string {
 
 export async function diagnoseAgent(agentId: string, opts: { refresh?: boolean } = {}): Promise<AgentDiagnostics> {
   const adapter = getAdapter(agentId);
-  if (!adapter) throw new Error(`未知 agent: ${agentId}`);
+  if (!adapter) throw new Error(`找不到这个底座：${agentId}`);
 
   if (agentId === "grok-build" || agentId === "grok-bot") await refreshGrokLogin(agentId, true);
   const descriptor = toDescriptor(adapter);
@@ -963,7 +963,7 @@ export async function diagnoseAgent(agentId: string, opts: { refresh?: boolean }
   const cliKinds = new Set(["codex", "claude-code", "codebuddy", "deepseek-harness", "antigravity", "ark-cli", "doubao-cli", "openclaw", "grok-build", "grok-bot"]);
   addCheck(
     checks,
-    "Agent 配置",
+    "底座配置",
     descriptor.configured ? "ok" : cliKinds.has(builtinKey) ? "warn" : "error",
     descriptor.configHint || "无额外配置"
   );

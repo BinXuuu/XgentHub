@@ -10,6 +10,7 @@ import type {
   DataRestoreResult,
   AgentDescriptor,
   AutoPickResult,
+  PastConversation,
   Automation,
   AutomationInput,
   AutomationRun,
@@ -145,6 +146,8 @@ export const api = {
     request<AgentDescriptor>("/agents/custom", { method: "POST", body: JSON.stringify(input) }),
   probeAcpAgent: (input: { command: string; args: string; env: string; authMethod?: string }) =>
     request<AcpProbeResult>("/agents/acp-probe", { method: "POST", body: JSON.stringify(input) }),
+  setAgentConnection: (agentId: string, connected: boolean) =>
+    request<AgentDescriptor>(`/agents/${agentPath(agentId)}/connection`, { method: "PUT", body: JSON.stringify({ connected }) }),
   deleteAgent: (agentId: string) => request<{ ok: boolean; home?: string }>(`/agents/${agentPath(agentId)}`, { method: "DELETE" }),
   createAgentAccount: (input: { kind: "codex" | "claude-code" | "codebuddy" | "deepseek-harness" | "ark-cli"; name?: string; copyConfig?: boolean }) =>
     request<AgentDescriptor>("/agents/accounts", { method: "POST", body: JSON.stringify(input) }),
@@ -176,6 +179,8 @@ export const api = {
   getCliInstallJob: (jobId: string) => request<CliInstallJob>(`/agent-setup/install/${encodeURIComponent(jobId)}`),
   listModels: (agentId: string, refresh = false) =>
     request<ModelOption[]>(`/agents/${agentPath(agentId)}/models${refresh ? "?refresh=1" : ""}`),
+  /** 不选模型时实际会用哪个；说不准时 model 是 null。 */
+  getDefaultModel: (agentId: string) => request<{ model: string | null }>(`/agents/${agentPath(agentId)}/default-model`),
   getAgentUsage: (agentId: string, refresh = false) => request<{ text: string | null; authenticated?: boolean | null }>(`/agents/${agentPath(agentId)}/usage${refresh ? "?refresh=1" : ""}`),
   listSubAgents: (agentId: string, refresh = false) =>
     request<ModelOption[]>(`/agents/${agentPath(agentId)}/sub-agents${refresh ? "?refresh=1" : ""}`),
@@ -186,6 +191,8 @@ export const api = {
     request<WorkspacePrompt>(`/workspaces/${id}/prompt`, { method: "PUT", body: JSON.stringify({ content }) }),
   updateWorkspaceAccessPaths: (id: string, paths: string[]) =>
     request<Workspace>(`/workspaces/${id}/access-paths`, { method: "PUT", body: JSON.stringify({ paths }) }),
+  renameWorkspace: (id: string, name: string) =>
+    request<Workspace>(`/workspaces/${id}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
   updateWorkspacePath: (id: string, path: string) =>
     request<Workspace>(`/workspaces/${id}/path`, { method: "PUT", body: JSON.stringify({ path }) }),
   updateWorkspaceResources: (id: string, input: WorkspaceResourcesInput) =>
@@ -380,8 +387,12 @@ export const api = {
     planMode?: boolean;
     /** 在单独的分支目录（git worktree）里干活。 */
     useWorktree?: boolean;
+    /** 接上一个以前的对话（listPastConversations 里的 id）。 */
+    importConversationId?: string;
   }) =>
     request<Task>("/tasks", { method: "POST", body: JSON.stringify(input) }),
+  listPastConversations: (agentId: string, workspaceId: string) =>
+    request<PastConversation[]>(`/agents/${agentPath(agentId)}/conversations?workspaceId=${encodeURIComponent(workspaceId)}`),
   changeTaskWorkspace: (taskId: string, input: { workspaceId: string; confirmed?: boolean }) =>
     request<Task>(`/tasks/${taskId}/workspace`, { method: "PUT", body: JSON.stringify(input) }),
   setAutoAdvancePlan: (taskId: string, enabled: boolean) =>

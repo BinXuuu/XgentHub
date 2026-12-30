@@ -1,6 +1,7 @@
-import { CircleCheck, RotateCcw, UserRound, X } from "lucide-react";
+import { CircleCheck, PanelLeftOpen, RotateCcw, UserRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CoordinatorAgentPanel, CoordinatorModelPanel, coordinatorSummary, Dropdown, TaskPoolChips } from "../AgentPool";
+import { isConnected } from "../../utils/agentAccount";
 import { DEFAULT_FAILOVER_POLICY } from "../FailoverPolicyEditor";
 import type {
   AgentDescriptor,
@@ -59,12 +60,14 @@ interface Props {
   onTaskChanged: () => void;
   onDeleted: () => void;
   onOpenWorkspace: (workspaceId: string) => void;
+  /** 任务列表收起来时给，点它展开。 */
+  onShowList?: () => void;
 }
 
 /** 图片地址还没取到时用 */
 const NO_LINKS: ReadonlyMap<string, PreviewLink> = new Map();
 
-export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onTaskChanged, onDeleted, onOpenWorkspace }: Props) {
+export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onTaskChanged, onDeleted, onOpenWorkspace, onShowList }: Props) {
   const [task, setTask] = useState<Task | null>(null);
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [events, setEvents] = useState<TaskEvent[]>([]);
@@ -377,11 +380,17 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
     recoveryActions.length > 0 ||
     reviewDecisions.length > 0 ||
     Boolean(flow && (flow.runs.length > 0 || flow.artifacts.length > 0));
-  const handoffCandidates = agents.filter((agent) => {
+  const allowedAgents = agents.filter((agent) => {
     const allowed = !workspace || workspace.allowedAgentKinds.length === 0 || workspace.allowedAgentKinds.includes(agent.kind);
     return agent.configured && allowed;
   });
-  const canAgentHandoff = !isBusy && handoffCandidates.length > 0;
+  const handoffCandidates = allowedAgents.filter((agent) => !agent.disconnected);
+  // 失败自动换的名单：断开的只有已经勾着的才列（标「已断开」），好取消掉
+  const listedTargets = new Set([...(task.failoverPolicy?.targets ?? []), ...(task.failoverPolicy?.coordinatorTargets ?? [])].map((target) => target.agentId));
+  const failoverAgents = allowedAgents.filter((agent) => !agent.disconnected || listedTargets.has(agent.id));
+  // 手动换只列现在连得上的
+  const manualTargets = handoffCandidates.filter((agent) => isConnected(agent, agents));
+  const canAgentHandoff = !isBusy && manualTargets.length > 0;
   // AI 拆分的任务：主 Agent 叫「管家」，多出「子 Agent」「子模型」；手动转交出来的那一步不算拆分
   const isSplitTask = Boolean(task.splitAgentPool) || (flow?.subtasks ?? []).some((subtask) => subtask.parentSubtaskId && !subtask.title.startsWith("转交："));
   const handoffSubtasks = flow?.subtasks ?? [];
@@ -410,6 +419,7 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
   const agentChipName = agentDescriptor?.role
     ? `${agentDescriptor.role.icon ? `${agentDescriptor.role.icon} ` : ""}${agentDescriptor.name}（${agentDescriptor.role.baseAgentName}）`
     : agentName;
+  const disconnectedNote = agentDescriptor?.disconnected ? "（已断开）" : "";
   const supportsMcp = Boolean(agentDescriptor?.supportsMcp);
   const handoffTarget = agents.find((agent) => agent.id === agentHandoffAgentId) ?? null;
 
@@ -554,7 +564,7 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
   }
 
   function openAgentHandoff() {
-    const preferred = handoffCandidates.find((agent) => agent.id !== task?.agentId)?.id ?? handoffCandidates[0]?.id ?? "";
+    const preferred = manualTargets.find((agent) => agent.id !== task?.agentId)?.id ?? manualTargets[0]?.id ?? "";
     selectHandoffAgent(preferred);
     setAgentHandoffSubtaskId("");
     setAgentHandoffPrompt("");
@@ -777,6 +787,11 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
           <button className="btn btn-ghost btn-sm back-btn" onClick={onBack}>
             ← 返回
           </button>
+          {onShowList && (
+            <button className="list-expand-btn" type="button" aria-label="展开任务列表" title="展开任务列表" onClick={onShowList}>
+              <PanelLeftOpen size={16} />
+            </button>
+          )}
           {editingTitle ? (
             <div className="task-title-editor">
               <input
@@ -823,13 +838,11 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
               className="agent-meta-chip"
               open={showAgentHandoff}
               onOpenChange={(open) => (open ? (canAgentHandoff ? openAgentHandoff() : setShowAgentHandoff(true)) : setShowAgentHandoff(false))}
-              label={<>{isSplitTask ? "管家" : "Agent"}：{agentChipName}{coordinator.agents > 0 ? " · 失败自动换" : ""}</>}
+              label={<>{isSplitTask ? "管家" : "Agent"}：{agentChipName}{disconnectedNote}{coordinator.agents > 0 ? " · 失败自动换" : ""}</>}
               title="总管家失败时能换的 Agent；也可以现在手动换一个"
             >
-              <CoordinatorAgentPanel policy={failoverPolicy} agents={handoffCandidates} currentAgentId={task.agentId} onSave={saveFailoverPolicy} />
-              {canAgentHandoff && (
-                <details className="manual-switch">
-                  <summary>现在就手动换一个 Agent 接着做</summary>
+              {/* 手动换放上面，直接能用；失败自动换平时收起来 */}
+              {canAgentHandoff ? (
                 <form className="agent-handoff-panel" onSubmit={dispatchAgentHandoff}>
                   <div className="agent-handoff-head">
                     <strong>切换 Agent</strong>
@@ -841,7 +854,7 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
                     <label>
                       <span>目标 Agent</span>
                       <select className="field" value={agentHandoffAgentId} onChange={(event) => selectHandoffAgent(event.target.value)}>
-                        {handoffCandidates.map((agent) => (
+                        {manualTargets.map((agent) => (
                           <option key={agent.id} value={agent.id}>
                             {agent.name} ({agent.kind})
                           </option>
@@ -900,11 +913,16 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
                     </button>
                   </div>
                 </form>
-                </details>
+              ) : (
+                <p className="manual-switch-note">{isBusy ? "任务还在运行，暂停或跑完后才能手动换。" : "没有连上的底座，暂时换不了。"}</p>
               )}
+              <details className="failover-fold">
+                <summary>失败自动换{coordinator.agents > 0 ? `（已勾 ${coordinator.agents} 个）` : "（没开）"}</summary>
+                <CoordinatorAgentPanel policy={failoverPolicy} agents={failoverAgents} currentAgentId={task.agentId} onSave={saveFailoverPolicy} />
+              </details>
             </Dropdown>
           ) : (
-            <span className="agent-meta-chip">{isSplitTask ? "管家" : "Agent"}：{agentChipName}</span>
+            <span className="agent-meta-chip">{isSplitTask ? "管家" : "Agent"}：{agentChipName}{disconnectedNote}</span>
           )}
           {task.subAgentId && <span>子 Agent：{task.subAgentId}</span>}
           {(canPickCurrentModel || handoffCandidates.length > 0) && (
@@ -922,7 +940,7 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
             >
               <CoordinatorModelPanel
                 policy={failoverPolicy}
-                agents={handoffCandidates}
+                agents={failoverAgents}
                 currentAgent={agentDescriptor}
                 currentModel={task.model ?? null}
                 onUseNow={async (model) => {
@@ -934,7 +952,7 @@ export function TaskDetail({ taskId, agents, agentNames, workspaces, onBack, onT
               />
             </Dropdown>
           )}
-          {isSplitTask && handoffCandidates.length > 0 && <TaskPoolChips policy={failoverPolicy} agents={handoffCandidates} onSave={saveFailoverPolicy} />}
+          {isSplitTask && failoverAgents.length > 0 && <TaskPoolChips policy={failoverPolicy} agents={failoverAgents} onSave={saveFailoverPolicy} />}
           {task.budgetLimitCny && <span>预算：¥{task.budgetLimitCny}</span>}
           {workspaceCandidates.length > 1 && !isBusy ? (
             <Dropdown

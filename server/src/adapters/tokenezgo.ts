@@ -7,6 +7,7 @@ import {
 import type { AgentAdapter, AskOptions, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
+import { autoModel, knownAutoModel, noModelMessage } from "../services/autoModelService.ts";
 import { askSignal, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import { countOpenAiImages, IMAGE_TOKEN_ESTIMATE, openAiContentText, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
 import { askWithImages, type ChatImage } from "./chatImages.ts";
@@ -105,8 +106,8 @@ async function streamChatCompletion(
 /** 一次性问答用：不写 ctx.terminal、不走网关预算检查，直接拿完整回复文本。查不到/失败返回 null。 */
 async function askOnce(prompt: string, images: ChatImage[], selectedModel?: string | null, stop?: AbortSignal): Promise<string | null> {
   if (!config.tokenezgo.apiKey) throw new Error("推荐 API 中转站还没有配置 API Key（TOKENEZGO_API_KEY）");
-  const model = selectedModel || config.tokenezgo.defaultModel;
-  if (!model) throw new Error("推荐 API 中转站没有指定模型：请选一个模型，或设置 TOKENEZGO_MODEL");
+  const model = selectedModel || config.tokenezgo.defaultModel || (await autoModel("tokenezgo", fetchModels));
+  if (!model) throw new Error(noModelMessage("推荐 API 中转站"));
   let res: Response;
   try {
     res = await fetch(`${baseUrl()}/chat/completions`, {
@@ -131,9 +132,9 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
     return;
   }
 
-  const model = ctx.model || config.tokenezgo.defaultModel;
+  const model = ctx.model || config.tokenezgo.defaultModel || (await autoModel("tokenezgo", fetchModels));
   if (!model) {
-    ctx.agentMessage("没有指定模型：新建任务时请从推荐 API 中转站模型下拉框选择一个模型，或设置 TOKENEZGO_MODEL 作为默认值。");
+    ctx.agentMessage(noModelMessage("推荐 API 中转站"));
     ctx.setStatus("failed");
     return;
   }
@@ -248,7 +249,11 @@ export class TokenEzgoAdapter implements AgentAdapter {
   }
 
   defaultModel(): string | null {
-    return config.tokenezgo.defaultModel || null;
+    return config.tokenezgo.defaultModel || knownAutoModel(this.kind);
+  }
+
+  autoModel(): Promise<string | null> {
+    return autoModel(this.kind, fetchModels);
   }
 
   async listModels(): Promise<ModelOption[]> {

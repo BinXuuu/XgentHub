@@ -2,6 +2,7 @@ import { config } from "../config.ts";
 import type { AgentAdapter, AskOptions, TaskRuntimeContext, TurnInput } from "./types.ts";
 import { runtimeKeyOf } from "./types.ts";
 import type { ModelOption } from "../types.ts";
+import { autoModel, knownAutoModel, noModelMessage } from "../services/autoModelService.ts";
 import { askSignal, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import { countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
 import { askWithImages, type ChatImage } from "./chatImages.ts";
@@ -143,8 +144,8 @@ async function streamChatCompletion(ctx: TaskRuntimeContext, model: string, mess
 /** 一次性问答用：不写 ctx.terminal，直接拿完整回复文本。查不到/失败返回 null。 */
 async function askOnce(prompt: string, images: ChatImage[], requestedModel?: string | null, stop?: AbortSignal): Promise<string | null> {
   if (!config.doubao.apiKey) throw new Error("Doubao 还没有配置 API Key（DOUBAO_API_KEY）");
-  const model = requestedModel || config.doubao.defaultModel;
-  if (!model) throw new Error("Doubao 没有指定模型：请选一个模型，或设置 DOUBAO_MODEL");
+  const model = requestedModel || config.doubao.defaultModel || (await autoModel("doubao", fetchModels));
+  if (!model) throw new Error(noModelMessage("Doubao"));
   let res: Response;
   try {
     res = await fetch(`${baseUrl()}/chat/completions`, {
@@ -169,11 +170,9 @@ async function dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolea
     return;
   }
 
-  const model = ctx.model || config.doubao.defaultModel;
+  const model = ctx.model || config.doubao.defaultModel || (await autoModel("doubao", fetchModels));
   if (!model) {
-    ctx.agentMessage(
-      "没有指定模型：请在新建任务时选择一个 Doubao / 火山方舟模型，或在 Doubao 配置里设置 DOUBAO_MODEL。"
-    );
+    ctx.agentMessage(noModelMessage("Doubao"));
     ctx.setStatus("failed");
     return;
   }
@@ -230,7 +229,11 @@ export class DoubaoAdapter implements AgentAdapter {
   }
 
   defaultModel(): string | null {
-    return config.doubao.defaultModel || null;
+    return config.doubao.defaultModel || knownAutoModel(this.kind);
+  }
+
+  autoModel(): Promise<string | null> {
+    return autoModel(this.kind, fetchModels);
   }
 
   async listModels(): Promise<ModelOption[]> {

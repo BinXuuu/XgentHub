@@ -33,6 +33,8 @@ interface CreateTaskBody {
   failoverPolicy?: TaskFailoverPolicy;
   planMode?: boolean;
   useWorktree?: boolean;
+  /** 接上一个旧对话（GET /api/agents/:id/conversations 里的 id）。 */
+  importConversationId?: string;
 }
 
 interface PlanSubtasksBody {
@@ -161,6 +163,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
       failoverPolicy,
       planMode,
       useWorktree,
+      importConversationId,
     } = req.body ?? ({} as CreateTaskBody);
     // 名称可以不填：taskManager.createTask 会用需求开头或工作区名字
     if (!agentId || !workspaceId) {
@@ -168,7 +171,9 @@ export function registerTaskRoutes(app: FastifyInstance) {
       return { error: "agentId / workspaceId 均为必填项" };
     }
     try {
+      const imported = importConversationId ? await taskManager.readPastConversation(agentId, workspaceId, String(importConversationId)) : null;
       const task = taskManager.createTask({
+        imported,
         agentId,
         workspaceId,
         title: title?.trim() ?? "",
@@ -189,6 +194,15 @@ export function registerTaskRoutes(app: FastifyInstance) {
       });
       reply.code(201);
       return task;
+    } catch (err) {
+      reply.code(400);
+      return { error: (err as Error).message };
+    }
+  });
+
+  app.get<{ Params: { id: string }; Querystring: { workspaceId?: string } }>("/api/agents/:id/conversations", { preHandler: requireAuth }, async (req, reply) => {
+    try {
+      return await taskManager.listPastConversations(req.params.id, String(req.query.workspaceId ?? ""));
     } catch (err) {
       reply.code(400);
       return { error: (err as Error).message };

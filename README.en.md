@@ -8,7 +8,7 @@ Xgent Hub is a local control console for the coding agents installed on your com
 
 ## Screenshots
 
-**Dashboard**: task status, what needs your attention, and which agents are ready, at a glance.
+**Dashboard**: task status, what needs your attention, and which bases are ready, at a glance.
 
 ![Dashboard](.github/screenshots/dashboard.png)
 
@@ -51,13 +51,13 @@ Xgent Hub is a local control console for the coding agents installed on your com
 - **Three permission levels per task**: ask for approval, approve for me (only high-risk actions ask), or full access.
 - **Undo**: every agent turn is snapshotted, so you can roll a workspace back to before a turn.
 - **Automatic retry**: when a provider is busy, rate-limited or the connection drops, the task picks up again by itself (after 1 and 3 minutes by default; you can cancel while it waits). Quota and sign-in problems are not retried; you are told the reason instead.
-- **AI task splitting with parallel execution**: when creating the task, tick which agents and roles it may use; the first request you send is split into subtasks, assigned and started automatically. Independent subtasks run at the same time, dependent ones wait, and the coordinator summarizes the results at the end. Not happy with one step? Redo just that step, and the steps that depend on it and the summary rerun automatically. The flow tab has a "Structure" node graph and a "Timeline" view, and can show tokens used per step. `AGENTHUB_MAX_PARALLEL_SUBTASKS` in `.env` limits how many run at once (unlimited by default).
-- **Scheduled tasks**: the scheduled-tasks item in the left nav works like Codex automations, in two kinds: create a new task on schedule (with the agent or role, workspace, model and permission you chose), or send a message into an existing task so it carries on. Schedules can be every few hours, daily, weekdays or chosen days of the week, or no schedule at all. You can also turn on a webhook: each scheduled task gets its own URL, and a POST from GitHub, a form, a monitoring alert and so on runs it once, with the request body handed to the agent (at most once every 10 seconds per task, and nothing runs while it is paused). A run is skipped while the previous one is still going; nothing runs while Xgent is closed, and one catch-up run happens when it starts again.
-- **Chat**: lightweight conversations with any agent, without a workspace.
-- **Roles**: wrap an agent and model into a fixed persona ("designer", "copywriter") with its own instructions and knowledge.
-- **Knowledge base, Skills, tools and MCP servers**: manage them once and attach them to workspaces, chats or roles. Skills can be installed straight from a GitHub link (for example Anthropic's `anthropics/skills`), with each skill's license shown. MCP "Test connection" does a real handshake and lists the tools; JSON in the `{"mcpServers": …}` format can be pasted in to import; HTTP servers that need a token can take request headers directly (Codex, Claude Code and Antigravity all send them), and HTTP MCP servers that need an OAuth login no longer leave a Codex task stuck waiting for a browser sign-in.
+- **AI task splitting with parallel execution**: when creating the task, tick which agents and bases it may use; the first request you send is split into subtasks, assigned and started automatically. Independent subtasks run at the same time, dependent ones wait, and the coordinator summarizes the results at the end. Not happy with one step? Redo just that step, and the steps that depend on it and the summary rerun automatically. The flow tab has a "Structure" node graph and a "Timeline" view, and can show tokens used per step. `AGENTHUB_MAX_PARALLEL_SUBTASKS` in `.env` limits how many run at once (unlimited by default).
+- **Scheduled tasks**: the scheduled-tasks item in the left nav works like Codex automations, in two kinds: create a new task on schedule (with the agent or base, workspace, model and permission you chose), or send a message into an existing task so it carries on. Schedules can be every few hours, daily, weekdays or chosen days of the week, or no schedule at all. You can also turn on a webhook: each scheduled task gets its own URL, and a POST from GitHub, a form, a monitoring alert and so on runs it once, with the request body handed to the agent (at most once every 10 seconds per task, and nothing runs while it is paused). A run is skipped while the previous one is still going; nothing runs while Xgent is closed, and one catch-up run happens when it starts again.
+- **Chat**: lightweight conversations with any agent or base, without a workspace.
+- **Agents**: give a base (Codex, Claude Code and so on) a model and a fixed persona ("designer", "copywriter") with its own instructions and knowledge.
+- **Knowledge base, Skills, tools and MCP servers**: manage them once and attach them to workspaces, chats or agents. Skills can be installed straight from a GitHub link (for example Anthropic's `anthropics/skills`), with each skill's license shown. MCP "Test connection" does a real handshake and lists the tools; JSON in the `{"mcpServers": …}` format can be pasted in to import; HTTP servers that need a token can take request headers directly (Codex, Claude Code and Antigravity all send them), and HTTP MCP servers that need an OAuth login no longer leave a Codex task stuck waiting for a browser sign-in.
 - **Recommended catalog**: the "推荐" page lists curated skills, MCP servers and tools to install in one click, and flags new versions when the catalog changes. You can also subscribe to other catalogs (format: [catalog/README.md](catalog/README.md)).
-- **Agent diagnostics**: each agent's page checks whether its CLI is installed and logged in, lists models and usage, and gives step-by-step install instructions.
+- **Base diagnostics**: each base's page checks whether its CLI is installed and logged in, lists models and usage, and gives step-by-step install instructions.
 - **Desktop app**: an Electron shell that starts the local service and logs in automatically.
 - **Phone access**: use it from your phone over the LAN or Tailscale. Settings → 手机访问 shows a QR code; scan it with your phone to sign in without typing the access token (each code works once and expires after 10 minutes). If LAN access is off, the same place has a button to turn it on (takes effect after a restart).
 - **Data safety**: automatic database backups at startup and every 24 hours, with a restore script. "Settings → Data backup" (bottom left) lists the backups, can make one right away, and can restore any of them (the current data is backed up first, so a restore can be undone).
@@ -65,23 +65,23 @@ Xgent Hub is a local control console for the coding agents installed on your com
 - **Message history**: the bell at the bottom left lists recent notifications (finished, failed, needs you...) and opens the task when clicked; on a phone it is in Settings.
 - **Settings**: the "设置" button at the bottom left collects theme (light / dark / follow the system), notifications (pick which events pop up: needs you, finished, failed, other progress; shared across devices), version and updates, data backups and sign-out. On a phone it is the last item in the bottom bar.
 
-## Agents
+## Bases and agents
 
-Agents are the AIs that do the actual work. Xgent doesn't write code itself; it hands tasks to the agents you already use and manages them in one place:
+**Bases** ("底座" in the UI) are the programs that do the actual work, such as Codex and Claude Code. Xgent doesn't write code itself; it hands tasks to the bases you already use and manages them in one place:
 
-- **Local CLI agents**: Codex, Claude Code, Antigravity, WorkBuddy (CodeBuddy), DeepSeek Harness, OpenClaw, Ark CLI. They read and write files in the workspace and run commands on your machine.
-- **API agents**: the recommended API relay, Doubao, Hermes, a local Ollama, or any OpenAI-compatible endpoint — good for chat and tasks that don't touch files.
-- **Custom agents**: plug in your own API or command-line tool.
+- **Local command-line tools**: Codex, Claude Code, Antigravity, WorkBuddy (CodeBuddy), DeepSeek Harness, OpenClaw, Ark CLI. They read and write files in the workspace and run commands on your machine.
+- **APIs**: the recommended API relay, Doubao, Hermes, a local Ollama, or any OpenAI-compatible endpoint — good for chat and tasks that don't touch files.
+- **Custom**: plug in your own API or command-line tool.
 
-The agent list on the left shows which account each agent is signed in with; "remaining usage" shows the quota right there. The "+" on the list opens the "Add agent" page: discover CLIs already installed on this machine, add a signed-in account for an agent, restore built-in agents you removed, or connect a custom API or command-line tool. Each agent's page has:
+The base list on the left shows which account each base is signed in with; "remaining usage" shows the quota right there. The "+" on the list opens the "新增底座" (add base) page: discover CLIs already installed on this machine, add a signed-in account for a base, restore built-in bases you removed, or connect a custom API or command-line tool. Each base's page has:
 
-- **Account**: which account and plan it uses. Codex, Claude Code, WorkBuddy, DeepSeek Harness and Ark CLI can have several accounts, each with its own login, quota and sessions, and you pick one when creating a task just like picking an agent; a Claude Code account can also use an official API key or your own relay. Accounts can have a note, shown in brackets in the sidebar (the email is shown when the note is empty). The log-in button opens a login window (a Terminal window on macOS, a ready-to-run command on a NAS).
+- **Account**: which account and plan it uses. Codex, Claude Code, WorkBuddy, DeepSeek Harness and Ark CLI can have several accounts, each with its own login, quota and sessions, and you pick one when creating a task just like picking a base; a Claude Code account can also use an official API key or your own relay. Accounts can have a note, shown in brackets in the sidebar (the email is shown when the note is empty). The log-in button opens a login window (a Terminal window on macOS, a ready-to-run command on a NAS).
 - **Diagnostics**: checks whether the CLI is installed and signed in, whether it is up to date, which models are available and how much quota is left, with copy-paste fix-up steps.
 - **Settings**: CLI path, sandbox mode, default model and so on, applied immediately without editing `.env` by hand.
 
-You can also wrap an agent as a **role** (e.g. "designer", "copywriter") with its own instructions, default model, knowledge, MCP servers, tools and skills; it then behaves like a new agent.
+On top of a base you can create your own **agents** (e.g. "designer", "copywriter"): pick a base and give it fixed instructions, a default model, knowledge, MCP servers, tools and skills. New tasks, chats and scheduled tasks can use either an agent or a base directly.
 
-![Agent list and the Codex page: account, quota, diagnostics](.github/screenshots/agents.png)
+![Base list and the Codex page: account, quota, diagnostics](.github/screenshots/agents.png)
 
 ![A second Claude Code account going through a relay](.github/screenshots/agent-accounts.png)
 
@@ -93,7 +93,7 @@ A workspace is a project folder. Every task belongs to a workspace; the agent wo
 - **Extra access paths**: give the agent other folders too, such as design assets or a backup folder on a network drive.
 - **Resources**: pick the knowledge groups, MCP servers, tools and skills this workspace uses; they apply to every task in it. They are managed once on the left and can be shared by several workspaces.
 - **Snapshots and undo**: before each turn changes files, the workspace is snapshotted; the Files / Diff tab shows what that turn changed, and you can roll back to before it.
-- **Allowed agents**: optionally limit which kinds of agents may work in this workspace.
+- **Allowed bases**: optionally limit which kinds of bases may work in this workspace.
 
 In the Docker version, use the in-container path for a workspace, e.g. `/workspaces/my-project` (see the Docker install section).
 
@@ -105,7 +105,7 @@ In the Docker version, use the in-container path for a workspace, e.g. `/workspa
 
 - Windows 10 / 11, macOS (Apple silicon or Intel) or Linux; for a NAS (fnOS, Synology, ...) use the Docker image
 - [Node.js](https://nodejs.org/) 22.13 or newer (uses the built-in `node:sqlite` and TypeScript type stripping); not needed for Docker
-- At least one agent: a CLI such as Codex or Claude Code, a local Ollama, or an API key for an OpenAI-compatible service
+- At least one base: a CLI such as Codex or Claude Code, a local Ollama, or an API key for an OpenAI-compatible service
 
 ## Install (Windows)
 
@@ -128,7 +128,7 @@ Then start it:
 - `start-app.bat` opens the desktop app. It starts the service if needed and logs in with the token from `.env` automatically.
 - `xgent.bat start` starts only the background service. Open `http://127.0.0.1:4180` and sign in with the `ADMIN_TOKEN` value from `.env`.
 
-On first launch the setup wizard (配置中心) walks you through the self-check, machine discovery (finds installed CLIs and writes their paths into `.env`), adding agents, startup options and a test task. A default workspace is created at `%USERPROFILE%\XgentHub-Workspace`.
+On first launch the setup wizard (配置中心) walks you through the self-check, machine discovery (finds installed CLIs and writes their paths into `.env`), adding bases, startup options and a test task. A default workspace is created at `%USERPROFILE%\XgentHub-Workspace`.
 
 ## Install (macOS / Linux)
 
@@ -168,13 +168,13 @@ docker compose logs xgent   # the first start prints the generated sign-in token
 Open `http://<NAS IP>:4180`. Everything lives in `xgent-data/` next to `docker-compose.yml`: `data/` holds the database and settings (token in `data/admin-token`), `home/` holds the Codex and Claude Code logins.
 
 - **Project folders**: mount your NAS shares under `/workspaces` (edit `volumes` in `docker-compose.yml`) and use the in-container path, e.g. `/workspaces/my-project`, when adding a workspace.
-- **Signing in to agents**: there is no screen for a login window. The "Log in" button on the agent page shows the command to run, e.g. `docker exec -it -u node xgenthub codex login --device-auth`; run it in the NAS terminal, open the link it prints on your phone or PC and enter the code. API keys work too.
+- **Signing in to bases**: there is no screen for a login window. The "Log in" button on the base page shows the command to run, e.g. `docker exec -it -u node xgenthub codex login --device-auth`; run it in the NAS terminal, open the link it prints on your phone or PC and enter the code. API keys work too.
 - **Proxy**: set `HTTPS_PROXY` in `docker-compose.yml`.
 - **Updating**: `git pull && docker compose up -d --build`; your data is kept. The in-app update button is not available in the Docker version.
 
-## Supported agents
+## Supported bases
 
-| Agent | How it connects | You need |
+| Base | How it connects | You need |
 |---|---|---|
 | Codex | `codex exec --json`, runs inside Codex's own OS sandbox | `npm install -g @openai/codex`, then `codex login` |
 | Claude Code | `claude` headless mode (`--print --output-format stream-json`) | Claude Desktop (its bundled CLI is found automatically) or `irm https://claude.ai/install.ps1 \| iex` |
@@ -189,7 +189,7 @@ Open `http://<NAS IP>:4180`. Everything lives in `xgent-data/` next to `docker-c
 | Hermes | any local OpenAI-compatible server (vLLM, LM Studio, llama.cpp…) | the server running, default `http://127.0.0.1:8000` |
 | Custom | your own OpenAI-compatible API or command-line tool | added from the Agent page |
 
-Every agent's settings page has a diagnostics panel and an install guide with copyable commands. All settings live in `.env` (see `.env.example` for every option) and can also be edited from the UI.
+Every base's settings page has a diagnostics panel and an install guide with copyable commands. All settings live in `.env` (see `.env.example` for every option) and can also be edited from the UI.
 
 ## Permission levels
 

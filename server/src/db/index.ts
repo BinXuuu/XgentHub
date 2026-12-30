@@ -560,6 +560,11 @@ for (const statement of [
   // 置顶、归档的时间；NULL 表示没置顶 / 没归档。改这两个不动 updated_at，免得列表顺序乱跳。
   "ALTER TABLE tasks ADD COLUMN pinned_at TEXT",
   "ALTER TABLE tasks ADD COLUMN archived_at TEXT",
+  // 接上的旧对话（JSON：底座、对话编号、标题、是否已经复制出新对话）；搬过来的文字记录在 task_messages 里标 imported
+  "ALTER TABLE tasks ADD COLUMN import_source TEXT",
+  "ALTER TABLE task_messages ADD COLUMN imported INTEGER NOT NULL DEFAULT 0",
+  // 任务转给别人之前，各个 Agent 自己的会话编号（JSON：Agent → 编号），转回来时接着用
+  "ALTER TABLE tasks ADD COLUMN agent_sessions TEXT",
 ]) {
   try {
     db.exec(statement);
@@ -741,8 +746,8 @@ SELECT
   NULL
 FROM tasks
 WHERE NOT EXISTS (SELECT 1 FROM task_runs existing WHERE existing.task_id = tasks.id)
-  -- 建好还没说过话的任务没跑过，别给它补一条「已停止」的运行
-  AND (prompt <> '' OR EXISTS (SELECT 1 FROM task_messages message WHERE message.task_id = tasks.id));
+  -- 建好还没说过话的任务没跑过，别给它补一条「已停止」的运行（接旧对话搬来的记录不算）
+  AND (prompt <> '' OR EXISTS (SELECT 1 FROM task_messages message WHERE message.task_id = tasks.id AND message.imported = 0));
 `);
 }
 

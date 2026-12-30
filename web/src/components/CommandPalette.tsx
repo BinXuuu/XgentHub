@@ -21,7 +21,7 @@ const PAGES: { view: NavView; label: string; keywords?: string }[] = [
   { view: "tasks", label: "任务", keywords: "task" },
   { view: "automations", label: "定时任务", keywords: "自动 schedule automation" },
   { view: "usage", label: "用量", keywords: "token 花费 统计 usage" },
-  { view: "agents", label: "Agent", keywords: "智能体" },
+  { view: "agents", label: "Agent", keywords: "智能体 底座" },
   { view: "knowledge", label: "知识库", keywords: "knowledge" },
   { view: "skills", label: "Skill", keywords: "技能" },
   { view: "tools", label: "工具", keywords: "tool" },
@@ -90,7 +90,7 @@ export function CommandPalette(props: Props) {
       ...[...props.chats]
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .map((chat) => ({ id: `chat:${chat.id}`, group: "聊天", label: chat.title, hint: agentNameOf(props.agentNames, chat), run: close(() => props.onOpenChat(chat.id)) })),
-      ...props.agents.map((agent) => ({ id: `agent:${agent.id}`, group: "Agent", label: agent.name, run: close(() => props.onOpenAgent(agent.id)) })),
+      ...props.agents.map((agent) => ({ id: `agent:${agent.id}`, group: agent.role ? "Agent" : "底座", label: agent.name, run: close(() => props.onOpenAgent(agent.id)) })),
       ...props.workspaces.map((workspace) => ({ id: `ws:${workspace.id}`, group: "工作区", label: workspace.name, hint: workspace.path, run: close(() => props.onOpenWorkspace(workspace.id)) })),
     ];
     const text = query.trim();
@@ -120,7 +120,7 @@ export function CommandPalette(props: Props) {
           <input
             autoFocus
             value={query}
-            placeholder="跳到页面、任务、聊天、Agent、工作区…"
+            placeholder="跳到页面、任务、聊天、底座、Agent、工作区…"
             aria-label="搜索"
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {

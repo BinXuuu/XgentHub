@@ -192,6 +192,18 @@ export function WorkspaceDetailPanel({ workspace, onBack, onWorkspacesChanged, o
     }
   }
 
+  async function renameWorkspace() {
+    const value = await promptDialog("只改在 Xgent 里显示的名字，电脑上的文件夹不动。", { title: "修改工作区名字", defaultValue: workspace.name, singleLine: true });
+    const name = value?.trim();
+    if (!name || name === workspace.name) return;
+    try {
+      await api.renameWorkspace(workspace.id, name);
+      onWorkspacesChanged();
+    } catch (err) {
+      void errorDialog(err);
+    }
+  }
+
   async function deleteWorkspace() {
     if (!(await confirmDialog("它下面的任务记录也会一并删除，本机文件不受影响。", { title: `删除工作区「${workspace.name}」？`, danger: true }))) return;
     try {
@@ -208,27 +220,32 @@ export function WorkspaceDetailPanel({ workspace, onBack, onWorkspacesChanged, o
       <header className="workspace-detail-header">
         <div>
           <div className="workspace-detail-kicker">工作区</div>
-          <h2>{workspace.name}</h2>
+          <h2
+            className="workspace-name"
+            title="双击改名"
+            tabIndex={0}
+            onDoubleClick={() => void renameWorkspace()}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              void renameWorkspace();
+            }}
+          >
+            {workspace.name}
+          </h2>
           <div className="workspace-detail-path" title={workspace.path}>
             {workspace.path}
           </div>
         </div>
-        <div className="workspace-detail-actions">
-          <button className="btn" type="button" onClick={onOpenResources}>
-            知识库
-          </button>
-          <button className="btn" type="button" onClick={onBack}>
-            返回
-          </button>
-          <button className="btn btn-danger" type="button" onClick={() => void deleteWorkspace()}>
-            删除工作区
-          </button>
-        </div>
+        {/* 手机上左边栏是收起来的，只能从这里回去 */}
+        <button className="btn workspace-back" type="button" onClick={onBack}>
+          返回
+        </button>
       </header>
 
       <section className="workspace-meta-grid">
         <div className="workspace-meta-card">
-          <span>可用 Agent</span>
+          <span>可用底座</span>
           <strong>{workspace.allowedAgentKinds.length ? `${workspace.allowedAgentKinds.length} 类` : "全部"}</strong>
         </div>
         <div className="workspace-meta-card">
@@ -366,7 +383,7 @@ export function WorkspaceDetailPanel({ workspace, onBack, onWorkspacesChanged, o
           <div className="workspace-section-head">
             <div>
               <h3>可用资源</h3>
-              <span>对这个工作区里的所有任务生效（任务的 Agent 是角色时，再叠加角色自带的）；改完下一轮对话生效。</span>
+              <span>对这个工作区里的所有任务生效（选了 Agent 的任务，再叠加它自带的）；改完下一轮对话生效。</span>
             </div>
           </div>
           <KnowledgeGroupsTab selectedIds={workspace.knowledgeGroupIds} onSave={(ids) => saveResources({ knowledgeGroupIds: ids })} />
@@ -380,6 +397,12 @@ export function WorkspaceDetailPanel({ workspace, onBack, onWorkspacesChanged, o
           <ToolsTab scope="工作区" selectedIds={workspace.toolIds} onSave={(ids) => saveResources({ toolIds: ids })} />
           <SkillsTab scope="工作区" selectedIds={workspace.skillIds} onSave={(ids) => saveResources({ skillIds: ids })} />
         </section>
+      </div>
+
+      <div className="page-actions">
+        <button className="btn btn-danger" type="button" onClick={() => void deleteWorkspace()}>
+          删除工作区
+        </button>
       </div>
     </div>
   );

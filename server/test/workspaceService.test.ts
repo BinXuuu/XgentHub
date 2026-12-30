@@ -53,6 +53,26 @@ test("the main workspace folder can be moved: missing folders are flagged, the n
   assert.deepEqual(moved.accessPaths, [newDir, extra], "旧主目录换成新目录，额外空间保留");
 });
 
+test("renaming a workspace only changes its name", () => {
+  const workspace = workspaceService.createWorkspace({ name: "Old Name", path: "D:\\tmp\\agenthub-rename", allowedAgentKinds: ["mock"] });
+  const createdAt = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO tasks (id, agent_id, agent_kind, workspace_id, title, prompt, status, session_key, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run("task-rename", "mock", "mock", workspace.id, "Keep me", "prompt", "review", "session-1", createdAt, createdAt);
+
+  const renamed = workspaceService.renameWorkspace(workspace.id, "  新名字  ");
+  assert.equal(renamed.name, "新名字");
+  assert.equal(renamed.path, workspace.path);
+  assert.deepEqual(renamed.accessPaths, workspace.accessPaths);
+  const task = db.prepare("SELECT title, session_key FROM tasks WHERE id = 'task-rename'").get() as { title: string; session_key: string };
+  assert.deepEqual([task.title, task.session_key], ["Keep me", "session-1"], "任务和它的会话不受影响");
+
+  assert.throws(() => workspaceService.renameWorkspace(workspace.id, "   "), /请填写工作区名字/);
+  assert.throws(() => workspaceService.renameWorkspace("nope", "x"), /未知 workspace/);
+  workspaceService.deleteWorkspace(workspace.id);
+});
+
 test("workspace prompts are stored and injected into workspace prompt text", () => {
   const workspace = workspaceService.createWorkspace({
     name: "Prompt Workspace",

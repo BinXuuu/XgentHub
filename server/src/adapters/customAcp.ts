@@ -273,7 +273,7 @@ export class CustomAcpAdapter implements AgentAdapter {
     this.agent = agent;
     this.id = agent.id;
     this.name = agent.name;
-    this.description = agent.description || "通过 ACP 协议接入的本机 Agent";
+    this.description = agent.description || "通过 ACP 协议接入的本机程序";
   }
 
   private get spec(): CustomAcpSpec | null {

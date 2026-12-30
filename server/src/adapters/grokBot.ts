@@ -65,7 +65,7 @@ export class GrokBotAdapter implements AgentAdapter {
   usageAuthenticated() { return grokLoggedIn(this.kind); }
   private async dispatch(ctx: TaskRuntimeContext, input: TurnInput) {
     if (input.images.length) throw new Error("Grok Bot 社区接入暂不支持本机图片附件，请先在 Grok Bot 桌面端上传");
-    if (!this.isConfigured()) throw new Error("尚未安装社区 grok-bot-cli，请在 Agent 配置页安装");
+    if (!this.isConfigured()) throw new Error("尚未安装社区 grok-bot-cli，请在底座配置页安装");
     const controller = new AbortController();
     const key = runtimeKeyOf(ctx);
     running.set(key, controller);

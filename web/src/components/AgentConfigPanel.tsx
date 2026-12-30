@@ -13,7 +13,7 @@ import type {
 import { api } from "../api/client";
 import { loadAgentUsage } from "../utils/agentUsage";
 import { copyText } from "../utils/clipboard";
-import { confirmDialog } from "../utils/dialog";
+import { confirmDialog, errorDialog } from "../utils/dialog";
 import { agentDisplayName } from "../utils/agentAccount";
 import { AccountSection } from "./AccountSection";
 import { AgentQuotaVisibility } from "./AgentQuotaVisibility";
@@ -343,17 +343,39 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
     }
   }
 
+  const [switchingConnection, setSwitchingConnection] = useState(false);
+
+  async function toggleConnection() {
+    const disconnect = !agent.disconnected;
+    if (
+      disconnect &&
+      !(await confirmDialog("断开后，新建任务、聊天、换底座时都看不到它，拿它当底座的 Agent 也一起停用；正在跑的任务会跑完。它本身的登录和密钥不动，随时可以重新连接。", {
+        title: `断开「${agent.name}」？`,
+        confirmText: "断开",
+      }))
+    ) return;
+    setSwitchingConnection(true);
+    try {
+      await api.setAgentConnection(agent.id, !disconnect);
+      await onAgentsChanged();
+    } catch (err) {
+      void errorDialog(err);
+    } finally {
+      setSwitchingConnection(false);
+    }
+  }
+
   async function removeAgent() {
     if (agent.locked) {
       setError("推荐接入不能删除或隐藏。");
       return;
     }
-    const action = isAddedAccount ? "删除账号" : agent.custom ? "删除自定义 Agent" : "从左侧列表隐藏内置 Agent";
+    const action = isAddedAccount ? "删除账号" : agent.custom ? "删除自定义底座" : "从左侧列表隐藏内置底座";
     const note = isAddedAccount
       ? `已有任务记录不会删除。账号目录（含登录信息）会留在 ${agent.account!.home}，不需要的话可以自己删掉。`
       : agent.custom
         ? "已有任务记录不会删除，但这个接入将不再出现在列表里。"
-        : "已有任务记录不会删除；如果以后想恢复，需要从数据文件恢复隐藏项或重新加一个自定义 Agent。";
+        : "已有任务记录不会删除；如果以后想恢复，需要从数据文件恢复隐藏项或重新加一个自定义底座。";
     if (!(await confirmDialog(note, { title: `${action}「${agent.name}」？`, danger: true, confirmText: agent.custom ? "删除" : "隐藏" }))) return;
     setDeleting(true);
     setError(null);
@@ -380,7 +402,7 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
             <h2>{agentDisplayName(agent)} 配置</h2>
             <div className="agent-config-title-badges">
               {agent.official && <span className="official-badge">推荐</span>}
-              <span className={`config-state ${agent.configured ? "ok" : "warn"}`}>{agent.configured ? "已配置" : "未配置"}</span>
+              <span className={`config-state ${agent.configured && !agent.disconnected ? "ok" : "warn"}`}>{agent.disconnected ? "已断开" : agent.configured ? "已配置" : "未配置"}</span>
             </div>
           </div>
         </div>
@@ -391,6 +413,11 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
       </div>
 
       <div className="agent-config-content">
+        {agent.disconnected && (
+          <div className="page-load-warning" role="status">
+            <span>已断开连接：新建任务、聊天、换底座时都看不到它。它本身的登录和密钥没有动。</span>
+          </div>
+        )}
         {agent.official && agent.billingUrl && (
           <section className="config-section official-agent-section">
             <div className="config-section-head">
@@ -616,7 +643,7 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
           <div className="config-section-head">
             <div>
               <h3>自动探测</h3>
-              <p>检查 CLI / API / 登录状态 / 模型列表，判断这个 Agent 当前能不能直接用。</p>
+              <p>检查 CLI / API / 登录状态 / 模型列表，判断这个底座当前能不能直接用。</p>
             </div>
             <div className="config-tools">
               <button className="btn btn-sm" onClick={() => void refreshDiagnostics(true)} disabled={loadingDiagnostics}>
@@ -842,38 +869,29 @@ export function AgentConfigPanel({ agent, onBack, onAgentsChanged, onAgentCreate
           </section>
         )}
 
-        {agent.locked ? (
+        {agent.locked && (
           <section className="config-section locked-section">
             <div className="config-section-head">
               <div>
                 <h3>推荐接入保护</h3>
-                <p>这个接入是 Xgent Hub 的推荐 API 中转站入口，会固定显示在 Agent 列表顶部，不能隐藏或删除。</p>
-              </div>
-            </div>
-          </section>
-        ) : (
-          <section className="config-section danger-section">
-            <div className="config-section-head">
-              <div>
-                <h3>危险操作</h3>
-                <p>
-                  {isAddedAccount
-                    ? "删除这个账号。历史任务记录会保留；账号目录不会自动删除。"
-                    : agent.custom
-                    ? "删除这个自定义 Agent。历史任务记录会保留，但它不会再出现在左侧 Agent 列表里。"
-                    : "隐藏这个内置 Agent。历史任务记录会保留，但它不会再出现在左侧 Agent 列表里。"}
-                </p>
-              </div>
-              <div className="config-tools">
-                <button className="btn btn-danger btn-sm" onClick={removeAgent} disabled={deleting}>
-                  {deleting ? "处理中..." : isAddedAccount ? "删除账号" : agent.custom ? "删除 Agent" : "隐藏 Agent"}
-                </button>
+                <p>这个接入是 Xgent Hub 的推荐 API 中转站入口，会固定显示在底座列表顶部，不能隐藏或删除。</p>
               </div>
             </div>
           </section>
         )}
 
         {config?.envPath && <div className="config-path">配置文件：{config.envPath}</div>}
+
+        <div className="page-actions">
+          {!agent.locked && (
+            <button className="btn btn-ghost" type="button" onClick={() => void removeAgent()} disabled={deleting}>
+              {deleting ? "处理中..." : isAddedAccount ? "删除账号" : agent.custom ? "删除底座" : "隐藏底座"}
+            </button>
+          )}
+          <button className={`btn ${agent.disconnected ? "btn-primary" : ""}`} type="button" onClick={() => void toggleConnection()} disabled={switchingConnection}>
+            {agent.disconnected ? "重新连接" : "断开连接"}
+          </button>
+        </div>
       </div>
     </div>
   );

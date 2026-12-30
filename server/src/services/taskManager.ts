@@ -1,3 +1,4 @@
+import { forgetAutoModel } from "./autoModelService.ts";
 import { DEFAULT_FAILOVER_POLICY, autoRetryDelays, explainFailure, isTemporaryFailure, pendingAutoRetry, PENDING_AUTO_RETRY_SQL, type AutoRetryState, type TaskFailure, parseFailoverPolicy, validateFailoverPolicy, classifyFailoverError, routeKey, readFailoverState, writeFailoverState, clearFailoverState, orderTargetsByQuota, type FailoverState } from "./taskFailoverService.ts";
 import { autoPickPreference } from "./quotaPriorityService.ts";
 import type { TaskFailoverPolicy, TaskFailoverTarget, TaskRun } from "../types.ts";
@@ -30,6 +31,7 @@ import * as queueDb from "./queueService.ts";
 import { deleteAttachmentFile } from "./attachmentService.ts";
 import { expandPastedText } from "./pastedText.ts";
 import { isAgentHidden, unhideAgent } from "./agentVisibilityService.ts";
+import { assertConnected, disconnectedMessage, isDisconnected } from "./agentConnectionService.ts";
 import { appendTaskOutput, emitTaskEvent, emitTaskStatusChanged, flushTaskOutput, recordDomainEvent } from "./eventService.ts";
 import {
   deleteAlwaysAllowRule,
@@ -63,7 +65,7 @@ import {
   type SnapshotFileChange,
   type WorkspaceSnapshot,
 } from "./workspaceSnapshotService.ts";
-import type { AgentAdapter, TaskRuntimeContext } from "../adapters/types.ts";
+import type { AgentAdapter, PastConversation, PastMessage, TaskRuntimeContext } from "../adapters/types.ts";
 import type {
   AgentDescriptor,
   AgentKind,
@@ -116,7 +118,54 @@ function parseSplitAgentPool(raw: unknown): string[] | null {
 }
 
 function hasConversation(taskId: string): boolean {
-  return Boolean(db.prepare("SELECT 1 FROM task_messages WHERE task_id = ? AND role <> 'system' LIMIT 1").get(taskId));
+  return Boolean(db.prepare("SELECT 1 FROM task_messages WHERE task_id = ? AND role <> 'system' AND imported = 0 LIMIT 1").get(taskId));
+}
+
+/** 新建任务时接上的旧对话（在 Xgent 外面聊的）。agentId：拥有这个对话的底座，只有它能接。 */
+export type ImportedConversation = PastConversation & { agentId: string; messages: PastMessage[]; omitted: boolean };
+
+/** 这个任务还没从旧对话复制出新对话时，返回要复制的那个对话编号。 */
+function pendingImportSession(taskId: string): string | null {
+  const row = db.prepare("SELECT import_source, agent_id, base_agent_id FROM tasks WHERE id = ?").get(taskId) as
+    | { import_source: string | null; agent_id: string; base_agent_id: string | null }
+    | undefined;
+  if (!row?.import_source) return null;
+  const source = safeJsonParse(row.import_source, null) as { agentId?: string; sessionId?: string; forked?: boolean } | null;
+  // 换过底座的接不了，走正常的「之前对话摘要」
+  if (!source?.sessionId || source.forked || source.agentId !== (row.base_agent_id ?? row.agent_id)) return null;
+  return source.sessionId;
+}
+
+function savedAgentSessions(taskId: string): Record<string, string> {
+  const row = db.prepare("SELECT agent_sessions FROM tasks WHERE id = ?").get(taskId) as { agent_sessions: string | null } | undefined;
+  return row?.agent_sessions ? (safeJsonParse(row.agent_sessions, {}) as Record<string, string>) : {};
+}
+
+/**
+ * 换 Agent 时用：这个 Agent 以前在这个任务里聊过、现在还接得上的会话。
+ * since 是它上次停下的时间，之后发生的事它不知道，要补给它。
+ */
+function resumableSession(taskId: string, adapter: AgentAdapter, workDir: string): { sessionKey: string; since: string } | null {
+  const agentId = adapter.id ?? adapter.kind;
+  const sessionKey = savedAgentSessions(taskId)[agentId];
+  if (!sessionKey || !adapter.hasSession?.(sessionKey, workDir)) return null;
+  const last = db
+    .prepare("SELECT COALESCE(finished_at, started_at) AS at FROM task_runs WHERE task_id = ? AND agent_id = ? AND session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1")
+    .get(taskId, agentId, sessionKey) as { at: string } | undefined;
+  return last ? { sessionKey, since: last.at } : null;
+}
+
+/** 换 Agent：记下原来那个的会话，任务的当前会话换成接手这个的（没有就清空，不能把别人的会话交给它）。 */
+function switchAgentSession(task: Task, workDir: string, nextSessionKey: string | null): void {
+  const sessions = savedAgentSessions(task.id);
+  // 只记确实存在的会话：占位编号、别的 Agent 留下的编号不记
+  if (task.sessionKey && getAdapter(task.agentId)?.hasSession?.(task.sessionKey, workDir)) sessions[task.agentId] = task.sessionKey;
+  db.prepare("UPDATE tasks SET session_key = ?, agent_sessions = ? WHERE id = ?").run(nextSessionKey, JSON.stringify(sessions), task.id);
+}
+
+/** 复制出来了：以后接着任务自己的会话聊，不再从旧对话复制。 */
+function markImportForked(taskId: string): void {
+  db.prepare("UPDATE tasks SET import_source = json_set(import_source, '$.forked', json('true')) WHERE id = ? AND import_source IS NOT NULL").run(taskId);
 }
 
 function autoRetryView(taskId: string): Task["autoRetry"] {
@@ -401,7 +450,7 @@ class TaskManager {
 
   restoreAgent(agentId: string): AgentDescriptor {
     const adapter = this.listHiddenAgents().find((agent) => agent.id === agentId);
-    if (!adapter) throw new Error("这个内置 Agent 没有被删除，不需要恢复");
+    if (!adapter) throw new Error("这个内置底座没有被删除，不需要恢复");
     unhideAgent(agentId);
     this.invalidateOptions(agentId);
     const restored = this.listAgents().find((agent) => agent.id === agentId);
@@ -448,6 +497,7 @@ class TaskManager {
 
   invalidateOptions(agentId: string): void {
     this.modelCache.delete(agentId);
+    forgetAutoModel(agentId);
     this.subAgentCache.delete(agentId);
   }
 
@@ -616,6 +666,7 @@ class TaskManager {
   ): TaskRuntimeContext {
     // 并行子任务各用各的运行标识和会话，不能共用、也不能改写主任务的会话（汇总那一轮还要接着主任务的会话聊）。
     const subtaskRun = opts.subtask ?? null;
+    const forkSessionId = !subtaskRun && !task.sessionKey ? pendingImportSession(task.id) : null;
     const taskStillExists = () => Boolean(db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task.id));
     const workspace = getWorkspace(task.workspaceId);
     const workDir = task.worktreePath ?? workspace?.path ?? process.cwd();
@@ -687,7 +738,7 @@ class TaskManager {
 
     if (runId && skillAccess) {
       for (const message of skillAccess.warnings) insertEvent("log", { message });
-      if (skillAccess.server) insertEvent("log", { message: "已为工作区和角色勾选的 Skill 开启专用只读文件工具；未增加可写目录" });
+      if (skillAccess.server) insertEvent("log", { message: "已为工作区和 Agent 勾选的 Skill 开启专用只读文件工具；未增加可写目录" });
     }
 
     if (task.planMode && runId && !getAdapter(task.agentId)?.enforcesPlanMode) {
@@ -707,6 +758,7 @@ class TaskManager {
       workspacePrompt,
       workspaceKnowledge,
       sessionKey: subtaskRun ? null : task.sessionKey,
+      forkSessionId,
       model: task.model,
       permissionMode: task.permissionMode,
       planMode: task.planMode,
@@ -869,8 +921,11 @@ class TaskManager {
       },
       setStatus: (status, reason) => this.setStatus(task.id, status, runId, status === "failed" ? reason : null),
       setSessionKey: (sessionKey: string) => {
+        // 复制旧对话时如果回报的还是原编号，不能记成任务的会话：下一轮会直接改到原对话上
+        if (forkSessionId && sessionKey === forkSessionId) return;
         if (sentContext) this.rememberSentContext(sessionKey, sentContext.record);
         if (!subtaskRun) db.prepare("UPDATE tasks SET session_key = ? WHERE id = ?").run(sessionKey, task.id);
+        if (forkSessionId) markImportForked(task.id);
         syncRunSessionKey(task.id, sessionKey, runId);
       },
       reportModel: (model: string) => {
@@ -1212,6 +1267,7 @@ class TaskManager {
       if (candidate.agentId === run.agentId && (!candidate.model || candidate.model === run.model)) return skip("与刚失败的模型相同或默认模型不确定");
       const adapter = getAdapter(candidate.agentId);
       if (!adapter?.isConfigured()) return skip("Agent 不存在或未配置");
+      if (isDisconnected(adapter)) return skip("已断开连接");
       if (workspace?.allowedAgentKinds.length && !workspace.allowedAgentKinds.includes(adapter.kind)) return skip("工作区未授权");
       const account = adapter.account?.();
       if (account && !account.loggedIn) return skip("账号未登录");
@@ -1261,7 +1317,7 @@ class TaskManager {
   private launch(taskId: string, runId: string, adapter: AgentAdapter, ctx: TaskRuntimeContext, start: () => Promise<void>, failLabel: string): void {
     this.trackRun(taskId, runId, adapter, ctx);
     // 工作区文件夹被移走或删掉时，CLI 一启动就报 ENOENT，各个 Agent 会把它说成"找不到 codex，请安装"，误导人。先拦下来说清楚。
-    const missing = missingWorkspaceMessage(adapter.kind, ctx.workspacePath);
+    const missing = missingWorkspaceMessage(adapter.kind, ctx.workspacePath) ?? (isDisconnected(adapter) ? disconnectedMessage(adapter) : null);
     const run = missing
       ? async () => {
           ctx.agentMessage(missing);
@@ -1538,24 +1594,33 @@ class TaskManager {
     planMode?: boolean;
     /** 在单独的分支目录（git worktree）里干活，不碰工作区文件夹本身。 */
     useWorktree?: boolean;
+    /** 接上一个在 Xgent 外面聊过的对话（先用 readPastConversation 读出来）。 */
+    imported?: ImportedConversation | null;
     actor: string;
   }): Task {
     const adapter = getAdapter(input.agentId);
-    if (!adapter) throw new Error(`未知 agent: ${input.agentId}`);
+    if (!adapter) throw new Error(`找不到这个 Agent：${input.agentId}`);
+    assertConnected(adapter);
     const agentId = adapter.id ?? adapter.kind;
     const workspace = getWorkspace(input.workspaceId);
     if (!workspace) throw new Error(`未知 workspace: ${input.workspaceId}`);
     if (workspace.allowedAgentKinds.length > 0 && !workspace.allowedAgentKinds.includes(adapter.kind)) {
-      throw new Error(`workspace "${workspace.name}" 未授权 agent "${adapter.kind}"`);
+      throw new Error(`工作区「${workspace.name}」不允许用底座「${adapter.name}」，可以在工作区的「可用底座」里打开`);
     }
     const failoverPolicy = validateFailoverPolicy(input.failoverPolicy ?? DEFAULT_FAILOVER_POLICY, workspace);
     const missing = missingWorkspaceMessage(adapter.kind, workspace.path);
     if (missing) throw new Error(missing);
 
+    const imported = input.imported ?? null;
+    if (imported) {
+      if (imported.agentId !== (adapter.roleInfo?.baseAgentId ?? agentId)) throw new Error("旧对话和所选 Agent 的底座对不上，请重新选");
+      if (input.splitAgentPool?.length || input.multiAgentPlan) throw new Error("接上旧对话时不能同时用 AI 智能拆分");
+    }
     const images = input.images ?? [];
     const prompt = input.prompt?.trim() ?? "";
-    // 名称空着：有需求就取需求开头；需求也没写就用工作区的名字，重名的往后加 1、2、3
-    const title = (input.title?.trim() || (prompt.length > 60 ? prompt.slice(0, 57) + "..." : prompt)).trim() || uniqueTaskTitle(workspace.name);
+    // 名称空着：接旧对话就用它的标题；有需求就取需求开头；需求也没写就用工作区的名字，重名的往后加 1、2、3
+    const title =
+      (input.title?.trim() || imported?.title || (prompt.length > 60 ? prompt.slice(0, 57) + "..." : prompt)).trim() || uniqueTaskTitle(workspace.name);
     // 角色：没单独指定模型就用角色的默认模型，并记下当时的底座（角色的 MCP / 工具 / Skill 在运行时叠加）。
     const role = adapter.roleInfo ?? null;
     const model = input.model?.trim() || role?.model || null;
@@ -1600,6 +1665,7 @@ class TaskManager {
     );
 
     db.prepare("UPDATE tasks SET failover_policy = ? WHERE id = ?").run(JSON.stringify(failoverPolicy), id);
+    if (imported) this.copyPastConversation(id, imported, createdAt);
     const task = this.getTask(id)!;
     recordDomainEvent({
       name: "task.created",
@@ -1622,7 +1688,7 @@ class TaskManager {
       emitTaskEvent({
         taskId: id,
         type: "log",
-        payload: { message: `已开启 AI 智能拆分：第一条需求会由 ${adapter.name} 拆成子任务，分给这 ${splitAgentPool.length} 个 Agent / 角色` },
+        payload: { message: `已开启 AI 智能拆分：第一条需求会由 ${adapter.name} 拆成子任务，分给这 ${splitAgentPool.length} 个 Agent / 底座` },
       });
     }
     if (!shouldStart) {
@@ -1634,8 +1700,50 @@ class TaskManager {
       void this.splitAndStart(id, prompt, images, input.actor);
       return task;
     }
-    this.beginFirstTurn(task, adapter, prompt, images, input.actor, input.multiAgentPlan, input.autoPlanSubtasks);
+    // 接着旧对话干活，不按关键词自动拆子任务
+    this.beginFirstTurn(task, adapter, prompt, images, input.actor, input.multiAgentPlan, imported ? false : input.autoPlanSubtasks);
     return task;
+  }
+
+  /** 能接的旧对话：所选 Agent 的底座在这个工作区文件夹里聊过的。 */
+  async listPastConversations(agentId: string, workspaceId: string): Promise<PastConversation[]> {
+    const { source, folder } = this.conversationSource(agentId, workspaceId);
+    const found = await source.list(folder);
+    // Xgent 任务自己用着的会话（包括复制出来的那份）不再列：在原任务里接着发消息就行
+    const own = new Set(
+      (db.prepare("SELECT session_key AS id FROM tasks WHERE session_key IS NOT NULL UNION SELECT session_key FROM task_runs WHERE session_key IS NOT NULL").all() as Array<{ id: string }>).map((row) => row.id)
+    );
+    return found.filter((conversation) => !own.has(conversation.id));
+  }
+
+  async readPastConversation(agentId: string, workspaceId: string, conversationId: string): Promise<ImportedConversation> {
+    const { source, folder, baseAgentId } = this.conversationSource(agentId, workspaceId);
+    return { ...(await source.read(folder, conversationId)), agentId: baseAgentId };
+  }
+
+  private conversationSource(agentId: string, workspaceId: string) {
+    const adapter = getAdapter(agentId);
+    if (!adapter) throw new Error(`找不到这个 Agent：${agentId}`);
+    if (!adapter.conversations) throw new Error(`「${adapter.name}」不能接旧对话，只有 Claude Code 和 Codex 可以`);
+    const workspace = getWorkspace(workspaceId);
+    if (!workspace) throw new Error(`未知 workspace: ${workspaceId}`);
+    return { source: adapter.conversations, folder: workspace.path, baseAgentId: adapter.roleInfo?.baseAgentId ?? adapter.id ?? adapter.kind };
+  }
+
+  /** 把旧对话的文字记录搬进任务（按原来的时间），后面加一条说明。 */
+  private copyPastConversation(taskId: string, imported: ImportedConversation, fallbackAt: string): void {
+    db.prepare("UPDATE tasks SET import_source = ? WHERE id = ?").run(
+      JSON.stringify({ agentId: imported.agentId, sessionId: imported.id, title: imported.title }),
+      taskId
+    );
+    const insert = db.prepare("INSERT INTO task_messages (id, task_id, role, content, images, created_at, imported) VALUES (?, ?, ?, ?, '[]', ?, 1)");
+    for (const message of imported.messages) insert.run(nanoid(), taskId, message.role, message.content, message.createdAt || fallbackAt);
+    const name = getAdapter(imported.agentId)?.name ?? imported.agentId;
+    // 这条说明也算搬来的：任务在用户发话之前仍然是「没开始」
+    const note =
+      `以上是从 ${name} 的对话「${imported.title}」搬过来的文字记录${imported.omitted ? "（只搬了最近一部分，更早的它自己还记得）" : ""}。` +
+      `接下来在这里发的话会接着那个对话聊，用的是复制出来的一份，原对话不会变。`;
+    insert.run(nanoid(), taskId, "system", note, fallbackAt);
   }
 
   /** 任务的第一轮：按需建子任务计划，然后交给 Agent。建任务时带了需求、或者「先建任务后说需求」的第一条消息都走这里。 */
@@ -1996,7 +2104,7 @@ class TaskManager {
     const nextWorkspace = getWorkspace(workspaceId);
     if (!nextWorkspace) throw new Error(`未知 workspace: ${workspaceId}`);
     if (nextWorkspace.allowedAgentKinds.length > 0 && !nextWorkspace.allowedAgentKinds.includes(task.agentKind)) {
-      throw new Error(`workspace "${nextWorkspace.name}" 未授权 agent "${task.agentKind}"`);
+      throw new Error(`工作区「${nextWorkspace.name}」不允许用这个任务的底座，可以在工作区的「可用底座」里打开`);
     }
 
     const hasHistory = this.taskHasWorkspaceBoundHistory(taskId);
@@ -2005,7 +2113,7 @@ class TaskManager {
     }
 
     const updatedAt = now();
-    db.prepare("UPDATE tasks SET workspace_id = ?, updated_at = ? WHERE id = ?").run(workspaceId, updatedAt, taskId);
+    db.prepare("UPDATE tasks SET workspace_id = ?, agent_sessions = NULL, updated_at = ? WHERE id = ?").run(workspaceId, updatedAt, taskId);
     this.recordSystemMessage(
       taskId,
       `工作区已从「${oldWorkspace?.name ?? task.workspaceId}」切换到「${nextWorkspace.name}」。后续 Agent 将在新工作区执行；历史消息、产物和文件记录仍属于切换前的上下文。`
@@ -2040,7 +2148,9 @@ class TaskManager {
   sendMessage(taskId: string, message: string, images: string[], actor: string): void {
     const task = this.getTask(taskId);
     if (!task) throw new Error(`未知任务: ${taskId}`);
-    if (!getAdapter(task.agentId)) throw new Error(missingAgentMessage(task.agentId));
+    const adapter = getAdapter(task.agentId);
+    if (!adapter) throw new Error(missingAgentMessage(task.agentId));
+    assertConnected(adapter);
     if (this.splittingTasks.has(taskId)) throw new Error("AI 正在拆分上一条需求，等拆完再发");
     // 开了 AI 智能拆分、还没拆过：这条就是第一条需求，先拆分再开跑。
     if (task.splitAgentPool && listSubtasks(taskId).length === 0 && listTaskRuns(taskId).length === 0) {
@@ -2165,14 +2275,15 @@ class TaskManager {
     const summary = isPlanSummarySubtask(subtask);
     const requestedAgentId = input.agentId?.trim() || subtask.assignedAgentId || task.agentId;
     const adapter = getAdapter(requestedAgentId);
-    if (!adapter) throw new Error(`未知 agent: ${requestedAgentId}`);
+    if (!adapter) throw new Error(`找不到这个 Agent：${requestedAgentId}`);
     const agentId = adapter.id ?? adapter.kind;
     if (!adapter.isConfigured()) throw new Error(`agent "${agentId}" 尚未配置，不能派发子任务`);
+    assertConnected(adapter);
 
     const workspace = getWorkspace(task.workspaceId);
     if (!workspace) throw new Error(`未知 workspace: ${task.workspaceId}`);
     if (workspace.allowedAgentKinds.length > 0 && !workspace.allowedAgentKinds.includes(adapter.kind)) {
-      throw new Error(`workspace "${workspace.name}" 未授权 agent "${adapter.kind}"`);
+      throw new Error(`工作区「${workspace.name}」不允许用底座「${adapter.name}」，可以在工作区的「可用底座」里打开`);
     }
 
     const latestRun = listTaskRuns(taskId).at(-1);
@@ -2344,8 +2455,9 @@ ${retryNote}` : basePrompt;
    * 新 Agent 读不到别的 Agent 的内部会话，只给它一句「重试」它不知道要重试什么。
    * 按时间顺序带上用户说过的话和 Agent 的回复（每条截短），总长有上限，超出时保留第一条需求和最近的部分。
    */
-  private conversationContext(taskId: string, maxChars = 6000): string {
+  private conversationContext(taskId: string, maxChars = 6000, since: string | null = null): string {
     const lines = this.listMessages(taskId)
+      .filter((message) => !since || message.createdAt > since)
       .filter((message) => (message.role === "user" && !isDispatchNotice(message.content)) || message.role === "agent")
       .map((message) => {
         const text = message.content.trim().replace(/\n{3,}/g, "\n\n");
@@ -2363,10 +2475,26 @@ ${retryNote}` : basePrompt;
       kept.unshift(lines[index]!);
     }
     return [
-      "之前的对话（你是新接手的，读不到之前 Agent 的内部会话；下面按时间顺序附上用户说过的话和 Agent 的回复）：",
+      since
+        ? "你上次在这个任务里停下以后，又发生了下面这些（更早的你自己记得；别的 Agent 的内部会话你读不到，这里只有用户说过的话和它们的回复）："
+        : "之前的对话（你是新接手的，读不到之前 Agent 的内部会话；下面按时间顺序附上用户说过的话和 Agent 的回复）：",
       lines[0]!,
       ...kept,
     ].join("\n");
+  }
+
+  /** 转回之前用过的 Agent：它自己记得到上次为止的内容，只补上这之后的对话和别人改过的文件。 */
+  private contextSince(taskId: string, since: string): string {
+    const talk = this.conversationContext(taskId, 6000, since);
+    const rows = db
+      .prepare(
+        "SELECT DISTINCT a.path AS path FROM artifacts a JOIN task_runs r ON r.id = a.run_id WHERE a.task_id = ? AND a.kind = 'file' AND r.started_at > ? ORDER BY a.path"
+      )
+      .all(taskId, since) as Array<{ path: string }>;
+    const files = rows.length
+      ? ["这期间改过或新增的文件：", ...rows.slice(0, 40).map((row) => `- ${row.path}`), ...(rows.length > 40 ? [`- ……共 ${rows.length} 个`] : [])].join("\n")
+      : "";
+    return [talk, files].filter(Boolean).join("\n\n");
   }
 
   private lastAgentReply(runId: string): string {
@@ -2400,14 +2528,15 @@ ${retryNote}` : basePrompt;
     const prompt = input.prompt?.trim() || "接着把刚才的工作做完。";
 
     const adapter = getAdapter(input.agentId);
-    if (!adapter) throw new Error(`未知 agent: ${input.agentId}`);
+    if (!adapter) throw new Error(`找不到这个 Agent：${input.agentId}`);
     const agentId = adapter.id ?? adapter.kind;
     if (!adapter.isConfigured()) throw new Error(`agent "${agentId}" 尚未配置，不能转交`);
+    assertConnected(adapter);
 
     const workspace = getWorkspace(task.workspaceId);
     if (!workspace) throw new Error(`未知 workspace: ${task.workspaceId}`);
     if (workspace.allowedAgentKinds.length > 0 && !workspace.allowedAgentKinds.includes(adapter.kind)) {
-      throw new Error(`workspace "${workspace.name}" 未授权 agent "${adapter.kind}"`);
+      throw new Error(`工作区「${workspace.name}」不允许用底座「${adapter.name}」，可以在工作区的「可用底座」里打开`);
     }
 
     const cleanSubtaskId = input.subtaskId?.trim() || null;
@@ -2420,11 +2549,16 @@ ${retryNote}` : basePrompt;
     const latestRun = listTaskRuns(taskId).at(-1);
     const images = input.images ?? [];
     const model = input.model?.trim() || adapter.roleInfo?.model || null;
-    // 接手的 Agent 读不到之前的会话：转交说明前面附上之前的对话，不然只说「重试」它不知道重试什么
-    const context = this.conversationContext(taskId);
+    // 换给别的 Agent：它以前在这个任务里聊过就接着那个会话，没有就新开（原来那个 Agent 的会话不能交给它）
+    const switching = agentId !== task.agentId;
+    const workDir = task.worktreePath ?? workspace.path;
+    const resume = switching ? resumableSession(taskId, adapter, workDir) : null;
+    const sessionKey = switching ? resume?.sessionKey ?? null : task.sessionKey;
+    // 接手的 Agent 读不到别人的会话：转交说明前面附上之前的对话，不然只说「重试」它不知道重试什么
+    const context = resume ? this.contextSince(taskId, resume.since) : this.conversationContext(taskId);
     const agentPrompt = context ? `${context}\n\n转交说明（现在请你接着做的）：${prompt}` : prompt;
     const { run, request } = orchestrator.startRun({
-      task,
+      task: { ...task, sessionKey },
       prompt: agentPrompt,
       images,
       source: "agent_handoff",
@@ -2442,7 +2576,7 @@ ${retryNote}` : basePrompt;
       runId: run.id,
       domainName: "agent.handoff.dispatched",
       payload: {
-        message: `已转交给 ${adapter.name}`,
+        message: `已转交给 ${adapter.name}${resume ? "（接着它之前在这个任务里的对话）" : ""}`,
         requestId: request.id,
         sourceRunId: latestRun?.id ?? null,
         targetRunId: run.id,
@@ -2474,12 +2608,14 @@ ${retryNote}` : basePrompt;
         images,
       },
     });
+    if (switching) switchAgentSession(task, workDir, sessionKey);
     this.assignTaskAgent(taskId, adapter, model);
     this.setStatus(taskId, "running", run.id);
 
     const runtimeTask: Task = { ...(this.getTask(taskId) ?? task), agentId, agentKind: adapter.kind, model, subAgentId: null };
-    const ctx = this.createCtx(runtimeTask, run.id, agentPrompt);
-    this.launch(taskId, run.id, adapter, ctx, () => adapter.run(ctx, { text: expandPastedText(agentPrompt, pasteOptions(adapter)), images }), "Agent 转交执行异常");
+    const ctx = this.createCtx(runtimeTask, run.id, agentPrompt, { continuing: Boolean(resume) });
+    const turn = { text: expandPastedText(agentPrompt, pasteOptions(adapter)), images };
+    this.launch(taskId, run.id, adapter, ctx, () => (resume ? adapter.continueTask(ctx, turn) : adapter.run(ctx, turn)), "Agent 转交执行异常");
   }
 
   /** prompt：发给 Agent 的话（不传就用「请重试当前任务……」的默认说法）；note 照样记进恢复记录和通知。 */
@@ -2514,6 +2650,7 @@ ${retryNote}` : basePrompt;
     if (!plan.shouldRetry) {
       throw new Error("当前任务没有可重试的终止运行");
     }
+    assertConnected(getAdapter(task.agentId)!);
 
     const cleanNote = note?.trim() || null;
     const action = createRecoveryAction({
@@ -2590,6 +2727,8 @@ ${retryNote}` : basePrompt;
       if (!adapter) throw new Error(missingAgentMessage(agentId));
       if (!adapter.isConfigured()) throw new Error(`${adapter.name} 还没有配置好，不能用来重做`);
     }
+    const redoAdapter = getAdapter(agentId ?? target.assignedAgentId ?? task.agentId);
+    if (redoAdapter) assertConnected(redoAdapter);
 
     if (input.model != null && typeof input.model !== "string") throw new Error("模型必须为字符串");
     const selectedModel = input.model?.trim() || "";
@@ -2856,6 +2995,8 @@ ${retryNote}` : basePrompt;
     if (!item) throw new Error("这条排队消息已经发出去或删掉了");
     const busy = task.status === "running" || task.status === "needs_approval";
     if (!busy) {
+      const adapter = getAdapter(task.agentId);
+      if (adapter) assertConnected(adapter);
       queueDb.removeItem(taskId, itemId);
       this.publishQueue(taskId);
       this.sendMessage(taskId, item.content, item.images, actor);
@@ -2891,6 +3032,8 @@ ${retryNote}` : basePrompt;
     const task = this.getTask(taskId);
     if (!task) return;
     if (!orchestrator.shouldAdvanceQueue(task.status)) return;
+    const adapter = getAdapter(task.agentId);
+    if (adapter && isDisconnected(adapter)) return; // 留在队列里，换了底座或重新连上再发
     const next = queueDb.dequeueNext(taskId);
     if (!next) return;
     this.publishQueue(taskId);

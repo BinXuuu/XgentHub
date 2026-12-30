@@ -1,6 +1,7 @@
 import { listAdapters } from "../adapters/registry.ts";
 import type { AgentAdapter } from "../adapters/types.ts";
 import { isAgentHidden } from "./agentVisibilityService.ts";
+import { isDisconnected } from "./agentConnectionService.ts";
 import { autoPickPreference, rankByQuota, rememberQuotaText, usageHasBalance, usageSaysLoggedOut, type QuotaRankEntry, type QuotaRankInput } from "./quotaPriorityService.ts";
 
 // 新建任务里的「自动挑选」：把参加的账号读一遍额度，交给 rankByQuota 排队。
@@ -12,10 +13,10 @@ const API_KEY_KINDS = new Set(["tokenezgo", "doubao", "custom-api"]);
 
 function agentIdOf(adapter: AgentAdapter): string { return adapter.id ?? adapter.kind; }
 
-/** 能参加自动挑选：能查额度、配好了、登录了、不是角色、没被隐藏、没在账号设置里关掉。 */
+/** 能参加自动挑选：能查额度、配好了、登录了、不是角色、没被隐藏、没断开、没在账号设置里关掉。 */
 export function autoPickEligible(adapter: AgentAdapter): boolean {
   const id = agentIdOf(adapter);
-  if (adapter.roleInfo || !adapter.getUsageSummary || !adapter.isConfigured() || isAgentHidden(id)) return false;
+  if (adapter.roleInfo || !adapter.getUsageSummary || !adapter.isConfigured() || isAgentHidden(id) || isDisconnected(adapter)) return false;
   if (!autoPickPreference(id).autoPick) return false;
   const account = adapter.account?.();
   if (account) return account.loggedIn;

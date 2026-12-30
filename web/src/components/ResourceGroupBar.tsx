@@ -53,7 +53,7 @@ export function ResourceGroupBar({ kind, noun, groups, total, ungrouped, filter,
   }
 
   async function removeGroup(group: ResourceGroup) {
-    if (!(await confirmDialog(`组里的${noun}会移到「未分组」，已经在工作区、角色里勾选的不受影响。`, { title: `删除分组「${group.name}」？`, danger: true }))) return;
+    if (!(await confirmDialog(`组里的${noun}会移到「未分组」，已经在工作区、Agent 里勾选的不受影响。`, { title: `删除分组「${group.name}」？`, danger: true }))) return;
     void run(async () => {
       await api.deleteResourceGroup(kind, group.id);
       if (filter === group.id) onFilter("");

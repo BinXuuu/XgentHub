@@ -31,7 +31,7 @@ function describeMcpUsage(usage: McpServerUsage | undefined): string[] {
   if (!usage) return [];
   return [
     ...usage.workspaces.map((ref) => `工作区「${ref.title}」`),
-    ...usage.roles.map((ref) => `角色「${ref.title}」`),
+    ...usage.roles.map((ref) => `Agent「${ref.title}」`),
     ...usage.chats.map((ref) => `聊天「${ref.title}」`),
   ];
 }
@@ -84,27 +84,27 @@ function resourceCopy(mode: Props["mode"]) {
     return {
       kicker: "知识库",
       title: "统一知识库",
-      desc: "知识按组管理。在工作区或角色里勾选要用的知识组：小组（总共不超过 3000 字）每一轮整组带给 Agent，大组按消息挑最相关的几条。聊天里可以直接勾具体条目。",
+      desc: "知识按组管理。在工作区或 Agent 里勾选要用的知识组：小组（总共不超过 3000 字）每一轮整组带给 Agent，大组按消息挑最相关的几条。聊天里可以直接勾具体条目。",
     };
   }
   if (mode === "skills") {
     return {
       kicker: "Skill",
       title: "Skill 管理",
-      desc: "同一个插件的 Skill 按组管理，在 Agent 角色、工作区或聊天中一键整组选入，也可以逐项调整。",
+      desc: "同一个插件的 Skill 按组管理，在 Agent、工作区或聊天中一键整组选入，也可以逐项调整。",
     };
   }
   if (mode === "mcp") {
     return {
       kicker: "MCP",
       title: "MCP 管理",
-      desc: "MCP server 在这里加一次，之后在工作区、角色或聊天里勾选要用的，支持 MCP 的 Agent 都能接上。",
+      desc: "MCP server 在这里加一次，之后在工作区、Agent 或聊天里勾选要用的，支持 MCP 的底座都能接上。",
     };
   }
   return {
     kicker: "工具",
     title: "工具管理",
-    desc: "记录常用命令、脚本入口、服务地址和排障工具。在工作区、角色或聊天里勾上后，每一轮会把名称和命令告诉 Agent，用不用由它判断；Xgent 自己不会去执行。",
+    desc: "记录常用命令、脚本入口、服务地址和排障工具。在工作区、Agent 或聊天里勾上后，每一轮会把名称和命令告诉 Agent，用不用由它判断；Xgent 自己不会去执行。",
   };
 }
 
@@ -497,7 +497,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
 
   async function deleteMcpServerItem(item: McpServerDefinition) {
     const refs = describeMcpUsage(item.usage);
-    const usageNote = refs.length ? `目前被 ${refs.join("、")} 引用，删除后会从这些地方一起去掉。` : "目前没有工作区、角色或聊天在用它。";
+    const usageNote = refs.length ? `目前被 ${refs.join("、")} 引用，删除后会从这些地方一起去掉。` : "目前没有工作区、Agent 或聊天在用它。";
     if (!(await confirmDialog(usageNote || "删除后用到它的地方会自动去掉。", { title: `删除 MCP「${item.name}」？`, danger: true }))) return;
     setError(null);
     try {
@@ -709,7 +709,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
             <div className="workspace-section-head">
               <div>
                 <h3>知识组</h3>
-                <span>{groups.length} 个组。在工作区或角色里勾选要用的组，一个组可以给多处共用。</span>
+                <span>{groups.length} 个组。在工作区或 Agent 里勾选要用的组，一个组可以给多处共用。</span>
               </div>
             </div>
             <div className="knowledge-group-list">
@@ -799,7 +799,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
                 <span>
                   {editingKnowledgeId
                     ? "改完点「保存修改」；换知识组就是把这条移到别的组。"
-                    : "条目放进哪个组，勾了这个组的工作区和角色就能用到它。"}
+                    : "条目放进哪个组，勾了这个组的工作区和 Agent 就能用到它。"}
                 </span>
               </div>
             </div>
@@ -929,7 +929,7 @@ export function ResourceCenter({ mode, workspaces, onOpenWorkspace, onOpenStore 
             <div className="workspace-section-head">
               <div>
                 <h3>{mcpEditingId ? "编辑 MCP server" : "添加 MCP server"}</h3>
-                <span>填好先点「测试连接」，通了再保存；之后去工作区、角色或聊天里勾选。</span>
+                <span>填好先点「测试连接」，通了再保存；之后去工作区、Agent 或聊天里勾选。</span>
               </div>
               <button className="btn btn-ghost" type="button" onClick={() => setMcpImportOpen((open) => !open)}>
                 {mcpImportOpen ? "收起导入" : "粘贴 JSON 导入"}

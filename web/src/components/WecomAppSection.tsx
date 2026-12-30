@@ -204,12 +204,12 @@ export function WecomAppSection({ Section }: { Section: Section }) {
 
           <div className="settings-subtitle">新任务交给谁（在企业微信里发「新任务 …」时）</div>
           <div className="wecom-app-grid">
-            <Field label="Agent">
+            <Field label="Agent / 底座">
               <select className="field" value={draft.defaultAgentId} onChange={set("defaultAgentId")}>
                 <option value="">Codex（默认）</option>
-                {agents.map((agent) => (
+                {agents.filter((agent) => !agent.disconnected || agent.id === draft.defaultAgentId).map((agent) => (
                   <option key={agent.id} value={agent.id}>
-                    {agent.name}
+                    {agent.name}{agent.disconnected ? "（已断开）" : ""}
                   </option>
                 ))}
               </select>

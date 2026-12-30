@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentMark } from "./AgentMark";
 import { ModelPicker } from "./ModelPicker";
+import { defaultModelLabel, useDefaultModel } from "../hooks/useDefaultModel";
 import { FindBar } from "./FindBar";
 import { scrollToMessage, takeMessageFocus } from "../utils/messageFocus";
 import type { ClipboardEvent, FormEvent } from "react";
-import { ChevronDown, Image, Mic, Paperclip, SendHorizontal, Square } from "lucide-react";
+import { ChevronDown, Image, Mic, PanelLeftOpen, Paperclip, SendHorizontal, Square } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { AgentDescriptor, ChatConversation, ChatMessage, ModelOption } from "../api/types";
 import { ChatKnowledgeTab, McpTab, SkillsTab, ToolsTab } from "./SelectionTabs";
@@ -41,6 +42,8 @@ interface Props {
   agentNames: AgentNames;
   onBack: () => void;
   onChanged: () => void;
+  /** 聊天列表收起来时给，点它展开。 */
+  onShowList?: () => void;
 }
 
 function formatTime(iso: string): string {
@@ -60,7 +63,7 @@ function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? "图片";
 }
 
-export function ChatDetail({ chatId, agents, agentNames, onBack, onChanged }: Props) {
+export function ChatDetail({ chatId, agents, agentNames, onBack, onChanged, onShowList }: Props) {
   const [chat, setChat] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // 没发出去的内容和任务页一样留着：看一眼别的聊天、别的页面再回来还在
@@ -120,10 +123,11 @@ export function ChatDetail({ chatId, agents, agentNames, onBack, onChanged }: Pr
   editingTitleRef.current = editingTitle;
   const agent = useMemo(() => agents.find((item) => item.id === chat?.agentId), [agents, chat?.agentId]);
   const agentName = chat ? agentNameOf(agentNames, chat) : "";
+  const defaultModel = useDefaultModel(agent, messages.length);
   const selectedModelLabel = useMemo(() => {
-    if (!chat?.model) return "默认模型";
+    if (!chat?.model) return defaultModel ? `默认（${defaultModel}）` : "默认模型";
     return models.find((model) => model.id === chat.model)?.label ?? chat.model;
-  }, [chat?.model, models]);
+  }, [chat?.model, models, defaultModel]);
   const chatBusy = busy || chat?.status === "running";
   // 正在写的回复：发消息的请求要等整段写完才返回，这期间靠单独的实时通道显示
   const [drafts, setDrafts] = useState<ReplyDraft[]>([]);
@@ -486,6 +490,11 @@ export function ChatDetail({ chatId, agents, agentNames, onBack, onChanged }: Pr
           <button className="btn btn-ghost btn-sm back-btn" type="button" onClick={onBack}>
             ← 返回
           </button>
+          {onShowList && (
+            <button className="list-expand-btn" type="button" aria-label="展开聊天列表" title="展开聊天列表" onClick={onShowList}>
+              <PanelLeftOpen size={16} />
+            </button>
+          )}
           {editingTitle ? (
             <div className="task-title-editor">
               <input
@@ -548,10 +557,10 @@ export function ChatDetail({ chatId, agents, agentNames, onBack, onChanged }: Pr
           </div>
           <select className="field" value={agentDraft} onChange={(event) => setAgentDraft(event.target.value)} disabled={savingAgent}>
             {agents
-              .filter((item) => item.configured)
+              .filter((item) => item.configured && (!item.disconnected || item.id === chat?.agentId))
               .map((item) => (
                 <option key={item.id} value={item.id}>
-                  {item.name} ({item.kind})
+                  {item.name} ({item.kind}){item.disconnected ? "（已断开）" : ""}
                 </option>
               ))}
           </select>
@@ -571,7 +580,7 @@ export function ChatDetail({ chatId, agents, agentNames, onBack, onChanged }: Pr
             <span>只影响这个聊天后续的新消息，历史回复不会重跑。</span>
           </div>
           <div className="model-switch-field">
-            <ModelPicker value={modelDraft} onChange={setModelDraft} options={models} loading={loadingModels} disabled={savingModel} />
+            <ModelPicker value={modelDraft} onChange={setModelDraft} options={models} loading={loadingModels} disabled={savingModel} defaultLabel={defaultModelLabel(defaultModel)} />
             <small>{models.length > 0 ? "可以打字搜索，也可以手动输入列表里没有的模型 ID。" : "这个 Agent 暂未提供模型列表，可以手动输入模型 ID。"}</small>
           </div>
           <button className="btn btn-primary btn-sm" type="submit" disabled={savingModel || loadingModels}>

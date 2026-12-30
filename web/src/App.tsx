@@ -14,6 +14,7 @@ import { ChatDetail } from "./components/ChatDetail";
 import { NewChatModal } from "./components/NewChatModal";
 import { TaskList } from "./components/TaskList";
 import type { Filter } from "./components/TaskList";
+import { readListCollapsed, saveListCollapsed } from "./utils/taskListPrefs";
 import { TaskDetail } from "./components/TaskDetail";
 import { NewTaskModal } from "./components/NewTaskModal";
 import { AgentConfigPanel } from "./components/AgentConfigPanel";
@@ -125,6 +126,8 @@ function DashboardShell() {
   const [chats, setChats] = useState<ChatConversation[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
+  const [listCollapsed, setListCollapsed] = useState(() => readListCollapsed("tasks"));
+  const [chatListCollapsed, setChatListCollapsed] = useState(() => readListCollapsed("chats"));
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
@@ -135,7 +138,9 @@ function DashboardShell() {
   const [showSetupPrompt, setShowSetupPrompt] = useState(false);
   const [initialDataReady, setInitialDataReady] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
-  const [showNewTask, setShowNewTask] = useState(false);
+  // 新建任务弹窗：null 是没打开；从任务列表某个工作区组的「+」打开时带着那个工作区
+  const [newTask, setNewTask] = useState<{ workspaceId?: string } | null>(null);
+  const openNewTask = (workspaceId?: string) => setNewTask({ workspaceId });
   const [navView, setNavView] = useState<NavView>("dashboard");
   // 定时任务：跑完还没看的次数（左侧「定时」角标），以及服务端推送变化时让定时任务页重新拉数据。
   const [automationUnread, setAutomationUnread] = useState(0);
@@ -286,7 +291,7 @@ function DashboardShell() {
   }
 
   function openTasks(filterValue?: Filter) {
-    if (filterValue) setFilter(filterValue);
+    setFilter(filterValue ?? "all");
     setNavView("tasks");
   }
 
@@ -297,6 +302,8 @@ function DashboardShell() {
 
   function showNavView(view: NavView) {
     setNavView(view);
+    // 从侧边栏点「任务」看全部（工作台带进来的「只看某一种」不留着）
+    if (view === "tasks") setFilter("all");
     if (view !== "chats") setSelectedChatId(null);
     if (view !== "tasks") setSelectedTaskId(null);
     if (view !== "agents") {
@@ -308,7 +315,9 @@ function DashboardShell() {
     if (view !== "agents") setShowSetupPrompt(false);
   }
 
-  function selectAgent(id: string) {
+  function selectAgent(agentId: string) {
+    // 自己建的 Agent（列表里的编号是 "role:<id>"）打开它的编辑页，不是底座的配置页
+    const id = agentId.startsWith("role:") ? `${ROLE_EDITOR_PREFIX}${agentId.slice("role:".length)}` : agentId;
     if (id === selectedAgentId) return showAgent(id);
     leavePage(() => showAgent(id));
   }
@@ -465,7 +474,7 @@ function DashboardShell() {
               }}
               onSelectAgent={selectAgent}
               onCreateAgent={createAgent}
-              onCreateTask={() => setShowNewTask(true)}
+              onCreateTask={() => openNewTask()}
               initialStep={onboardingInitialStep}
             />
           ) : showAgentCreator ? (
@@ -512,11 +521,11 @@ function DashboardShell() {
           ) : (
             <div className="main-area-empty">
               <div className="main-area-empty-icon">◈</div>
-              <strong>选择左侧 Agent 或工作区查看详情</strong>
+              <strong>选择左侧底座、Agent 或工作区查看详情</strong>
               {showSetupPrompt && (
                 <div className="setup-nudge" style={{ marginTop: 12 }}>
                   <strong>第一次使用 Xgent Hub？</strong>
-                  <span>可以先检查 Agent 配置，安装开机启动，再创建测试任务。</span>
+                  <span>可以先检查底座配置，安装开机启动，再创建测试任务。</span>
                   <div>
                     <button className="btn btn-primary" onClick={() => openOnboarding()}>
                       打开配置向导
@@ -536,10 +545,13 @@ function DashboardShell() {
 
   // 主内容区：tasks 视图
   function renderChatsView() {
+    // 没选聊天时列表照常显示，不然右边是空的
+    const listHidden = chatListCollapsed && Boolean(selectedChatId);
     return (
       <>
-        <div className="secondary-sidebar">
+        <div className={`secondary-sidebar ${listHidden ? "collapsed" : ""}`}>
           <ChatList
+            onCollapse={selectedChatId ? () => toggleChatList(true) : undefined}
             chats={chats}
             agentNames={agentNames}
             selectedChatId={selectedChatId}
@@ -560,6 +572,7 @@ function DashboardShell() {
                 setSelectedChatId(null);
               }}
               onChanged={refreshChats}
+              onShowList={listHidden ? () => toggleChatList(false) : undefined}
             />
           ) : (
             <div className="main-area-empty">
@@ -578,19 +591,32 @@ function DashboardShell() {
     );
   }
 
+  function toggleTaskList(collapsed: boolean) {
+    setListCollapsed(collapsed);
+    saveListCollapsed("tasks", collapsed);
+  }
+
+  function toggleChatList(collapsed: boolean) {
+    setChatListCollapsed(collapsed);
+    saveListCollapsed("chats", collapsed);
+  }
+
   // 主内容区：tasks 视图
   function renderTasksView() {
+    // 没选任务时列表照常显示，不然右边是空的
+    const listHidden = listCollapsed && Boolean(selectedTaskId);
     return (
       <>
-        <div className="secondary-sidebar">
+        <div className={`secondary-sidebar ${listHidden ? "collapsed" : ""}`}>
           <TaskList
+            onCollapse={selectedTaskId ? () => toggleTaskList(true) : undefined}
             tasks={tasks}
             workspaces={workspaces}
             filter={filter}
             onFilterChange={setFilter}
             selectedTaskId={selectedTaskId}
             onSelect={selectTask}
-            onNewTask={() => setShowNewTask(true)}
+            onNewTask={openNewTask}
             onTaskChanged={refreshTasks}
             onDeleted={handleTaskDeleted}
           />
@@ -609,6 +635,7 @@ function DashboardShell() {
               onTaskChanged={refreshTasks}
               onDeleted={handleTaskDeleted}
               onOpenWorkspace={openWorkspaceResources}
+              onShowList={listHidden ? () => toggleTaskList(false) : undefined}
             />
           ) : (
             <div className="main-area-empty">
@@ -616,7 +643,7 @@ function DashboardShell() {
               <strong>选择左侧任务查看详情</strong>
               <span>或在任务列表顶部新建任务</span>
               <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                <button className="btn btn-primary" onClick={() => setShowNewTask(true)}>
+                <button className="btn btn-primary" onClick={() => openNewTask()}>
                   + 新建任务
                 </button>
               </div>
@@ -658,7 +685,7 @@ function DashboardShell() {
               agents={agents}
               onSelectTask={selectTask}
               onOpenTasks={openTasks}
-              onNewTask={() => setShowNewTask(true)}
+              onNewTask={() => openNewTask()}
               onOpenSettings={() => openOnboarding()}
             />
           )}
@@ -704,7 +731,7 @@ function DashboardShell() {
         onOpenChat={selectChat}
         onOpenAgent={selectAgent}
         onOpenWorkspace={selectWorkspace}
-        onNewTask={() => setShowNewTask(true)}
+        onNewTask={() => openNewTask()}
         onNewChat={() => setShowNewChat(true)}
       />
 
@@ -723,14 +750,15 @@ function DashboardShell() {
       )}
 
       {/* 新建任务弹窗 */}
-      {showNewTask && (
+      {newTask && (
         <NewTaskModal
           agents={agents}
           workspaces={workspaces}
-          onClose={() => setShowNewTask(false)}
+          initialWorkspaceId={newTask.workspaceId}
+          onClose={() => setNewTask(null)}
           onOpenWorkspace={openWorkspaceResources}
           onCreated={(taskId) => {
-            setShowNewTask(false);
+            setNewTask(null);
             refreshTasks();
             selectTask(taskId);
           }}

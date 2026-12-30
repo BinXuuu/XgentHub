@@ -37,7 +37,7 @@ const WIZARD_STEPS: { id: WizardStepId; title: string; desc: string }[] = [
   { id: "doctor", title: "1. 环境自检", desc: "检查 Node、依赖、脚本、常见 CLI 和本地服务。" },
   { id: "migration", title: "2. 配置迁移", desc: "导出或导入 Xgent Hub 配置，密钥默认不打包。" },
   { id: "machine", title: "3. 本机发现", desc: "自动发现 CLI 路径和本地服务，并写入缺失配置。" },
-  { id: "agents", title: "4. 添加 Agent", desc: "把 CLI、API 中转站和本地模型服务接进来。" },
+  { id: "agents", title: "4. 添加底座", desc: "把 CLI、API 中转站和本地模型服务接进来。" },
   { id: "startup", title: "5. 开机启动", desc: "为这台电脑安装或移除后台启动任务。" },
   { id: "test", title: "6. 创建任务测试", desc: "用一个短任务确认模型、工作区和审批链路。" },
   { id: "finish", title: "7. 安装收尾", desc: "重启服务、打开日志/备份目录，确认安装后的下一步。" },
@@ -90,7 +90,7 @@ function doctorFindings(output: string): { findings: DoctorFinding[]; passCount:
 
 function explainDoctorLine(name: string, detail: string): string {
   const cli = name.match(/^(.+) CLI$/);
-  if (cli && /Not found/i.test(detail)) return `没找到 ${cli[1]} 的命令行工具。不用这个 Agent 可以忽略；要用的话到 Agent 配置页按步骤安装。`;
+  if (cli && /Not found/i.test(detail)) return `没找到 ${cli[1]} 的命令行工具。不用这个底座可以忽略；要用的话到它的配置页按步骤安装。`;
   if (name === "ADMIN_TOKEN") return "登录令牌没设置：任何能打开这个端口的人都能直接使用。在安装目录的 .env 里设置 ADMIN_TOKEN。";
   if (name === "Xgent Hub health") return "Xgent Hub 服务没在运行（或 .env 里的端口不对）。";
   if (name === "Web build") return "网页还没构建：在安装目录运行 npm run build。";
@@ -401,8 +401,8 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
   const nextSetupAction = overview?.counts.error
     ? {
         status: "error" as AgentDiagnosticStatus,
-        title: `${overview.counts.error} 个 Agent 不可用`,
-        description: "先打开 Agent 配置，补齐 CLI 路径、API 地址或密钥。",
+        title: `${overview.counts.error} 个底座不可用`,
+        description: "先打开底座配置，补齐 CLI 路径、API 地址或密钥。",
         step: "agents" as WizardStepId,
       }
     : machineActionCount > 0
@@ -438,7 +438,7 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
           <span className="config-state warn">首次启动向导</span>
         </div>
         <div className="meta-row">
-          <span>把新电脑从自检、迁移、Agent 接入、开机启动一路串到可测试状态。</span>
+          <span>把新电脑从自检、迁移、底座接入、开机启动一路串到可测试状态。</span>
           {overview && <span>更新于 {formatTime(overview.updatedAt)}</span>}
         </div>
       </div>
@@ -449,12 +449,12 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
             {loading ? "扫描中..." : "重新扫描"}
           </button>
           <button className="btn" onClick={onCreateAgent}>
-            + 添加 Agent
+            + 添加底座
           </button>
         </div>
 
         {error && <div className="login-error">配置中心加载失败：{error}</div>}
-        {loading && !overview && <div className="onboarding-loading">正在扫描本机 Agent、CLI 和模型列表，这可能需要几十秒...</div>}
+        {loading && !overview && <div className="onboarding-loading">正在扫描本机底座、CLI 和模型列表，这可能需要几十秒...</div>}
 
         {overview && (
           <section className="onboarding-command-center">
@@ -470,7 +470,7 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
             </div>
             <div className="onboarding-health-strip">
               <button type="button" onClick={() => setActiveStep("agents")}>
-                <span>Agent</span>
+                <span>底座</span>
                 <strong>{overview.counts.ok}/{overview.counts.total} 可用</strong>
                 <small>{overview.counts.error > 0 ? `${overview.counts.error} 个不可用` : `${overview.counts.warn} 个需配置`}</small>
               </button>
@@ -636,7 +636,7 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
                         恢复任务数据库
                       </label>
                     </div>
-                    <p className="wizard-note">导入前会把当前 `.env` 和 Agent JSON 备份到 `backups/import-before-*`。</p>
+                    <p className="wizard-note">导入前会把当前 `.env` 和底座配置备份到 `backups/import-before-*`。</p>
                   </div>
                   {importResult && (
                     <>
@@ -757,11 +757,11 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
                 <>
                   <div className="wizard-panel-head">
                     <div>
-                      <h4>添加和修复 Agent</h4>
-                      <p>先处理不可用 Agent，再补齐 API 类 Agent 的 Key 和默认模型。</p>
+                      <h4>添加和修复底座</h4>
+                      <p>先处理不可用的底座，再补齐 API 类底座的 Key 和默认模型。</p>
                     </div>
                     <button className="btn btn-primary" onClick={onCreateAgent}>
-                      + 添加 Agent
+                      + 添加底座
                     </button>
                   </div>
                   {failingAgents.length > 0 ? (
@@ -776,8 +776,8 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
                     </div>
                   ) : (
                     <div className="wizard-callout">
-                      <strong>没有不可用 Agent</strong>
-                      <span>如果要接入新的中转站或 CLI，可以直接点“添加 Agent”。</span>
+                      <strong>没有不可用的底座</strong>
+                      <span>如果要接入新的中转站或 CLI，可以直接点“添加底座”。</span>
                     </div>
                   )}
                 </>
@@ -844,7 +844,7 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
                   <div className="wizard-panel-head">
                     <div>
                       <h4>创建任务测试</h4>
-                      <p>建议先用短提示测试一个可用 Agent，确认模型、工作区和审批链路。</p>
+                      <p>建议先用短提示测试一个可用的底座，确认模型、工作区和审批链路。</p>
                     </div>
                     <button className="btn btn-primary" onClick={onCreateTask} disabled={usableAgents.length === 0}>
                       + 新建任务
@@ -1014,7 +1014,7 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
           <>
             <section className="onboarding-summary-grid">
               <div className="onboarding-summary-card">
-                <span>总 Agent</span>
+                <span>底座总数</span>
                 <strong>{overview.counts.total}</strong>
               </div>
               <div className="onboarding-summary-card ok">
@@ -1067,7 +1067,7 @@ export function OnboardingPanel({ onBack, onSelectAgent, onCreateAgent, onCreate
             <section className="config-section onboarding-section">
               <div className="config-section-head">
                 <div>
-                  <h3>Agent 准备度</h3>
+                  <h3>底座准备度</h3>
                   <p>优先处理红色不可用项，再处理黄色配置项。</p>
                 </div>
               </div>

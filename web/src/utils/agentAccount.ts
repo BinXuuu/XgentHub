@@ -45,6 +45,15 @@ export function loginIssue(agent: AgentDescriptor, agents: AgentDescriptor[]): "
   return account.supportsMultiple || target.kind === "grok-build" || target.kind === "grok-bot" || target.kind === "doubao-cli" ? "未登录" : null;
 }
 
+/**
+ * 现在就能拿来干活：没断开、装好（或填了 Key）、账号能用、靠本地服务的服务开着。角色看它的底座。
+ * 读不出登录状态的（Antigravity、OpenClaw）装了就算。
+ */
+export function isConnected(agent: AgentDescriptor, agents: AgentDescriptor[]): boolean {
+  const target = agent.role ? agents.find((item) => item.id === agent.role!.baseAgentId) : agent;
+  return !agent.disconnected && agent.configured && !loginIssue(agent, agents) && !target?.offline;
+}
+
 /** 多账号靠「每个账号一个独立目录」实现、只能用账号登录（没有 API Key 选项）的几种。 */
 export const CLI_ACCOUNT_KINDS: AgentDescriptor["kind"][] = ["codebuddy", "deepseek-harness", "ark-cli"];
 

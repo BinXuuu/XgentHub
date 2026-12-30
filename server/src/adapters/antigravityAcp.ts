@@ -282,7 +282,7 @@ export function acpAuthHint(label: string, caps: Pick<AcpAgentCaps, "authMethods
     `${label} 需要先登录${detail && !/^authentication required\.?$/i.test(detail.trim()) ? `（${detail.trim()}）` : ""}。`,
     "可以先在终端里直接运行它（不带 ACP 参数），按它的提示登录好再重试。",
     methods.length
-      ? `它支持的登录方式：${methods.join("；")}。用 API Key 的，在这个 Agent 的设置里把 Key 填进「环境变量」，「登录方式」填对应的 ID。`
+      ? `它支持的登录方式：${methods.join("；")}。用 API Key 的，在这个底座的设置里把 Key 填进「环境变量」，「登录方式」填对应的 ID。`
       : "",
   ].join("");
 }

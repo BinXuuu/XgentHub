@@ -551,7 +551,7 @@ export function ChatTab({ taskId, agent = null, messages, queue, status, onMessa
         <textarea
           ref={composerRef}
           className="field chat-composer-textarea"
-          placeholder={busy ? "任务正在运行，输入的内容会加入队列，等这一轮做完自动继续" : "输入消息，继续与 agent 对话...（可直接粘贴截图）"}
+          placeholder={busy ? "任务正在运行，输入的内容会加入队列，等这一轮做完自动继续" : "输入消息，继续与 Agent 对话...（可直接粘贴截图）"}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={handlePaste}

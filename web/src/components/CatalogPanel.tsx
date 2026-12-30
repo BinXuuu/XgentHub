@@ -196,7 +196,7 @@ export function CatalogPanel() {
     setBusyKey(itemKey(item)); setError(""); setNotice("");
     try {
       const result = await api.installCatalogItem({ sourceId: item.sourceId, itemId: item.id, inputs, force, groupId });
-      setNotice(`${result.action === "updated" ? "已更新" : "已安装"}「${item.name}」，可以在「${KIND_PAGE[item.kind]}」页查看，在工作区、聊天或角色里勾选就能用。${result.warnings.length ? ` 提示：${result.warnings.join("；")}` : ""}`);
+      setNotice(`${result.action === "updated" ? "已更新" : "已安装"}「${item.name}」，可以在「${KIND_PAGE[item.kind]}」页查看，在工作区、聊天或 Agent 里勾选就能用。${result.warnings.length ? ` 提示：${result.warnings.join("；")}` : ""}`);
       setFormFor(null);
       await load();
       return true;
@@ -408,7 +408,7 @@ export function CatalogPanel() {
       <div>
         <div className="dashboard-kicker">推荐目录</div>
         <h1>一键装好常用的 Skill、MCP 和工具</h1>
-        <p>从订阅源里挑选，安装后自动出现在对应页面，在工作区、聊天或角色里勾选就能用。目录更新后这里会提示有新版本。</p>
+        <p>从订阅源里挑选，安装后自动出现在对应页面，在工作区、聊天或 Agent 里勾选就能用。目录更新后这里会提示有新版本。</p>
       </div>
     </header>
     {groupError && <div className="page-load-warning" role="status"><span>{groupError}，仍可安装到未分组。</span><button className="btn btn-sm" onClick={() => setGroupAttempt((attempt) => attempt + 1)}>重试</button></div>}

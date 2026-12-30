@@ -179,7 +179,7 @@ function makeAcpTemplate(input: CreateCustomAgentInput, base: Omit<CustomAgentDe
   return {
     ...base,
     mode: "acp",
-    description: "通过 ACP 协议接入的本机 Agent",
+    description: "通过 ACP 协议接入的本机程序",
     acp: {
       command,
       args: input.args?.trim() || "",
@@ -313,7 +313,7 @@ export function deleteCustomAgent(id: string): boolean {
 export function updateCustomAgent(id: string, values: Record<string, string | undefined>): CustomAgentDefinition {
   const items = readStore();
   const idx = items.findIndex((item) => item.id === id);
-  if (idx < 0) throw new Error(`未知自定义 Agent: ${id}`);
+  if (idx < 0) throw new Error(`未知自定义底座: ${id}`);
   const item = structuredClone(items[idx]);
   if ("CUSTOM_NAME" in values) item.name = String(values.CUSTOM_NAME ?? "").trim() || item.name;
   if ("CUSTOM_DESCRIPTION" in values) item.description = String(values.CUSTOM_DESCRIPTION ?? "").trim();

@@ -22,10 +22,10 @@ type RoleBody = Omit<AgentRoleInput, "baseAgentKind">;
 /** 底座必须是真实 Agent（不能是另一个角色），而且要能接 MCP——角色的能力主要靠 MCP 工具补上。 */
 function resolveBase(body: RoleBody | undefined): AgentRoleInput {
   const baseAgentId = body?.baseAgentId?.trim() ?? "";
-  if (roleIdFromAgentId(baseAgentId)) throw new Error("底座不能是另一个角色");
+  if (roleIdFromAgentId(baseAgentId)) throw new Error("底座不能是另一个 Agent");
   const base = baseAgentId ? getAdapter(baseAgentId) : undefined;
-  if (!base) throw new Error("请选择一个存在的底座 Agent");
-  if (!base.supportsMcp) throw new Error(`${base.name} 不支持 MCP，不能作为角色底座，请换一个支持 MCP 的 Agent`);
+  if (!base) throw new Error("请选择一个存在的底座");
+  if (!base.supportsMcp) throw new Error(`${base.name} 不支持 MCP，不能当 Agent 的底座，请换一个支持 MCP 的`);
   return { ...(body as RoleBody), baseAgentId, baseAgentKind: base.kind };
 }
 

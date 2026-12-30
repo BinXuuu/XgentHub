@@ -30,7 +30,7 @@ function fallbackDiagnostics(agent: AgentDescriptor, message: string): AgentDiag
     summary: `${agent.name}：诊断失败`,
     updatedAt: now(),
     checks: [{ label: "诊断", status: "error", detail: message }],
-    nextSteps: ["打开该 Agent 的配置页重新检测，或检查本机服务 / CLI 是否可用。"],
+    nextSteps: ["打开这个底座的配置页重新检测，或检查本机服务 / CLI 是否可用。"],
     setupSteps: [
       {
         title: "重新检测配置",
@@ -58,8 +58,8 @@ function buildChecklist(agents: AgentDescriptor[], statusLookup: Map<string, Age
       title: "1. 准备工作区",
       status: workspaceAgents.length ? "ok" : "warn",
       description: workspaceAgents.length
-        ? "已有能改本机文件的 Agent 可用，创建任务时选择正确工作区即可。"
-        : "还没有能改本机文件的 Agent 可用。先装好并登录 Codex / Claude Code / Antigravity / OpenClaw 中的一个。",
+        ? "已有能改本机文件的底座可用，创建任务时选择正确工作区即可。"
+        : "还没有能改本机文件的底座可用。先装好并登录 Codex / Claude Code / Antigravity / OpenClaw 中的一个。",
       agentIds: workspaceAgents.map((agent) => agent.id),
     },
     {
@@ -75,7 +75,7 @@ function buildChecklist(agents: AgentDescriptor[], statusLookup: Map<string, Age
       id: "cli-agents",
       title: "3. CLI Agent",
       status: statusFromAgents(cliAgents, statusLookup),
-      description: "Codex / OpenClaw / Claude Code / Antigravity 这类 Agent 需要本机 CLI 和登录态可用。",
+      description: "Codex / OpenClaw / Claude Code / Antigravity 这类底座需要本机 CLI 和登录态可用。",
       agentIds: cliAgents.map((agent) => agent.id),
     },
     {
@@ -90,10 +90,10 @@ function buildChecklist(agents: AgentDescriptor[], statusLookup: Map<string, Age
       title: "5. 创建任务测试",
       status: readyAgents.length ? "ok" : almostAgents.length ? "warn" : "error",
       description: readyAgents.length
-        ? "至少有一个 Agent 可以进入任务测试。建议先用短提示验证模型、工作区和审批模式。"
+        ? "至少有一个底座可以进入任务测试。建议先用短提示验证模型、工作区和审批模式。"
         : almostAgents.length
-          ? "有 Agent 还差一步（比如没登录、服务没启动），处理完黄色项再测试。"
-          : "当前没有可用于测试的 Agent，先按上面的步骤装好一个。",
+          ? "有的底座还差一步（比如没登录、服务没启动），处理完黄色项再测试。"
+          : "当前没有可用于测试的底座，先按上面的步骤装好一个。",
       agentIds: (readyAgents.length ? readyAgents : almostAgents).map((agent) => agent.id),
     },
   ];

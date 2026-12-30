@@ -47,7 +47,7 @@ function ChipList({ items, selected, onToggle, empty }: { items: { id: string; l
   );
 }
 
-const MEMORY_SOURCE_LABEL: Record<RoleMemory["source"], string> = { manual: "手动添加", agent: "角色提出", message: "从对话存入" };
+const MEMORY_SOURCE_LABEL: Record<RoleMemory["source"], string> = { manual: "手动添加", agent: "Agent 提出", message: "从对话存入" };
 
 function RoleMemorySection({ roleId }: { roleId: string }) {
   const [memories, setMemories] = useState<RoleMemory[] | null>(null);
@@ -85,8 +85,8 @@ function RoleMemorySection({ roleId }: { roleId: string }) {
     <section className="config-section">
       <div className="config-section-head">
         <div>
-          <h3>角色记忆</h3>
-          <p>已确认的记忆每一轮都会带给这个角色（最近 30 条、约 4000 字以内）。角色在对话里提出的记忆，要你确认后才会生效。</p>
+          <h3>长期记忆</h3>
+          <p>已确认的记忆每一轮都会带给它（最近 30 条、约 4000 字以内）。它在对话里提出的记忆，要你确认后才会生效。</p>
         </div>
       </div>
       {pending.length > 0 && (
@@ -162,7 +162,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
     setForm(toInput(role));
     setSavedForm(toInput(role));
   }, [role?.id]);
-  useUnsavedChanges(JSON.stringify(form) !== JSON.stringify(savedForm), role ? `角色「${role.name}」` : "新建的角色");
+  useUnsavedChanges(JSON.stringify(form) !== JSON.stringify(savedForm), role ? `Agent「${role.name}」` : "新建的 Agent");
 
   useEffect(() => {
     let cancelled = false;
@@ -214,7 +214,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
         ok: true,
         text: role
           ? "已保存，下一轮对话就生效。如果换了底座：已经建好的任务还用原来的，聊天和之后新建的任务用新的。"
-          : "角色已创建，新建任务时可以直接选它。",
+          : "Agent 已创建，新建任务时可以直接选它。",
       });
       onSaved(saved);
     } catch (err) {
@@ -234,7 +234,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
   }
 
   async function remove() {
-    if (!role || !(await confirmDialog("它的长期记忆也会一起删除。", { title: `删除角色「${role.name}」？`, danger: true }))) return;
+    if (!role || !(await confirmDialog("它的长期记忆也会一起删除。", { title: `删除 Agent「${role.name}」？`, danger: true }))) return;
     try {
       await api.deleteRole(role.id);
       onDeleted();
@@ -250,11 +250,11 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
           <button className="btn btn-ghost btn-sm back-btn" onClick={onBack}>
             ← 返回
           </button>
-          <h2>{role ? `${role.icon ? `${role.icon} ` : ""}${role.name}` : "新建角色"}</h2>
+          <h2>{role ? `${role.icon ? `${role.icon} ` : ""}${role.name}` : "新建 Agent"}</h2>
           {role && <span className={`config-state ${role.enabled ? "ok" : "warn"}`}>{role.enabled ? "已启用" : "已停用"}</span>}
         </div>
         <div className="meta-row">
-          <span>角色 = 一个真实 Agent（底座）+ 固定的身份提示词 + 自带的知识组 / MCP / 工具 / Skill，还有它自己的记忆。新建任务、聊天、定时、转交、AI 智能拆分里都能直接选它。</span>
+          <span>Agent = 一个底座（Codex、Claude Code 这些真正干活的程序）+ 固定的身份提示词 + 自带的知识组 / MCP / 工具 / Skill，还有它自己的记忆。新建任务、聊天、定时、转交、AI 智能拆分里都能直接选它。</span>
         </div>
       </div>
 
@@ -265,7 +265,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
           <div className="config-section-head">
             <div>
               <h3>基本信息</h3>
-              <p>简介会给"AI 智能拆分"看，写清楚这个角色擅长什么，它才知道什么活该派给它。</p>
+              <p>简介会给"AI 智能拆分"看，写清楚这个 Agent 擅长什么，它才知道什么活该派给它。</p>
             </div>
           </div>
           <div className="config-form">
@@ -302,20 +302,20 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
           <div className="config-section-head">
             <div>
               <h3>底座</h3>
-              <p>真正干活的 Agent，支持 MCP 的都能选。多数只在当次对话里接上角色带的 MCP；OpenClaw 会存进它自己的设置（Codex、Antigravity 有时也会），平时单独用这几个 Agent 也看得到。</p>
+              <p>真正干活的程序，支持 MCP 的都能选。多数只在当次对话里接上这个 Agent 带的 MCP；OpenClaw 会存进它自己的设置（Codex、Antigravity 有时也会），平时单独用这几个底座也看得到。</p>
             </div>
           </div>
           <div className="config-form">
             <label className="config-field">
               <span className="config-label-row">
-                <span>底座 Agent</span>
+                <span>选择底座</span>
               </span>
               <select className="field" value={form.baseAgentId} onChange={(e) => set("baseAgentId", e.target.value)}>
                 <option value="">请选择</option>
                 {baseOptions.map((agent) => (
                   <option key={agent.id} value={agent.id}>
                     {agent.name}
-                    {agent.configured ? "" : "（未配置）"}
+                    {agent.disconnected ? "（已断开）" : agent.configured ? "" : "（未配置）"}
                   </option>
                 ))}
               </select>
@@ -333,7 +333,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
         <section className="config-section">
           <div className="config-section-head">
             <div>
-              <h3>角色提示词</h3>
+              <h3>身份提示词</h3>
               <p>每一轮都会带给底座。写清楚身份、职责、什么时候用哪个工具、风格要求；只写"你是美工"它不一定会主动调工具。</p>
             </div>
           </div>
@@ -398,7 +398,7 @@ export function RolePanel({ role, agents, onBack, onSaved, onDeleted }: Props) {
             </>
           )}
           <button className="btn btn-primary" type="button" onClick={() => void save()} disabled={saving || !resourcesReady}>
-            {saving ? "保存中..." : role ? "保存" : "创建角色"}
+            {saving ? "保存中..." : role ? "保存" : "创建 Agent"}
           </button>
         </div>
       </div>

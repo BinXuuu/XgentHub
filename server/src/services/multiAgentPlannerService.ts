@@ -2,6 +2,7 @@ import path from "node:path";
 import { getAdapter } from "../adapters/registry.ts";
 import { askWorkDir } from "../adapters/askWorkDir.ts";
 import { buildSkillReadAccess } from "./skillAccessService.ts";
+import { isDisconnected } from "./agentConnectionService.ts";
 import { scoreAgentsForText } from "./butlerService.ts";
 import { listResourceLibraryItems } from "./resourceLibraryService.ts";
 import { planSubtasks } from "./subtaskPlannerService.ts";
@@ -13,7 +14,7 @@ import type { AgentDescriptor, MultiAgentPlan, PlannedSubtask, ResourceLibraryIt
 function authorizedAgents(workspace: Workspace | undefined): AgentDescriptor[] {
   return taskManager
     .listAgents()
-    .filter((agent) => agent.configured && (!workspace || workspace.allowedAgentKinds.length === 0 || workspace.allowedAgentKinds.includes(agent.kind)));
+    .filter((agent) => agent.configured && !agent.disconnected && (!workspace || workspace.allowedAgentKinds.length === 0 || workspace.allowedAgentKinds.includes(agent.kind)));
 }
 
 /**
@@ -256,7 +257,7 @@ async function planWithinPool(input: {
   const skills = listResourceLibraryItems("skill");
   const plannerAdapter = getAdapter(input.plannerAgentId);
 
-  if (!plannerAdapter?.ask) {
+  if (!plannerAdapter?.ask || isDisconnected(plannerAdapter)) {
     return heuristicPlan(prompt, agents, skills, workspace, input.plannerAgentId);
   }
 

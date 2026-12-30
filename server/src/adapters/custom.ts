@@ -11,6 +11,7 @@ import type { AskOptions, AgentAdapter, TaskRuntimeContext, TurnInput } from "./
 import { runtimeKeyOf } from "./types.ts";
 import type { CustomAgentDefinition } from "../services/customAgentService.ts";
 import type { ModelOption } from "../types.ts";
+import { autoModel, isSelfHosted, knownAutoModel, noModelMessage } from "../services/autoModelService.ts";
 import { httpBodyAskError, ASK_TIMEOUT_SEC, askSignal, cliAskError, httpAskError, networkAskError, streamAskError } from "./askErrors.ts";
 import { askWithImages, countOpenAiImages, dropOpenAiImages, IMAGES_DROPPED_NOTICE, openAiUserContent, readChatImages, withImageFallback } from "./chatImages.ts";
 import type { OpenAiChatMessage } from "./chatImages.ts";
@@ -248,7 +249,7 @@ export class CustomApiAdapter implements AgentAdapter {
     this.agent = agent;
     this.id = agent.id;
     this.name = agent.name;
-    this.description = agent.description || "自定义 OpenAI 兼容 API Agent";
+    this.description = agent.description || "自定义 OpenAI 兼容 API";
   }
 
   /** 模型自己不会连 MCP，Xgent 替它连、替它调用（见 toolLoop.ts）。 */
@@ -283,7 +284,12 @@ export class CustomApiAdapter implements AgentAdapter {
   }
 
   defaultModel(): string | null {
-    return this.agent.api?.defaultModel || null;
+    return this.agent.api?.defaultModel || knownAutoModel(this.id);
+  }
+
+  async autoModel(): Promise<string | null> {
+    if (isSelfHosted(baseUrl(this.agent))) return null;
+    return autoModel(this.id, () => this.listModels());
   }
 
   async listModels(): Promise<ModelOption[]> {
@@ -299,9 +305,9 @@ export class CustomApiAdapter implements AgentAdapter {
 
   private async dispatch(ctx: TaskRuntimeContext, input: TurnInput, fresh: boolean): Promise<void> {
     if (!(await ensureRiskAllowed(ctx, input, this.name))) return;
-    const model = ctx.model || this.agent.api?.defaultModel;
+    const model = ctx.model || this.agent.api?.defaultModel || (await this.autoModel());
     if (!model) {
-      ctx.agentMessage("没有指定模型：请在新建任务时选择模型，或在 Agent 配置里设置默认模型。");
+      ctx.agentMessage(noModelMessage(this.name));
       ctx.setStatus("failed");
       return;
     }
@@ -339,7 +345,7 @@ export class CustomApiAdapter implements AgentAdapter {
       ctx.setStatus("review");
     } catch (err) {
       if (controller.signal.aborted) return;
-      ctx.agentMessage(`自定义 API Agent 调用失败：${streamAskError(this.name, err).message}`);
+      ctx.agentMessage(`自定义 API 调用失败：${streamAskError(this.name, err).message}`);
       ctx.setStatus("failed");
     } finally {
       toolSet.close();
@@ -379,8 +385,8 @@ export class CustomApiAdapter implements AgentAdapter {
 
   /** 一次性问答用：不写 ctx.terminal，直接拿完整回复文本。失败时抛出带原因的错误。 */
   async ask(prompt: string, options?: AskOptions): Promise<string | null> {
-    const model = options?.model || this.agent.api?.defaultModel;
-    if (!model) throw new Error(`${this.agent.name} 没有指定模型：请在这个自定义 Agent 的配置里填默认模型`);
+    const model = options?.model || this.agent.api?.defaultModel || (await this.autoModel());
+    if (!model) throw new Error(noModelMessage(this.agent.name));
     return askWithImages(options?.images, this.agent.name, async (images) => {
       const content = openAiUserContent(prompt, images);
       if (options?.mcpServers?.length || options?.onDelta) {
@@ -419,7 +425,7 @@ export class CustomApiAdapter implements AgentAdapter {
     const key = `${this.id}:${runtimeKeyOf(ctx)}`;
     const controller = runningCustomApiRequests.get(key);
     if (controller) {
-      ctx.log("正在终止自定义 API Agent 请求...");
+      ctx.log("正在终止自定义 API 请求...");
       controller.abort();
     }
     ctx.setStatus("stopped");
@@ -437,7 +443,7 @@ export class CustomCliAdapter implements AgentAdapter {
     this.agent = agent;
     this.id = agent.id;
     this.name = agent.name;
-    this.description = agent.description || "自定义本机 CLI Agent";
+    this.description = agent.description || "自定义本机 CLI";
   }
 
   isConfigured() {
@@ -505,11 +511,11 @@ export class CustomCliAdapter implements AgentAdapter {
     if (!(await ensureRiskAllowed(ctx, input, this.name))) return;
     const spec = this.agent.cli;
     if (!spec?.command || !spec.argsTemplate) {
-      ctx.agentMessage("自定义 CLI Agent 尚未配置命令或参数模板。");
+      ctx.agentMessage("自定义 CLI 尚未配置命令或参数模板。");
       ctx.setStatus("failed");
       return;
     }
-    if (input.images.length) ctx.log(`自定义 CLI Agent 暂不支持原生图片附件，已把 ${input.images.length} 张图片路径写入提示词作为兜底`);
+    if (input.images.length) ctx.log(`自定义 CLI 暂不支持原生图片附件，已把 ${input.images.length} 张图片路径写入提示词作为兜底`);
 
     const prompt = spec.workspacePrompt
       ? buildWorkspacePrompt(ctx.workspacePath, input.text, ctx.workspacePrompt, ctx.workspaceKnowledge, input.images, ctx.workspaceAccessPaths)
@@ -564,7 +570,7 @@ export class CustomCliAdapter implements AgentAdapter {
       }
       if (stderr.trim()) ctx.terminal(stderr);
       if (code !== 0) {
-        ctx.agentMessage(`自定义 CLI Agent 调用失败（exit code ${code ?? "unknown"}）：\n${[stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || "没有输出"}`);
+        ctx.agentMessage(`自定义 CLI 调用失败（exit code ${code ?? "unknown"}）：\n${[stdout.trim(), stderr.trim()].filter(Boolean).join("\n") || "没有输出"}`);
         ctx.setStatus("failed");
         return;
       }
@@ -572,7 +578,7 @@ export class CustomCliAdapter implements AgentAdapter {
       ctx.setStatus("review");
     } catch (err) {
       runningCustomCliProcesses.delete(runtimeKeyOf(ctx));
-      ctx.agentMessage(`自定义 CLI Agent 无法启动：${(err as Error).message}`);
+      ctx.agentMessage(`自定义 CLI 无法启动：${(err as Error).message}`);
       ctx.setStatus("failed");
     } finally {
       cleanupTempMcpConfigFile(mcpConfigPath);

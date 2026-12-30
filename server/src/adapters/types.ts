@@ -31,6 +31,8 @@ export interface TaskRuntimeContext {
   /** 从工作区关联的知识组里检索出的、与当前消息相关的知识条目，会由 prompt engine 以低优先级项目资料注入。 */
   workspaceKnowledge: KnowledgeEntry[];
   sessionKey: string | null;
+  /** 接上旧对话的任务还没开跑时：这一轮要从这个旧对话复制一份接着聊。之后 sessionKey 指向复制出来的新对话。 */
+  forkSessionId?: string | null;
   /** 创建任务时选定的模型（如果 adapter 支持 listModels 且用户选了的话），否则为 null 表示用 adapter 默认值。 */
   model: string | null;
   /** 创建任务时选定的权限等级，见 PermissionMode 注释。 */
@@ -102,6 +104,30 @@ export interface TaskRuntimeContext {
   previousMessages?(): Array<{ role: "user" | "assistant"; content: string }>;
 }
 
+/** 用户在 Xgent 外面聊过的一个对话（新建任务时可以接着聊）。 */
+export interface PastConversation {
+  id: string;
+  title: string;
+  updatedAt: string;
+  /** 从哪个客户端开的：桌面版 / 终端 / VS Code / 其他 */
+  from: string;
+  /** 那次对话所在的文件夹 */
+  folder: string;
+}
+
+export interface PastMessage {
+  role: "user" | "agent";
+  content: string;
+  createdAt: string;
+}
+
+export interface ConversationSource {
+  /** folder 下（含子文件夹）的旧对话，新的在前。 */
+  list(folder: string): Promise<PastConversation[]>;
+  /** 读出文字记录（最近的一批）；对话不在 folder 下或不存在时抛错。omitted：更早的没带上。 */
+  read(folder: string, id: string): Promise<PastConversation & { messages: PastMessage[]; omitted: boolean }>;
+}
+
 export interface AskOptions {
   model?: string | null;
   mcpServers?: McpServerSpec[];
@@ -143,6 +169,8 @@ export interface AgentAdapter {
   readonly roleInfo?: RoleInfo;
   /** 不指定模型时这个 Agent 实际会用的模型（.env 默认值 / Agent 自己的配置）；说不准就返回 null。 */
   defaultModel?(): string | null;
+  /** 没选模型、也没配默认模型时，自动挑一个（见 autoModelService.ts）；只有每次请求都得写明模型的 API 底座才需要实现。 */
+  autoModel?(): Promise<string | null>;
   /** 这个 Agent 当前登录的账号（目前只有 Codex 实现）。 */
   account?(): AgentAccountInfo;
 
@@ -175,6 +203,15 @@ export interface AgentAdapter {
    */
   /** images：聊天里附带的图片路径。能读文件的 Agent 按提示词里的路径自己打开；只会对话的 Agent 要把图片放进请求里。 */
   ask?(prompt: string, options?: AskOptions): Promise<string | null>;
+
+  /** 能接着自己以前对话的底座（Claude Code、Codex）提供；接着聊时看 ctx.forkSessionId。 */
+  readonly conversations?: ConversationSource;
+
+  /**
+   * 这个会话在这个工作目录里还接得上吗（CLI 会自己清掉旧记录）。
+   * 有这个方法的底座，任务转给别人再转回来时接着原来的会话聊；没有的每次新开一个。
+   */
+  hasSession?(sessionKey: string, workDir: string): boolean;
 
   /** 开始一次新任务（首轮消息）。 */
   run(ctx: TaskRuntimeContext, input: TurnInput): Promise<void>;

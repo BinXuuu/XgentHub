@@ -115,7 +115,7 @@ function RedoForm({ snapshot, subtask, agents, agentNames }: { snapshot: TaskFlo
   const isSummary = subtask.plannedPrompt === SUMMARY_PROMPT;
   const followers = redoFollowers(snapshot, subtask);
   const running = [subtask, ...followers].some((item) => item.status === "running" || item.status === "needs_approval");
-  const usable = agents.filter((agent) => agent.configured);
+  const usable = agents.filter((agent) => agent.configured && !agent.disconnected);
   const selectedAgent = agents.find(agent => agent.id === agentId);
   useEffect(() => {
     let cancelled = false;
